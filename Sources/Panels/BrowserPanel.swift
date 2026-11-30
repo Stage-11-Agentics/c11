@@ -4524,6 +4524,10 @@ final class BrowserPanel: Panel, ObservableObject {
         // Ensure we don't keep a hidden WKWebView (or its content view) as first responder while
         // bonsplit/SwiftUI reshuffles views during close.
         unfocus()
+        // The page leaves the window portal now, not at deinit: anything still
+        // holding the closed panel would otherwise keep it drawn over the area
+        // that took its place, until a workspace switch resynced the portal.
+        BrowserWindowPortalRegistry.detach(webView: webView)
 
         webView.stopLoading()
         webView.navigationDelegate = nil

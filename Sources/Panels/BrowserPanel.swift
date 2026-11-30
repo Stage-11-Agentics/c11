@@ -3159,6 +3159,9 @@ final class BrowserPanel: Panel, ObservableObject {
         bounds: CGRect,
         reason: String
     ) -> Bool {
+        // A closed panel's page never returns to the portal: a SwiftUI update or
+        // geometry callback on the outgoing view would otherwise rebind it.
+        guard !isClosed else { return false }
         let next = PortalHostLease(
             hostId: hostId,
             paneId: paneId.id,
@@ -4518,7 +4521,6 @@ final class BrowserPanel: Panel, ObservableObject {
             // C11-324: a parked keep-live slot must not outlive its panel.
             keepLive = false
             webView.isKeepLive = false
-            BrowserWindowPortalRegistry.detach(webView: webView)
         }
         preferredDeveloperToolsVisible = false
         // Ensure we don't keep a hidden WKWebView (or its content view) as first responder while
@@ -4527,6 +4529,7 @@ final class BrowserPanel: Panel, ObservableObject {
         // The page leaves the window portal now, not at deinit: anything still
         // holding the closed panel would otherwise keep it drawn over the area
         // that took its place, until a workspace switch resynced the portal.
+        // Keep-live slots (C11-324) leave the same way.
         BrowserWindowPortalRegistry.detach(webView: webView)
 
         webView.stopLoading()

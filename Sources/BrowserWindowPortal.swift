@@ -3960,12 +3960,12 @@ final class WindowBrowserPortal: NSObject {
             "reason=\(reason) remaining=\(entry.transientRecoveryRetriesRemaining)"
         )
 #endif
-        // Retry only the entry whose recovery is in flight; other entries aren't
-        // affected by this transient-recovery cycle. The pass after the last retry
-        // is scheduled too: it finds the budget spent and hides the slot, so a page
-        // whose anchor never comes back is not left drawn until some later sync.
-        dirtyWebViewIds.insert(webViewId)
-        scheduleDeferredFullSynchronizeAll()
+        if entry.transientRecoveryRetriesRemaining > 0 {
+            // Retry only the entry whose recovery is in flight; other entries aren't
+            // affected by this transient-recovery cycle.
+            dirtyWebViewIds.insert(webViewId)
+            scheduleDeferredFullSynchronizeAll()
+        }
         return true
     }
 

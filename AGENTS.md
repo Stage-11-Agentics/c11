@@ -73,6 +73,17 @@ Never `open` an untagged `c11 DEV.app`. Full build workflow and remote variants:
 - Drawbridge (`TRIAGE_POLICY.md`, issue and PR triage) is disabled on c11. Turning it back on, or live, is Atin's call.
 - The app icon's source art (`design/c11mux-lattice-icon-source.png`, from `gregorovitch/art/`) is public by Atin's authorization. No other Gregorovitch art enters this repo without asking.
 
+## Hard lines for agents
+
+These hold for every seat, in every harness, on every machine.
+
+- **Never install or restart the operator's running c11 without his go for that install.** That includes quitting it, or anything that relaunches it, because one restart interrupts every agent working inside it. Building, tagged builds and guests are always fine. After a merge, report "merged, not installed".
+- **Never `pkill` or `killall`.** Stop a process only by the PID you captured (`cmd & pid=$!`) or one a checked `pgrep -x` returned, and prefer `timeout N cmd` so nothing needs killing. BSD `pkill` stops reading options at the first pattern, so a trailing `-n` becomes a second pattern; one such slip ended eight live terminals.
+- **Nothing waits on the operator clicking or viewing.** If something an agent starts only works once it is on screen, file it as a high-severity bug and find another way meanwhile. Never present "click X" as a routine ask.
+- **A delete never runs inside `sh -c`, `bash -c` or a compound command.** The harness can't check it, so the seat stalls on a permission prompt nobody watches. Run each delete as a plain command of its own, and put this line in every subagent's brief.
+- **Mutation proofs commit first.** Commit the real work, apply the mutation, run, then restore with `git checkout HEAD -- <files>`. Never stash around a mutation run. In Swift, disable code with `if true { return }`, never a bare `return` line before an expression, which parses as `return <expr>` and still runs it.
+- **A merge is gated by its checks' exit codes.** Chain each check and the merge with `&&`, and never pipe a check into `tail` or `head` inside the chain, because a pipeline reports the last command's status. Printing a check's output is not a gate.
+
 ## Lineage
 
 tmux → [cmux](https://github.com/manaflow-ai/cmux) → c11. cmux (manaflow-ai) gave us the Ghostty embed, the browser substrate, and the CLI shape; [Bonsplit](https://github.com/almonk/bonsplit) (almonk, forked in `vendor/bonsplit/`) gave us the panel and split chrome. c11 adds the operator:agent primitives: markdown panels, addressable handles, the skill system, agent-written sidebar telemetry.

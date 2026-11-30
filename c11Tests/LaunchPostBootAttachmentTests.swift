@@ -53,7 +53,7 @@ exec /usr/bin/python3 -B "$3" "$2" "$received_at" "${instruction%$'\r'}"
 import hashlib, json, pathlib, sys, time
 file_receipt, received_at, instruction = pathlib.Path(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
 try:
-    prefix, suffix = 'Read the file at ', ' and follow it exactly.'
+    prefix, suffix = '\#(LaunchPromptDelivery.pointerPrefix)', '\#(LaunchPromptDelivery.pointerSuffix)'
     assert instruction.startswith(prefix) and instruction.endswith(suffix), repr(instruction)
     path = instruction[len(prefix):-len(suffix)]
     data = pathlib.Path(path).read_bytes()

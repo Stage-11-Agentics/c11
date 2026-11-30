@@ -25,7 +25,7 @@ final class DefaultAgentLaunchCompositionTests: XCTestCase {
             cwd: nil,
             promptFilePath: "/tmp/owned prompt.txt"
         )
-        XCTAssertEqual(plan.launchLine, "claude --dangerously-skip-permissions 'Read the file at /tmp/owned prompt.txt and follow it exactly.'")
+        XCTAssertEqual(plan.launchLine, "claude --dangerously-skip-permissions '\(LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))'")
         XCTAssertNil(plan.delayedPrompt, "claude prompt rides the launch line, not a delayed send")
     }
 
@@ -36,7 +36,7 @@ final class DefaultAgentLaunchCompositionTests: XCTestCase {
             cwd: "/tmp/work dir",
             promptFilePath: "/tmp/owned prompt.txt"
         )
-        XCTAssertEqual(plan.launchLine, "cd '/tmp/work dir' && claude 'Read the file at /tmp/owned prompt.txt and follow it exactly.'")
+        XCTAssertEqual(plan.launchLine, "cd '/tmp/work dir' && claude '\(LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))'")
         XCTAssertNil(plan.delayedPrompt)
     }
 
@@ -48,7 +48,7 @@ final class DefaultAgentLaunchCompositionTests: XCTestCase {
             promptFilePath: "/tmp/owned prompt.txt"
         )
         // shellQuote wraps in single quotes and escapes embedded ' via '\'' .
-        XCTAssertEqual(plan.launchLine, "claude 'Read the file at /tmp/owned prompt.txt and follow it exactly.'")
+        XCTAssertEqual(plan.launchLine, "claude '\(LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))'")
         XCTAssertNil(plan.delayedPrompt)
     }
 
@@ -84,7 +84,7 @@ final class DefaultAgentLaunchCompositionTests: XCTestCase {
             promptFilePath: "/tmp/owned prompt.txt"
         )
         XCTAssertEqual(plan.launchLine, "codex --yolo", "codex cannot accept a positional prompt; line is bare")
-        XCTAssertEqual(plan.delayedPrompt, "Read the file at /tmp/owned prompt.txt and follow it exactly.")
+        XCTAssertEqual(plan.delayedPrompt, LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))
     }
 
     func testCodexWithCwdAndPromptPrefixesCdAndDefersTrimmedPrompt() {
@@ -95,7 +95,7 @@ final class DefaultAgentLaunchCompositionTests: XCTestCase {
             promptFilePath: "/tmp/owned prompt.txt"
         )
         XCTAssertEqual(plan.launchLine, "cd '/repo' && codex")
-        XCTAssertEqual(plan.delayedPrompt, "Read the file at /tmp/owned prompt.txt and follow it exactly.", "delayed prompt is trimmed before delivery")
+        XCTAssertEqual(plan.delayedPrompt, LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"), "delayed prompt is trimmed before delivery")
     }
 
     func testOpencodeWithoutPromptHasNoDelayedPrompt() {

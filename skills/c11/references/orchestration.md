@@ -114,7 +114,7 @@ prefer the dedicated command over hand-composing the steps below:
 
 ```bash
 c11 launch-agent --type codex --model gpt-5.2 --effort high \
-    --prompt "Read /abs/path/brief.md and follow it exactly." \
+    --prompt-file /abs/path/brief.md \
     --title "Login Impl" --json
 ```
 

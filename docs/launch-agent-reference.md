@@ -222,7 +222,8 @@ skill card's attention model; parent-side patterns in
 ### Prompt delivery (`--prompt` | `--prompt-file`)
 
 Both flags preserve the supplied UTF-8 text in a private c11 runtime file. The
-shell receives only `Read the file at <owned path> and follow it exactly.`.
+shell receives only a one-sentence pointer that names the owned path as the
+agent's brief; its wording lives in `Sources/LaunchPromptDelivery.swift` alone.
 An `agent.launch` caller may pass `prompt_headline`, one line that leads that
 instruction so the panel shows what the task is (the Chaos Wizard names each
 piece this way). c11 folds it to one printable line of at most 360

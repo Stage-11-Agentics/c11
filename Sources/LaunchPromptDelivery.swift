@@ -12,11 +12,16 @@ enum LaunchPromptDelivery {
     /// The longest headline the first message carries, so the launch line stays short.
     static let headlineLimit = 360
 
+    /// The only place the pointer's wording lives; tests and fixtures read it from here.
+    /// It names the file as the agent's brief and leaves how strictly to follow it to the brief.
+    static let pointerPrefix = "Read the file at "
+    static let pointerSuffix = ". It is your brief."
+
     /// What the agent's first message says. A `headline` (one line the caller
     /// wants the operator to see, such as what the task is) leads; the body
     /// itself stays in the owned file.
     static func instruction(path: String, headline: String? = nil) -> String {
-        let pointer = "Read the file at \(path) and follow it exactly."
+        let pointer = pointerPrefix + path + pointerSuffix
         guard let headline = sanitizedHeadline(headline) else { return pointer }
         return headline + " " + pointer
     }

@@ -31,7 +31,7 @@ args = sys.argv[1:]
 if args[0] == '--prompt':
     args = args[1:]
 instruction = args[0]
-prefix, suffix = 'Read the file at ', ' and follow it exactly.'
+prefix, suffix = '\#(LaunchPromptDelivery.pointerPrefix)', '\#(LaunchPromptDelivery.pointerSuffix)'
 assert instruction.startswith(prefix) and instruction.endswith(suffix)
 path = instruction[len(prefix):-len(suffix)]
 data = pathlib.Path(path).read_bytes()
@@ -85,7 +85,7 @@ pathlib.Path(os.environ['C11_LAUNCH_AGENT_RECEIPT']).write_text(json.dumps({
         let plan = LaunchPromptDelivery.compose(command: "/usr/bin/printf %s", delivery: .positional,
                                                 promptFilePath: "/tmp/p q.md", headline: headline)
         let expected = "Piece \"1\" of 4: it's $(touch /tmp/nope) `id` $HOME second line "
-            + "Read the file at /tmp/p q.md and follow it exactly."
+            + LaunchPromptDelivery.instruction(path: "/tmp/p q.md")
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
         shell.arguments = ["-f", "-c", plan.launchLine]
@@ -96,7 +96,7 @@ pathlib.Path(os.environ['C11_LAUNCH_AGENT_RECEIPT']).write_text(json.dumps({
         XCTAssertEqual(String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8), expected)
 
         let long = LaunchPromptDelivery.instruction(path: "/p", headline: String(repeating: "z ", count: 400))
-        XCTAssertTrue(long.hasSuffix("… Read the file at /p and follow it exactly."))
+        XCTAssertTrue(long.hasSuffix("… " + LaunchPromptDelivery.instruction(path: "/p")))
         XCTAssertEqual(LaunchPromptDelivery.instruction(path: "/p", headline: " \n "),
                        LaunchPromptDelivery.instruction(path: "/p"))
         for leading in ["--model x", "/clear now", "! rm", "-- -/ !"] {
@@ -127,7 +127,7 @@ pathlib.Path(os.environ['C11_LAUNCH_AGENT_RECEIPT']).write_text(json.dumps({
         var writes: [(String, TimeInterval)] = []
         var launcherCompletion: ((Bool) -> Void)?
         let sequence = LaunchPostBootSequence(
-            launcher: "kimi --auto", prompt: "Read the file at /fixture and follow it exactly.",
+            launcher: "kimi --auto", prompt: LaunchPromptDelivery.instruction(path: "/fixture"),
             isLive: { live }, isReady: { attached },
             submit: { text, completion in
                 writes.append((text, now))
@@ -153,7 +153,7 @@ pathlib.Path(os.environ['C11_LAUNCH_AGENT_RECEIPT']).write_text(json.dumps({
         advance(to: 9.49)
         XCTAssertEqual(writes.count, 1)
         advance(to: 9.5)
-        XCTAssertEqual(writes.map { $0.0 }, ["kimi --auto", "Read the file at /fixture and follow it exactly."])
+        XCTAssertEqual(writes.map { $0.0 }, ["kimi --auto", LaunchPromptDelivery.instruction(path: "/fixture")])
         XCTAssertEqual(writes.last?.1, 9.5)
         live = false
     }
@@ -165,7 +165,7 @@ pathlib.Path(os.environ['C11_LAUNCH_AGENT_RECEIPT']).write_text(json.dumps({
         var writes: [(String, TimeInterval)] = []
         var dialogUp = false
         let sequence = LaunchPostBootSequence(
-            launcher: "codex", prompt: "Read the file at /fixture and follow it exactly.",
+            launcher: "codex", prompt: LaunchPromptDelivery.instruction(path: "/fixture"),
             isLive: { true }, isReady: { true },
             submit: { text, completion in writes.append((text, now)); completion(true) },
             isBlockedByDialog: { dialogUp },
@@ -186,7 +186,7 @@ pathlib.Path(os.environ['C11_LAUNCH_AGENT_RECEIPT']).write_text(json.dumps({
         XCTAssertEqual(writes.count, 1, "the prompt and its Return are held for a minute behind the chooser")
         dialogUp = false   // a person answered it
         advance(to: 61)
-        XCTAssertEqual(writes.map { $0.0 }, ["codex", "Read the file at /fixture and follow it exactly."])
+        XCTAssertEqual(writes.map { $0.0 }, ["codex", LaunchPromptDelivery.instruction(path: "/fixture")])
         XCTAssertGreaterThanOrEqual(writes[1].1, 60)
     }
 

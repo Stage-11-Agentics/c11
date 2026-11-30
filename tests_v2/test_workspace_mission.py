@@ -151,9 +151,10 @@ note("recreation-and-root-change")
 # A process fixture records the actual environment and staged prompt emitted
 # by the native launch path. A real Codex mission read follows this UI script.
 fixture = ROOT / "launch-receipt.py"
-fixture.write_text('''import json, os, pathlib, sys
-instruction = next(a for a in sys.argv if a.startswith("Read the file at "))
-path = instruction[len("Read the file at "):-len(" and follow it exactly.")]
+# The staged brief is the one .txt path in argv; matching the path, not the
+# pointer sentence, keeps the wording in LaunchPromptDelivery alone.
+fixture.write_text('''import json, os, pathlib, re, sys
+path = next(m.group(0) for a in sys.argv[1:] for m in [re.search(r"/.*[.]txt", a)] if m)
 pathlib.Path(os.environ["C11_TEST_MISSION_RECEIPT"]).write_text(json.dumps({"mission": os.environ.get("C11_MISSION_FILE"), "prompt": pathlib.Path(path).read_text(), "cwd": os.getcwd()}))
 ''')
 task = "Keep this exact task text.\n  With trailing spaces  "

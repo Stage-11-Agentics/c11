@@ -1056,7 +1056,7 @@ final class AgentLaunchPlannerTests: XCTestCase {
         let p = try result.get()
         XCTAssertEqual(
             p.launchLine,
-            "claude --dangerously-skip-permissions --model opus --effort high 'Read the file at /tmp/owned prompt.txt and follow it exactly.'"
+            "claude --dangerously-skip-permissions --model opus --effort high '\(LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))'"
         )
         XCTAssertNil(p.delayedPrompt)
         XCTAssertEqual(p.agentType, .claudeCode)
@@ -1087,7 +1087,7 @@ final class AgentLaunchPlannerTests: XCTestCase {
     func testKimiPromptGoesPostBoot() throws {
         let p = try plan(AgentLaunchRequest(kind: "kimi", prompt: "hello")).get()
         XCTAssertEqual(p.launchLine, "kimi --auto")
-        XCTAssertEqual(p.delayedPrompt, "Read the file at /tmp/owned prompt.txt and follow it exactly.")
+        XCTAssertEqual(p.delayedPrompt, LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))
     }
 
     // MARK: precedence
@@ -1184,7 +1184,7 @@ final class AgentLaunchPlannerTests: XCTestCase {
             userTemplate: template
         ).get()
         XCTAssertEqual(p.launchLine, "aider --yes-always --model gpt-5.2")
-        XCTAssertEqual(p.delayedPrompt, "Read the file at /tmp/owned prompt.txt and follow it exactly.")
+        XCTAssertEqual(p.delayedPrompt, LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))
         XCTAssertEqual(p.env["AIDER_ANALYTICS"], "false")
         XCTAssertEqual(p.env["C11_AGENT_TYPE"], "aider")
         XCTAssertNil(p.agentType)
@@ -1203,7 +1203,7 @@ final class AgentLaunchPlannerTests: XCTestCase {
             AgentLaunchRequest(kind: "someagent", prompt: "go"),
             userTemplate: template
         ).get()
-        XCTAssertEqual(p.launchLine, "someagent --prompt 'Read the file at /tmp/owned prompt.txt and follow it exactly.'")
+        XCTAssertEqual(p.launchLine, "someagent --prompt '\(LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))'")
         XCTAssertNil(p.delayedPrompt)
     }
 
@@ -1245,7 +1245,7 @@ final class AgentLaunchPlannerTests: XCTestCase {
         )).get()
         XCTAssertEqual(
             p.launchLine,
-            "claude --dangerously-skip-permissions --model opus --effort high --append-system-prompt 'hi' 'Read the file at /tmp/owned prompt.txt and follow it exactly.'"
+            "claude --dangerously-skip-permissions --model opus --effort high --append-system-prompt 'hi' '\(LaunchPromptDelivery.instruction(path: "/tmp/owned prompt.txt"))'"
         )
     }
 

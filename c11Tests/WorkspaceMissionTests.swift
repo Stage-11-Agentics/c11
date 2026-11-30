@@ -478,7 +478,7 @@ final class WorkspaceMissionTests: XCTestCase {
         import json, os, pathlib, sys
         args = [a for a in sys.argv[1:] if a != '--prompt']
         instruction = args[0] if args else input()
-        prefix, suffix = 'Read the file at ', ' and follow it exactly.'
+        prefix, suffix = '\(LaunchPromptDelivery.pointerPrefix)', '\(LaunchPromptDelivery.pointerSuffix)'
         assert instruction.startswith(prefix) and instruction.endswith(suffix)
         print(json.dumps({'path': os.environ['C11_MISSION_FILE'], 'body': pathlib.Path(instruction[len(prefix):-len(suffix)]).read_text()}))
         """

@@ -137,6 +137,16 @@ final class HCDisconnectedInput: ObservableObject {
     @Published private(set) var retryFailure: HCRetryRefusal?
     /// True while a retry waits for a fresh attachment before it can start.
     @Published private(set) var isAwaitingRetry = false
+    /// C11-710: true while c11 is undoing its own doorbell line after it withheld that line's Return. The pause
+    /// is latched as for any cut write; the bar is not drawn while this is true, so a recovery that lifts the
+    /// pause never shows it. It ends when the recovery reports back, when the pause lifts, or after
+    /// `ownWriteHoldSeconds` if nothing reports, and then the bar shows as for any pause.
+    @Published private(set) var holdsBarForOwnWrite = false
+    private var ownWriteHoldToken: UInt64 = 0
+    private let ownWriteHoldSeconds: TimeInterval
+    /// C11-710: called once each time a pause lifts, however it lifted. The owner looks at the panel's
+    /// waiting mail again.
+    var onResumed: (@MainActor () -> Void)?
     @Published private var attachment: (any HCAttachment)?
     @Published private var display: HCDisplayState?
     private var faultRevision: UInt64 = 0
@@ -182,8 +192,10 @@ final class HCDisconnectedInput: ObservableObject {
          lastOperatorKey: @escaping @MainActor () -> Date? = { nil },
          clock: @escaping @MainActor () -> Date = { Date() },
          attributeWrites: @escaping @MainActor (any HCAttachment, Bool) -> Void = { _, _ in },
+         ownWriteHoldSeconds: TimeInterval = 6,
          changed: @escaping @MainActor (HCDisconnectedInput) -> Void = { _ in }) {
         self.panelID = panelID
+        self.ownWriteHoldSeconds = ownWriteHoldSeconds
         self.attributeWrites = attributeWrites
         self.clearFault = clearFault
         self.currentDisplay = currentDisplay
@@ -203,11 +215,12 @@ final class HCDisconnectedInput: ObservableObject {
                      lastOperatorKey: @escaping @MainActor () -> Date? = { nil },
                      clock: @escaping @MainActor () -> Date = { Date() },
                      attributeWrites: @escaping @MainActor (any HCAttachment, Bool) -> Void = { _, _ in },
+                     ownWriteHoldSeconds: TimeInterval = 6,
                      changed: @escaping @MainActor (HCDisconnectedInput) -> Void = { _ in }) {
         self.init(panelID: panelID, setAdmission: setAdmission, clearFault: { attachment, receipt in
             await resetFault(attachment, receipt) ? nil : HCRetryRefusal(.stateMismatch, "owner.resetRefused")
         }, reattach: reattach, lastOperatorKey: lastOperatorKey, clock: clock,
-           attributeWrites: attributeWrites, changed: changed)
+           attributeWrites: attributeWrites, ownWriteHoldSeconds: ownWriteHoldSeconds, changed: changed)
     }
 
     /// True while the reconnect notice is the operator's own and so outlives a bind.
@@ -305,6 +318,12 @@ final class HCDisconnectedInput: ObservableObject {
         guard !isFaulted else { return refuse(.inputFault, from: from) }
         pendingSubmits += 1
         let outcome = await attachment.submit(request)
+        // C11-710: the mailbox's own line, whole, with its Return withheld by its own check. The pause latches
+        // below as for any cut write; the bar waits while the mailbox undoes its line. Set before the latch
+        // publishes its notice, so no frame draws the bar.
+        if request.source == .mailbox, case .uncertain(let receipt) = outcome, receipt.returnWithheld != nil {
+            beginOwnWriteHold()
+        }
         // An old in-flight write may complete after reattach. Its uncertainty
         // still belongs to this panel and must latch the new input port too.
         record(outcome, from: from)
@@ -459,7 +478,50 @@ final class HCDisconnectedInput: ObservableObject {
         isFaulted = false
         notice = nil
         setAdmission(attachment, true)
+        endOwnWriteHold()
+        onResumed?()
         return nil
+    }
+
+    private func beginOwnWriteHold() {
+        ownWriteHoldToken &+= 1
+        let token = ownWriteHoldToken
+        holdsBarForOwnWrite = true
+        let nanoseconds = UInt64(max(0, ownWriteHoldSeconds) * 1_000_000_000)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard let self, self.ownWriteHoldToken == token else { return }
+            self.endOwnWriteHold()
+        }
+    }
+
+    /// C11-710: the mailbox stopped undoing its line (or never started): the bar shows as for any pause.
+    func endOwnWriteHold() {
+        guard holdsBarForOwnWrite else { return }
+        ownWriteHoldToken &+= 1
+        holdsBarForOwnWrite = false
+        changed(self)
+    }
+
+    /// C11-710: waits, up to `seconds`, for the fresh attachment a pause asked for and for its screen to be
+    /// painted and current, so a read of the screen sees what the terminal holds now. False when the panel is
+    /// not paused, the attachment never came, or the screen did not settle. Changes nothing.
+    func freshScreenWhilePaused(seconds: TimeInterval) async -> Bool {
+        guard isFaulted else { return false }
+        // As `retryInputWaiting`: a reattach request lost on the way would never bring a fresh port.
+        if let attachment, !isFresh(attachment), pendingSubmits == 0, !isRetrying { reattach() }
+        let deadline = Date().addingTimeInterval(seconds)
+        while isFaulted, !canRetryInput, Date() < deadline, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard isFaulted, canRetryInput, let attachment else { return false }
+        var shown = display
+        if staged == nil, let owned = currentDisplay(), owned.revision.attachmentGeneration == attachment.generation {
+            shown = owned
+        }
+        guard let shown, shown.revision.attachmentGeneration == attachment.generation,
+              let receipt = await attachment.screenCurrent(after: shown.revision) else { return false }
+        return isFaulted && self.attachment === attachment && receipt.revision == shown.revision
     }
 
     private func stateChanged(since fault: UInt64, attachment: any HCAttachment,
@@ -479,10 +541,11 @@ final class HCDisconnectedInput: ObservableObject {
         return nil
     }
 
-    private func report(_ refusal: HCRetryRefusal) {
+    /// `quiet` (C11-710): nobody pressed Retry, so the refusal is logged and the bar is left as it was.
+    private func report(_ refusal: HCRetryRefusal, quiet: Bool = false) {
         retryLog(refusal.logLine(panelID: panelID))
         // A pause that is gone needs no failure line.
-        guard isFaulted else { return }
+        guard isFaulted, !quiet else { return }
         retryFailure = refusal
         changed(self)
     }
@@ -494,14 +557,27 @@ final class HCDisconnectedInput: ObservableObject {
     /// `seconds`, before giving up. The operator's button and `c11 retry-input`
     /// both come here; a refusal's reason is `retryFailure`.
     func retryInputWaiting(seconds: TimeInterval) async -> RetryOutcome {
+        await resumeWaiting(seconds: seconds, quiet: false)
+    }
+
+    /// C11-710: lifts a pause that c11's own withheld doorbell Return latched, through the same reset as Retry
+    /// input and `c11 retry-input`. The operator pressed nothing, so a refusal is logged and written nowhere
+    /// on the bar; the pause then stays exactly as it was.
+    func resumeAfterOwnWrite(seconds: TimeInterval) async -> RetryOutcome {
+        await resumeWaiting(seconds: seconds, quiet: true)
+    }
+
+    private func resumeWaiting(seconds: TimeInterval, quiet: Bool) async -> RetryOutcome {
         guard isFaulted else {
-            report(HCRetryRefusal(.notPaused, "policy.notPaused", "isFaulted=false"))
+            report(HCRetryRefusal(.notPaused, "policy.notPaused", "isFaulted=false"), quiet: quiet)
             return .notPaused
         }
-        isAwaitingRetry = true
-        retryFailure = nil
-        changed(self)
-        defer { isAwaitingRetry = false; changed(self) }
+        if !quiet {
+            isAwaitingRetry = true
+            retryFailure = nil
+            changed(self)
+        }
+        defer { if !quiet { isAwaitingRetry = false; changed(self) } }
         // The latch asked once already; a request lost on the way would leave the
         // pause waiting for a generation that never comes.
         if let attachment, !isFresh(attachment), pendingSubmits == 0, !isRetrying { reattach() }
@@ -511,17 +587,17 @@ final class HCDisconnectedInput: ObservableObject {
         }
         guard isFaulted else { return .recovered }
         if let blocker = retryBlocker {
-            report(blocker)
+            report(blocker, quiet: quiet)
             return blocker.reason == .reconnecting ? .reconnecting : .failed
         }
         // A caller that gave up (the socket's timeout cancels this task) was told
         // the retry failed; it must not then clear the pause.
         guard !Task.isCancelled else {
-            report(HCRetryRefusal(.reconnecting, "policy.cancelled"))
+            report(HCRetryRefusal(.reconnecting, "policy.cancelled"), quiet: quiet)
             return .reconnecting
         }
         guard let refusal = await attemptRetry() else { return .recovered }
-        report(refusal)
+        report(refusal, quiet: quiet)
         switch refusal.reason {
         case .notPaused: return isFaulted ? .failed : .recovered
         case .reconnecting: return .reconnecting

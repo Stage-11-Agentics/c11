@@ -17,6 +17,14 @@ struct HCUnavailableInputEncoder: HCInputEncoder {
     }
 }
 
+/// C11-710: why a write's own check before its Return answered no, set once by that check.
+private final class HCWithheldReturn: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cause: String?
+    func set(_ value: String) { lock.lock(); cause = value; lock.unlock() }
+    var value: String? { lock.lock(); defer { lock.unlock() }; return cause }
+}
+
 /// Transaction policy above 2B's sole charged wire queue. All admission and
 /// invalidation decisions are synchronous; only screen/encoding/writes suspend.
 final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
@@ -156,6 +164,8 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
         if let reason = gate.refusal(for: stamp) { return .refused(reason) }
         guard !Task.isCancelled else { return .refused(.cancelled) }
         let beforeReturn: (@Sendable () async -> Bool)?
+        // C11-710: set by the check below when its own answer withholds the Return.
+        let withheld = HCWithheldReturn()
         if request.returnGuard == nil, let eligible = request.eligibility {
             // No screen to judge: ask the same check again before the Return; a no cuts the write (paused).
             beforeReturn = { [self] in
@@ -164,12 +174,14 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
                     return false
                 }
                 guard await eligible() else {
+                    withheld.set("not_eligible")
                     Self.logReturnCheck(generation: generation, attempt: 0, outcome: "not_eligible")
                     return false
                 }
                 return !Task.isCancelled && gate.refusal(for: stamp) == nil
             }
         } else if let predicate = request.returnGuard {
+            let looks = request.returnGuardLooks
             beforeReturn = { [self] in
                 // The check runs after the body is out, so a no also costs the
                 // pause (C11H-124). The display revision moves for reasons that
@@ -177,38 +189,57 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
                 // re-lays-out the splits and resizes the terminal. Judge the
                 // new screen once more before giving up; a second move, a
                 // reattach, a closed gate or a prompt that changed is a no.
-                for attempt in 0..<2 {
+                // C11-710: a caller may ask for its check to look more than once
+                // (`returnGuardLooks`), since one look can fail on a busy screen.
+                var moves = 0
+                var noes = 0
+                while true {
                     guard !Task.isCancelled, gate.refusal(for: stamp) == nil else {
-                        Self.logReturnCheck(generation: generation, attempt: attempt, outcome: "gate")
+                        Self.logReturnCheck(generation: generation, attempt: moves, outcome: "gate")
                         return false
                     }
                     let revision = displayRevision()
                     guard revision.attachmentGeneration == generation else {
-                        Self.logReturnCheck(generation: generation, attempt: attempt, outcome: "reattached")
+                        Self.logReturnCheck(generation: generation, attempt: moves, outcome: "reattached")
                         return false
                     }
-                    guard let receipt = await screen.screenCurrent(after: revision) else {
-                        if displayRevision() != revision { continue }
-                        Self.logReturnCheck(generation: generation, attempt: attempt, outcome: "screen_unavailable")
+                    var judged = false
+                    if let receipt = await screen.screenCurrent(after: revision) {
+                        if receipt.revision == revision, displayRevision() == revision {
+                            let allowed = await predicate(receipt)
+                            // A verdict about an obsolete screen cannot authorize or
+                            // reject the current composer. Re-read it within the same bound.
+                            if displayRevision() == revision {
+                                if allowed {
+                                    let open = !Task.isCancelled && gate.refusal(for: stamp) == nil
+                                    if !open { Self.logReturnCheck(generation: generation, attempt: moves, outcome: "gate") }
+                                    return open
+                                }
+                                noes += 1
+                                guard noes < looks else {
+                                    withheld.set("prompt_changed")
+                                    Self.logReturnCheck(generation: generation, attempt: moves, outcome: "prompt_changed")
+                                    return false
+                                }
+                                judged = true
+                            }
+                        }
+                    } else if displayRevision() == revision {
+                        withheld.set("screen_unavailable")
+                        Self.logReturnCheck(generation: generation, attempt: moves, outcome: "screen_unavailable")
                         return false
                     }
-                    guard receipt.revision == revision, displayRevision() == revision else {
+                    if judged {
+                        try? await Task.sleep(nanoseconds: HCInputRequest.returnGuardLookGapNanoseconds)
                         continue
                     }
-                    let allowed = await predicate(receipt)
-                    // A verdict about an obsolete screen cannot authorize or
-                    // reject the current composer. Re-read it within the same bound.
-                    guard displayRevision() == revision else { continue }
-                    guard allowed else {
-                        Self.logReturnCheck(generation: generation, attempt: attempt, outcome: "prompt_changed")
+                    moves += 1
+                    guard moves < 2 else {
+                        withheld.set("screen_moved")
+                        Self.logReturnCheck(generation: generation, attempt: 1, outcome: "screen_moved")
                         return false
                     }
-                    let open = !Task.isCancelled && gate.refusal(for: stamp) == nil
-                    if !open { Self.logReturnCheck(generation: generation, attempt: attempt, outcome: "gate") }
-                    return open
                 }
-                Self.logReturnCheck(generation: generation, attempt: 1, outcome: "screen_moved")
-                return false
             }
         } else {
             beforeReturn = nil
@@ -222,7 +253,15 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
             // still reports bytes already handed to the socket accurately.
             writer.cancel(reservation)
         }
-        if case .uncertain = outcome { invalidate(generation: generation, reason: .inputFault) }
+        if case .uncertain(var receipt) = outcome {
+            invalidate(generation: generation, reason: .inputFault)
+            // C11-710: the check withheld this Return itself. The pause is latched as for any cut write; the
+            // receipt says which cut this was, so the writer of the text can undo its own line.
+            if !receipt.returnWritten, receipt.bodyBytesWritten > 0, let cause = withheld.value {
+                receipt.returnWithheld = cause
+                return .uncertain(receipt)
+            }
+        }
         return outcome
     }
 

@@ -763,6 +763,16 @@ struct HCInputRequest: Sendable {
     /// body is encoded and before it is written (no: zero bytes), and again before the Return when there is no
     /// screen-based return guard (no: the body is out, so the write is cut and paused, never replayed).
     let eligibility: (@Sendable () async -> Bool)?
+    /// C11-710: how many times `returnGuard` is asked before its no withholds the Return. A look can fail for a
+    /// reason that says nothing about the prompt (the screen read lost the terminal's lock to a redraw), and a
+    /// withheld Return costs the pause. Looks after the first are `HCInputRequest.returnGuardLookGapNanoseconds`
+    /// apart. 1 asks once, as every caller but the mailbox doorbell does.
+    let returnGuardLooks: Int
+
+    /// The gap between two looks of a return guard that is asked more than once.
+    static let returnGuardLookGapNanoseconds: UInt64 = 75_000_000
+    /// The most looks a request may ask for; a larger number is read as this one.
+    static let returnGuardLooksLimit = 3
 
     init(
         operationID: UUID,
@@ -774,7 +784,8 @@ struct HCInputRequest: Sendable {
         submitReturn: Bool,
         screenGuard: HCInputGuard? = nil,
         returnGuard: HCInputGuard? = nil,
-        eligibility: (@Sendable () async -> Bool)? = nil
+        eligibility: (@Sendable () async -> Bool)? = nil,
+        returnGuardLooks: Int = 1
     ) {
         self.operationID = operationID
         self.panelID = panelID
@@ -786,6 +797,7 @@ struct HCInputRequest: Sendable {
         self.screenGuard = screenGuard
         self.returnGuard = returnGuard
         self.eligibility = eligibility
+        self.returnGuardLooks = min(max(1, returnGuardLooks), Self.returnGuardLooksLimit)
     }
 }
 
@@ -794,17 +806,25 @@ struct HCWriteReceipt: Equatable, Codable, Sendable {
     let attachmentGeneration: UInt64
     let bodyBytesWritten: Int
     let returnWritten: Bool
+    /// C11-710: set only when this write ended because its own check before the Return answered no. The value
+    /// is that check's cause (`prompt_changed`, `screen_unavailable`, `screen_moved`, `not_eligible`). The check
+    /// runs once every body byte has been handed to the socket, so a receipt that carries it had its body
+    /// written whole and its Return never sent. A write cut any other way (cancelled, a closed gate, a lost
+    /// connection) leaves it nil.
+    var returnWithheld: String? = nil
 
     init(
         operationID: UUID,
         attachmentGeneration: UInt64,
         bodyBytesWritten: Int,
-        returnWritten: Bool
+        returnWritten: Bool,
+        returnWithheld: String? = nil
     ) {
         self.operationID = operationID
         self.attachmentGeneration = attachmentGeneration
         self.bodyBytesWritten = bodyBytesWritten
         self.returnWritten = returnWritten
+        self.returnWithheld = returnWithheld
     }
 }
 

@@ -360,6 +360,7 @@ Dotted v2 methods, grouped by domain. Method names are stable identifiers; argum
 - `debug.flash.count`
 - `debug.flash.reset`
 - `debug.layout`
+- `debug.mailbox.refuse_return_check`
 - `debug.notification.focus`
 - `debug.panel_rail.open`
 - `debug.panel_sheet.detail`

@@ -18,7 +18,8 @@ struct HCInputBarModel: Equatable {
 
     @MainActor
     init?(_ policy: HCDisconnectedInput) {
-        guard let notice = policy.notice else { return nil }
+        // C11-710: no bar while c11 is undoing its own doorbell line; it shows if that stops with the pause on.
+        guard !policy.holdsBarForOwnWrite, let notice = policy.notice else { return nil }
         role = policy.isFaulted ? .paused : .refused
         message = notice.message
         showsRetry = policy.isFaulted

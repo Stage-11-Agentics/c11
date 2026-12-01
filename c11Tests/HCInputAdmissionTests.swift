@@ -267,6 +267,88 @@ final class HCInputAdmissionTests: XCTestCase {
         }
     }
 
+    /// C11-710: one look at the screen can fail for a reason that says nothing about the prompt (the read lost
+    /// the terminal's lock to a redraw), and a no after the body costs the pause. A caller that asks for more
+    /// looks gets them before the Return is withheld.
+    func testAReturnCheckAskedForThreeLooksSendsTheReturnOnceALookSaysYes() async {
+        let writer = HCAdmissionReturnWriter()
+        let calls = HCAdmissionCounter()
+        let operation = HCInputRequest(operationID: UUID(), panelID: panel, key: key,
+            attachmentGeneration: 3, source: .mailbox, payload: Data("invitation".utf8), submitReturn: true,
+            returnGuard: { _ in calls.next() >= 2 }, returnGuardLooks: 3)
+        let input = coordinator(writer)
+        guard case .written(let receipt) = await input.submit(operation) else { return XCTFail("one busy look cut the Return") }
+        XCTAssertTrue(receipt.returnWritten)
+        XCTAssertNil(receipt.returnWithheld)
+        XCTAssertEqual(calls.count, 2, "the second look said yes; no third was taken")
+        XCTAssertEqual(writer.received, operation.payload + Data([13]))
+        guard case .written = await input.submit(request()) else { return XCTFail("the panel was paused") }
+    }
+
+    /// C11-710: three noes withhold the Return, as one did. The write still ends as interrupted and the pause
+    /// still latches; the receipt now says the check itself withheld the Return, with the body out whole.
+    func testThreeNoesWithholdTheReturnAndTheReceiptSaysTheCheckDidIt() async {
+        let writer = HCAdmissionReturnWriter()
+        let calls = HCAdmissionCounter()
+        let operation = HCInputRequest(operationID: UUID(), panelID: panel, key: key,
+            attachmentGeneration: 3, source: .mailbox, payload: Data("invitation".utf8), submitReturn: true,
+            returnGuard: { _ in _ = calls.next(); return false }, returnGuardLooks: 3)
+        let input = coordinator(writer)
+        guard case .uncertain(let receipt) = await input.submit(operation) else { return XCTFail("three noes sent the Return") }
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(receipt.returnWithheld, "prompt_changed")
+        XCTAssertFalse(receipt.returnWritten)
+        XCTAssertEqual(receipt.bodyBytesWritten, operation.payload.count, "the body went out whole")
+        XCTAssertEqual(writer.received, operation.payload, "no Return byte followed")
+        guard case .refused(.inputFault) = await input.submit(request()) else { return XCTFail("the cut write did not pause") }
+
+        // More looks than the limit are read as the limit, and fewer than one as one.
+        XCTAssertEqual(HCInputRequest(operationID: UUID(), panelID: panel, key: key, attachmentGeneration: 3,
+            source: .mailbox, payload: Data(), submitReturn: true, returnGuardLooks: 99).returnGuardLooks,
+            HCInputRequest.returnGuardLooksLimit)
+        XCTAssertEqual(HCInputRequest(operationID: UUID(), panelID: panel, key: key, attachmentGeneration: 3,
+            source: .mailbox, payload: Data(), submitReturn: true, returnGuardLooks: 0).returnGuardLooks, 1)
+    }
+
+    /// C11-710: only the check's own no marks the receipt. A Return lost to a closed gate, a new attachment or a
+    /// cancelled write is an interruption of another kind and must not read as c11's own withheld line.
+    func testAWriteCutAnotherWayIsNotMarkedAsAWithheldReturn() async {
+        for reattached in [true, false] {
+            let display = HCAdmissionDisplay(revision)
+            let writer = HCAdmissionReturnWriter()
+            let input = HCInputCoordinator(panelID: panel, key: key, generation: 3, writer: writer,
+                encoder: HCAdmissionEncoder(), screen: HCAdmissionFollowingScreen(),
+                displayRevision: { display.current }, report: { _ in })
+            let operation = HCInputRequest(operationID: UUID(), panelID: panel, key: key,
+                attachmentGeneration: 3, source: .mailbox, payload: Data("invitation".utf8), submitReturn: true,
+                returnGuard: { _ in
+                    display.set(HCDisplayRevision(attachmentGeneration: reattached ? 4 : 3, displayGeneration: 10))
+                    if !reattached { input.invalidate(generation: 3, reason: .unavailable) }
+                    return true
+                }, returnGuardLooks: 3)
+            guard case .uncertain(let receipt) = await input.submit(operation) else { return XCTFail("Return crossed a changed port") }
+            XCTAssertNil(receipt.returnWithheld, reattached ? "a new attachment" : "a closed gate")
+        }
+
+        let entered = expectation(description: "body reached transport")
+        let cancelled = expectation(description: "writer revoked while awaiting write")
+        let held = HCAdmissionSuspendedWriter(entered: { entered.fulfill() }, cancelled: { cancelled.fulfill() })
+        let revision = revision
+        let input = HCInputCoordinator(panelID: panel, key: key, generation: 3, writer: held,
+            encoder: HCAdmissionEncoder(), screen: HCAdmissionScreen(receipt: nil),
+            displayRevision: { revision }, report: { _ in })
+        let operation = HCInputRequest(operationID: UUID(), panelID: panel, key: key, attachmentGeneration: 3,
+            source: .mailbox, payload: Data("invitation".utf8), submitReturn: true, returnGuard: { _ in false },
+            returnGuardLooks: 3)
+        let task = Task { await input.submit(operation) }
+        await fulfillment(of: [entered], timeout: 2)
+        task.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        held.releaseForCleanup()
+        guard case .uncertain(let receipt) = await task.value else { return XCTFail("a partial write must stay uncertain") }
+        XCTAssertNil(receipt.returnWithheld, "a write cancelled mid-body")
+    }
+
     func testRawFocusIsOwnedByAdapterAndSizeReportsKeepByteOrder() async {
         let completed = expectation(description: "two native writes")
         completed.expectedFulfillmentCount = 2

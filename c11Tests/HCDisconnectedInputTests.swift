@@ -118,6 +118,120 @@ final class HCDisconnectedInputTests: XCTestCase {
         XCTAssertTrue(second.submissions.isEmpty, "retry never replays the interrupted input")
     }
 
+    /// C11-710: the mailbox's own doorbell line, whole, with its Return withheld by its own check, pauses the
+    /// panel like any cut write. The bar waits while the mailbox undoes that line, so a recovery that lifts the
+    /// pause never draws it; the moment the mailbox stops, or says nothing for too long, the bar is there.
+    func testAWithheldDoorbellReturnPausesThePanelAndHoldsTheBarOnlyWhileItsLineIsBeingUndone() async {
+        func faulted(source: HCInputSource, withheld: String?, holdSeconds: TimeInterval = 6) async -> HCDisconnectedInput {
+            let f = HCReconnectFixture()
+            let request = f.request(source: source)
+            let receipt = HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
+                bodyBytesWritten: request.payload.count, returnWritten: false, returnWithheld: withheld)
+            f.attachment.submitHandler = { _ in .uncertain(receipt) }
+            let policy = HCDisconnectedInput(panelID: f.panelID, setAdmission: HCReconnectTestAttachment.setAdmission,
+                resetFault: { _, _ in true }, ownWriteHoldSeconds: holdSeconds)
+            policy.bind(f.attachment, display: f.display(1))
+            _ = await policy.submit(request)
+            return policy
+        }
+
+        let own = await faulted(source: .mailbox, withheld: "prompt_changed")
+        XCTAssertTrue(own.isFaulted, "the pause latches first, as for any cut write")
+        XCTAssertTrue(own.holdsBarForOwnWrite)
+        XCTAssertNil(HCInputBarModel(own), "no bar while the line is being undone")
+        own.endOwnWriteHold()
+        XCTAssertEqual(HCInputBarModel(own)?.role, .paused, "the recovery stopped with the pause on: the bar shows")
+
+        // Every other cut write shows its bar at once: an agent's send cut the same way, and a mailbox write
+        // cut some other way.
+        let send = await faulted(source: .socket, withheld: "prompt_changed")
+        XCTAssertFalse(send.holdsBarForOwnWrite)
+        XCTAssertEqual(HCInputBarModel(send)?.role, .paused)
+        let cut = await faulted(source: .mailbox, withheld: nil)
+        XCTAssertFalse(cut.holdsBarForOwnWrite)
+        XCTAssertEqual(HCInputBarModel(cut)?.role, .paused)
+
+        // A recovery that never reports back cannot hide the bar for good.
+        let silent = await faulted(source: .mailbox, withheld: "prompt_changed", holdSeconds: 0.05)
+        XCTAssertNil(HCInputBarModel(silent))
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertFalse(silent.holdsBarForOwnWrite)
+        XCTAssertEqual(HCInputBarModel(silent)?.role, .paused)
+    }
+
+    /// C11-710: undoing c11's own line lifts the pause through the reset Retry input uses, on the fresh
+    /// attachment the pause asked for, and tells the owner once. Nobody pressed Retry, so a refused reset
+    /// writes nothing on the bar and the pause stands exactly as it was.
+    func testResumeAfterOwnWriteLiftsThePauseQuietlyAndTellsTheOwnerOnce() async {
+        let f = HCReconnectFixture()
+        let request = f.request(source: .mailbox)
+        let receipt = HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
+            bodyBytesWritten: request.payload.count, returnWritten: false, returnWithheld: "prompt_changed")
+        f.attachment.submitHandler = { _ in .uncertain(receipt) }
+        var resets = 0
+        var allowReset = false
+        let policy = HCDisconnectedInput(panelID: f.panelID, setAdmission: HCReconnectTestAttachment.setAdmission,
+            resetFault: { _, _ in resets += 1; return allowReset })
+        policy.retryLog = { _ in }
+        var resumed = 0
+        policy.onResumed = { resumed += 1 }
+        policy.bind(f.attachment, display: f.display(1))
+        _ = await policy.submit(request)
+        XCTAssertTrue(policy.isFaulted)
+
+        // The same attachment is not fresh: no screen to read yet, and nothing changes.
+        let stale = await policy.freshScreenWhilePaused(seconds: 0.2)
+        XCTAssertFalse(stale)
+        policy.disconnect()
+        let second = HCReconnectTestAttachment(key: f.key, generation: 2)
+        policy.bind(second, display: f.display(2))
+        let fresh = await policy.freshScreenWhilePaused(seconds: 1)
+        XCTAssertTrue(fresh)
+        XCTAssertTrue(policy.isFaulted, "waiting for the screen lifts nothing")
+
+        let refused = await policy.resumeAfterOwnWrite(seconds: 1)
+        XCTAssertEqual(refused, .failed)
+        XCTAssertTrue(policy.isFaulted)
+        XCTAssertNil(policy.retryFailure, "nobody pressed Retry: no failure line for the bar")
+        XCTAssertEqual(resumed, 0)
+        XCTAssertTrue(policy.holdsBarForOwnWrite, "the mailbox ends the hold, not a refused reset")
+
+        allowReset = true
+        let lifted = await policy.resumeAfterOwnWrite(seconds: 1)
+        XCTAssertEqual(lifted, .recovered)
+        XCTAssertFalse(policy.isFaulted)
+        XCTAssertFalse(policy.holdsBarForOwnWrite)
+        XCTAssertNil(HCInputBarModel(policy), "the pause lifted without the bar ever being drawn")
+        XCTAssertEqual(resumed, 1)
+        XCTAssertEqual(resets, 2)
+        XCTAssertTrue(second.submissions.isEmpty, "lifting the pause replays nothing")
+
+        // Input works again.
+        _ = await policy.submit(f.request(2))
+        XCTAssertEqual(second.submissions.count, 1)
+    }
+
+    /// C11-710: every way a pause lifts tells the owner, so mail held behind it is looked at again.
+    func testRetryInputTellsTheOwnerThePauseLifted() async {
+        let f = HCReconnectFixture()
+        let request = f.request()
+        let receipt = HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
+                                     bodyBytesWritten: request.payload.count, returnWritten: false)
+        f.attachment.submitHandler = { _ in .uncertain(receipt) }
+        let policy = HCDisconnectedInput(panelID: f.panelID, setAdmission: HCReconnectTestAttachment.setAdmission,
+                                         resetFault: { _, _ in true })
+        var resumed = 0
+        policy.onResumed = { resumed += 1 }
+        policy.bind(f.attachment, display: f.display(1))
+        _ = await policy.submit(request)
+        policy.disconnect()
+        policy.bind(HCReconnectTestAttachment(key: f.key, generation: 2), display: f.display(2))
+        XCTAssertEqual(resumed, 0, "a fresh attachment alone lifts nothing")
+        let outcome = await policy.retryInputWaiting(seconds: 1)
+        XCTAssertEqual(outcome, .recovered)
+        XCTAssertEqual(resumed, 1)
+    }
+
     /// C11H-124 review: what the socket answers. A key to a paused panel is refused
     /// (it used to be reported sent), a retry on a panel that is not paused is
     /// refused (it used to succeed), and neither is a success the caller can act on.

@@ -117,7 +117,7 @@ Detail: `c11 guide mailbox`.
 |---|---|
 | c11 quit, relaunch, reboot and restore; state paths; the hc core | `c11 guide persistence` |
 | refs, reads, writes, closes, CLI options, env vars, `fleet`, `prompt_cache`, `family`, `rpc` | `c11 guide targeting` |
-| placement in depth, size floors, browser anchoring, windows | `c11 guide layout` |
+| placement, long jobs, locked screens, size floors, browsers, windows | `c11 guide layout` |
 | full orientation, title and description, icon and color | `c11 guide identity` |
 | flags, flag kinds, delegates, lifecycle marks, Feed | `c11 guide attention` |
 | `send` guards, modes and delivery states | `c11 guide sending` |

@@ -145,10 +145,11 @@ final class HCDisconnectedInput: ObservableObject {
     private var ownWriteHoldToken: UInt64 = 0
     private var ownWriteHoldStartedAt: Date?
     private let ownWriteHoldSeconds: TimeInterval
-    /// The longest one recovery can take: the wait for the fresh screen (3 s) and its receipt, the reset's two
-    /// receipts (`HCLimits.screenSeconds` each), and its looks. A recovery usually ends within two seconds and
-    /// ends the hold itself; this only bounds one that never reports.
-    static let ownWriteHoldBackstopSeconds: TimeInterval = 3 + 3 * HCLimits.screenSeconds + 3
+    /// Longer than the longest recovery (`MailboxDoorbellRecovery.longestSeconds`, about 13 s: two 3 s waits,
+    /// three screen receipts and its looks), so the bar never shows just before a recovery that succeeds. A
+    /// recovery usually ends within two seconds and ends the hold itself; this only bounds one that never
+    /// reports.
+    static let ownWriteHoldBackstopSeconds: TimeInterval = 6 + 3 * HCLimits.screenSeconds + 4
     /// C11-710: called once each time a pause lifts, however it lifted. The owner looks at the panel's
     /// waiting mail again.
     var onResumed: (@MainActor () -> Void)?
@@ -157,6 +158,10 @@ final class HCDisconnectedInput: ObservableObject {
     private var faultRevision: UInt64 = 0
     private var faultAttachmentGeneration: UInt64?
     private var pendingSubmits = 0
+    /// C11-710: programmatic writes this policy has handed to a port, ever. With `hasSubmitInFlight`, lets the
+    /// mailbox tell whether another writer wrote, or is writing, since it lifted a pause.
+    private(set) var submitsStarted: UInt64 = 0
+    var hasSubmitInFlight: Bool { pendingSubmits > 0 }
     private var staged: (attachment: any HCAttachment, display: HCDisplayState)?
     private let clearFault: ClearFault
     /// The owner's current display for the bound port. Display changes reach this
@@ -322,6 +327,7 @@ final class HCDisconnectedInput: ObservableObject {
         }
         guard !isFaulted else { return refuse(.inputFault, from: from) }
         pendingSubmits += 1
+        submitsStarted &+= 1
         let outcome = await attachment.submit(request)
         // C11-710: the mailbox's own line, whole, with its Return withheld by its own check. The pause latches
         // below as for any cut write; the bar waits while the mailbox undoes its line. Set before the latch

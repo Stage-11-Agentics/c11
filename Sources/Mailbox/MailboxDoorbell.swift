@@ -232,7 +232,11 @@ enum MailboxDoorbell {
         if input.inFlight { return .skip(reason: "in_flight") }
         if input.flagged { return .skip(reason: "flagged") }
         // C11-710: a paused panel takes no input. Named before any screen read, so the hold says what it is.
-        if input.inputPaused, !input.nativeRoute { return .skip(reason: MailboxDoorbellRecovery.pausedHold) }
+        // Mail a submitted ring already covered is not held by it: no ring would type for that mail again.
+        if input.inputPaused, !input.nativeRoute,
+           !MailboxDoorbellSequence.unreadIsCovered(unreadIds: input.unreadIds, coveredIds: input.coveredIds) {
+            return .skip(reason: MailboxDoorbellRecovery.pausedHold)
+        }
         // C11H-304: a headless ring that was not confirmed is never typed again in the same idle period. A read
         // of the composer that no longer shows its line, or the agent's next turn, ends the hold (C11H-306).
         if input.headless, input.headlessStranded, !input.nativeRoute,
@@ -369,7 +373,8 @@ enum MailboxDoorbellSequence {
         relook: String,
         coveredIds: Set<String>
     ) -> MailboxStdinBuffer.Entry? {
-        guard relook == "turnless_idle" else { return entries.first }
+        // C11-710: a paused panel holds only mail no ring has covered; the row names that mail.
+        guard relook == "turnless_idle" || relook == MailboxDoorbellRecovery.pausedHold else { return entries.first }
         return entries.first { !coveredIds.contains($0.id) }
     }
 
@@ -955,9 +960,11 @@ enum MailboxDoorbellRecovery {
     enum Outcome: Equatable {
         /// The line is cleared, a look read the composer empty, and the pause is lifted. The mail is still unread.
         case recovered
-        /// The clear key went out and the pause stays lifted, but the composer now holds text that is not
-        /// c11's line alone: someone typed after the clear. c11 does not pause over input it did not make. The
-        /// line stays marked (`Ledger.withheldLine`), so no look presses Return on whatever is left of it.
+        /// The pause was lifted and stays lifted, because someone else's input went into the panel after it:
+        /// the operator touched it, another writer's send was written or is being written, or text that is not
+        /// c11's line appeared after the clear key. c11 does not pause over input it did not make; pausing would
+        /// cut that writer partway. The line stays marked (`Ledger.withheldLine`), so no look presses Return on
+        /// whatever is left of it.
         case overtaken
         /// Nothing was typed and the pause stands, as for any cut write.
         case kept(Stop)
@@ -967,11 +974,11 @@ enum MailboxDoorbellRecovery {
         case pausedAgain(Stop)
     }
 
-    /// Nil when this cut write is one c11 may undo: the doorbell's own fresh ring, whole, its Return withheld
-    /// by its own check, in a composer whose clear key is proven, and under the limit.
-    static func refusal(source: HCInputSource, freshRing: Bool, receipt: HCWriteReceipt, harness: String?,
-                        recoveries: Int) -> Stop? {
-        guard source == .mailbox, freshRing, receipt.returnWithheld != nil, !receipt.returnWritten,
+    /// Nil when this cut doorbell write is one c11 may undo: a fresh ring (not a Return pressed on a stranded
+    /// line), whole, its Return withheld by its own check, in a composer whose clear key is proven, and under
+    /// the limit. Only the doorbell asks; an agent's send or the operator's input never reaches this.
+    static func refusal(freshRing: Bool, receipt: HCWriteReceipt, harness: String?, recoveries: Int) -> Stop? {
+        guard freshRing, receipt.returnWithheld != nil, !receipt.returnWritten,
               receipt.bodyBytesWritten > 0 else { return .notWithheld }
         guard let harness, harnesses.contains(harness.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else {
             return .harness
@@ -1011,7 +1018,36 @@ enum MailboxDoorbellRecovery {
         var pressClear: @MainActor () -> Bool
         /// Pauses the panel again.
         var pauseAgain: @MainActor () -> Void
+        /// Whether another writer's input went into the panel, or is going in, since the pause lifted: a send
+        /// or a Feed answer written or in flight, or a key transaction under way. The operator's own input is
+        /// in each look.
+        var othersWrote: @MainActor () -> Bool
         var sleep: @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
+    }
+
+    /// The ledger after one recovery. A recovery that pressed the clear key counts toward the limit whatever
+    /// came next; the limit errs toward the pause. Only a confirmed clear ends the stranded belief and the mark.
+    static func record(_ outcome: Outcome, in ledger: inout MailboxDoorbell.Ledger) {
+        switch outcome {
+        case .recovered:
+            ledger.strandedPending = false
+            ledger.withheldLine = false
+            ledger.withheldRecoveries += 1
+        case .overtaken, .pausedAgain(.clearUnconfirmed):
+            ledger.withheldRecoveries += 1
+        case .kept, .pausedAgain:
+            break
+        }
+    }
+
+    /// The longest one recovery can take: the wait for a fresh screen and its receipt, the looks before the
+    /// pause is touched, the wait to lift the pause and the reset's two receipts, the looks before the key, and
+    /// the looks after it. The pause policy's bar backstop must outlast it.
+    static var longestSeconds: TimeInterval {
+        let gap = TimeInterval(lookGapNanoseconds) / 1_000_000_000
+        return screenSeconds + HCLimits.screenSeconds + TimeInterval(looks - 1) * gap
+            + resumeSeconds + 2 * HCLimits.screenSeconds + TimeInterval(looks - 1) * gap
+            + TimeInterval(confirmLooks) * gap
     }
 
     /// One recovery. The pause is already latched when this starts, so stopping anywhere before the reset
@@ -1044,12 +1080,17 @@ enum MailboxDoorbellRecovery {
             break
         }
         guard pressed else {
+            // The pause is lifted and no key went out. If someone else's input is in the panel by now (the
+            // operator's, or another writer's send), pausing again would cut it partway; a pause that had
+            // stood would have refused it whole. Leave their input and the open port alone.
+            if late == .operatorInput || effects.othersWrote() { return .overtaken }
             effects.pauseAgain()
             return .pausedAgain(late)
         }
         // The agent redraws its composer a moment after the key. An empty composer is the recovery. Text that
-        // is not c11's line is someone typing after the clear, and their input is not paused. A line still
-        // there, or a screen that cannot be read, is not a clear c11 can vouch for: the panel is paused again.
+        // is not c11's line is someone typing after the clear, and their input is not paused; neither is a
+        // send another writer got in meanwhile. Otherwise a line still there, or a screen that cannot be read,
+        // is not a clear c11 can vouch for: the panel is paused again.
         // Two empty looks in a row, not one: a look can land while the agent is redrawing its composer.
         var last = Composer.unread
         var empties = 0
@@ -1059,7 +1100,7 @@ enum MailboxDoorbellRecovery {
             empties = last == .empty ? empties + 1 : 0
             if empties == 2 { return .recovered }
         }
-        if last == .other || last == .dialog { return .overtaken }
+        if last == .other || last == .dialog || effects.othersWrote() { return .overtaken }
         effects.pauseAgain()
         return .pausedAgain(.clearUnconfirmed)
     }
@@ -1113,12 +1154,10 @@ final class MailboxDoorbellDebugRefusal: @unchecked Sendable {
     private var armed: UUID?
     private var refusing: UUID?
 
-    @discardableResult
-    func arm(panelID: UUID) -> Bool {
+    /// A new arming replaces one no ring consumed, so an arming whose ring never came cannot stick.
+    func arm(panelID: UUID) {
         lock.lock(); defer { lock.unlock() }
-        guard armed == nil, refusing == nil else { return false }
         armed = panelID
-        return true
     }
 
     /// True for every look of the one ring that consumes the arming.

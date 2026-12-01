@@ -1198,6 +1198,29 @@ final class HeldComposerSeriesTests: XCTestCase {
         native.rungThisEpoch = false
         XCTAssertEqual(MailboxDoorbell.decide(native), .ring)
 
+        // Mail a submitted ring already covered is delivered and only waits to be read. A pause that lands
+        // afterwards (someone else's cut write) holds nothing: no ring would type for that mail again, so it
+        // must not read as held or start the held looks.
+        var covered = MailboxDoorbell.Input()
+        covered.unreadIds = ["a"]
+        covered.coveredIds = ["a"]
+        covered.inputPaused = true
+        covered.prompt = nil
+        XCTAssertEqual(MailboxDoorbell.decide(covered), .skip(reason: "already_covered"))
+        covered.rungThisEpoch = true
+        XCTAssertEqual(MailboxDoorbell.decide(covered), .skip(reason: "once_per_idle"))
+        // One new envelope beside the covered one is held by the pause, and the row names that envelope.
+        covered.unreadIds = ["a", "b"]
+        XCTAssertEqual(MailboxDoorbell.decide(covered), .skip(reason: "input_paused"))
+        let queued = ["a", "b"].map {
+            MailboxStdinBuffer.Entry(id: $0, recipientName: "watcher", block: "<c11-msg/>",
+                                     bufferedAt: Date(timeIntervalSince1970: 1_000))
+        }
+        XCTAssertEqual(MailboxDoorbellSequence.relookEntry(queued, relook: "input_paused", coveredIds: ["a"])?.id, "b")
+        XCTAssertNil(MailboxDoorbellSequence.relookEntry(queued, relook: "input_paused", coveredIds: ["a", "b"]))
+        XCTAssertEqual(MailboxDoorbellSequence.relookEntry(queued, relook: "draft", coveredIds: ["a"])?.id, "a",
+                       "a draft holds every unread envelope, as before")
+
         let run = series(.skip(reason: "input_paused"), looks: 40)
         XCTAssertEqual(Array(run.delays.prefix(3)), [5, 15, 30])
         XCTAssertTrue(run.relooks.allSatisfy { $0 == "input_paused" })
@@ -3079,6 +3102,8 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         var typedAfterClear: Recovery.Composer?
         /// What the looks after the clear key read first (a look that lands mid-redraw).
         var afterKeyReadings: [Recovery.Composer] = []
+        /// Another writer's send went into the panel, or is going in, since the pause lifted.
+        var othersWrote = false
         /// Every effect in the order it ran.
         var events: [String] = []
         var keys: [String] = []
@@ -3120,6 +3145,7 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
                     return true
                 },
                 pauseAgain: { self.pausedAgain += 1; self.paused = true },
+                othersWrote: { self.othersWrote },
                 sleep: { [weak self] _ in await MainActor.run { self?.events.append("sleep") } })
         }
     }
@@ -3237,7 +3263,7 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
     }
 
     /// The composer is read again, with the operator's stamps, in the same step as the key. If it changed while
-    /// the pause was lifting, no key is typed and the panel is paused again.
+    /// the pause was lifting, with nobody else writing, no key is typed and the panel is paused again.
     func testAComposerThatChangedWhileThePauseLiftedGetsNoKeyAndIsPausedAgain() async {
         let typed = Panel()
         typed.afterResume = { typed.composer = .other }
@@ -3247,19 +3273,60 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertTrue(typed.paused)
         XCTAssertEqual(typed.pausedAgain, 1)
 
-        let touched = Panel()
-        touched.afterResume = { touched.untouched = false }
-        let second = await Recovery.run(touched.effects)
-        XCTAssertEqual(second, .pausedAgain(.operatorInput))
-        XCTAssertEqual(touched.keys, [])
-        XCTAssertTrue(touched.paused)
-
         // No terminal to press the key in.
         let gone = Panel()
         gone.canPress = false
         let third = await Recovery.run(gone.effects)
         XCTAssertEqual(third, .pausedAgain(.clearRefused))
         XCTAssertTrue(gone.paused)
+    }
+
+    /// Once the pause is lifted, other input is admitted again. If the operator touched the panel, or another
+    /// writer's send was written or is going out, pausing again would cut that input partway, where a pause
+    /// that had stood would have refused it whole. c11 then types nothing and leaves the port open.
+    func testTheRecoveryNeverPausesOverSomeoneElsesInput() async {
+        // The operator typed while the pause was lifting: no key over their text, and no pause over it.
+        let touched = Panel()
+        touched.afterResume = { touched.untouched = false }
+        let operators = await Recovery.run(touched.effects)
+        XCTAssertEqual(operators, .overtaken)
+        XCTAssertEqual(touched.keys, [])
+        XCTAssertFalse(touched.paused)
+        XCTAssertEqual(touched.pausedAgain, 0)
+
+        // Another writer's transaction is under way when the key is due: it is not typed into, nor paused.
+        let busy = Panel()
+        busy.canPress = false
+        busy.othersWrote = true
+        let underWay = await Recovery.run(busy.effects)
+        XCTAssertEqual(underWay, .overtaken)
+        XCTAssertEqual(busy.keys, [])
+        XCTAssertEqual(busy.pausedAgain, 0)
+
+        // The composer changed under another writer's send before the key.
+        let sent = Panel()
+        sent.afterResume = { sent.composer = .other; sent.othersWrote = true }
+        let before = await Recovery.run(sent.effects)
+        XCTAssertEqual(before, .overtaken)
+        XCTAssertEqual(sent.pausedAgain, 0)
+
+        // The key went out, and a send got in during the looks that follow: an unreadable look there is the
+        // other writer's redraw, not a reason to cut their write.
+        let during = Panel()
+        during.typedAfterClear = .unread
+        during.afterResume = { during.othersWrote = true }
+        let after = await Recovery.run(during.effects)
+        XCTAssertEqual(after, .overtaken)
+        XCTAssertEqual(during.keys, ["ctrl+u"])
+        XCTAssertFalse(during.paused)
+        XCTAssertEqual(during.pausedAgain, 0)
+
+        // With nobody else in the panel the same looks pause it again, as before.
+        let alone = Panel()
+        alone.typedAfterClear = .unread
+        let paused = await Recovery.run(alone.effects)
+        XCTAssertEqual(paused, .pausedAgain(.clearUnconfirmed))
+        XCTAssertEqual(alone.pausedAgain, 1)
     }
 
     /// The pause stays lifted only once a look reads the composer empty. A line that is still there after the
@@ -3392,21 +3459,17 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(stuck.pausedAgain, 0, "it was never lifted")
     }
 
-    /// Only the doorbell's own fresh ring, whole, with its Return withheld by its own check. Every other cut
-    /// write keeps its pause: an agent's send, a Feed answer, a launch line, a resume, the operator's paste, a
-    /// Return on an already stranded line, and a write cut some other way.
+    /// Only a fresh ring, whole, with its Return withheld by its own check. A Return on an already stranded
+    /// line and a doorbell write cut some other way keep their pause. (Only the doorbell asks at all: an agent's
+    /// send or the operator's input never reaches the recovery, and the pause policy's test shows their bar.)
     func testOnlyTheDoorbellsOwnWithheldReturnIsUndone() {
-        func refusal(source: HCInputSource = .mailbox, fresh: Bool = true, receipt: HCWriteReceipt? = nil,
-                     harness: String? = "codex", recoveries: Int = 0) -> Recovery.Stop? {
-            Recovery.refusal(source: source, freshRing: fresh, receipt: receipt ?? withheld(), harness: harness,
-                             recoveries: recoveries)
+        func refusal(fresh: Bool = true, receipt: HCWriteReceipt? = nil, harness: String? = "codex",
+                     recoveries: Int = 0) -> Recovery.Stop? {
+            Recovery.refusal(freshRing: fresh, receipt: receipt ?? withheld(), harness: harness, recoveries: recoveries)
         }
         XCTAssertNil(refusal())
         XCTAssertNil(refusal(harness: "claude-code"))
         XCTAssertNil(refusal(harness: " Codex "))
-        for source in [HCInputSource.socket, .textBox, .filePaste, .feed, .launchPrompt, .resume, .initial, .drop] {
-            XCTAssertEqual(refusal(source: source), .notWithheld, "\(source)")
-        }
         XCTAssertEqual(refusal(fresh: false), .notWithheld, "a Return pressed on a stranded line typed nothing")
         XCTAssertEqual(refusal(receipt: withheld(nil)), .notWithheld, "cut by a cancel, a closed gate or a lost connection")
         XCTAssertEqual(refusal(receipt: withheld(body: 0)), .notWithheld)
@@ -3422,18 +3485,43 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
     /// ring is the agent taking a doorbell, and starts the count again.
     func testThreeRecoveriesInARowThenThePauseStaysUntilARingIsSubmitted() {
         var ledger = MailboxDoorbell.Ledger()
-        for done in 0..<Recovery.limit {
-            XCTAssertNil(Recovery.refusal(source: .mailbox, freshRing: true, receipt: withheld(), harness: "codex",
-                                          recoveries: ledger.withheldRecoveries), "recovery \(done + 1)")
-            ledger.withheldRecoveries += 1
+        ledger.strandedPending = true
+        ledger.withheldLine = true
+        func allowed() -> Recovery.Stop? {
+            Recovery.refusal(freshRing: true, receipt: withheld(), harness: "codex", recoveries: ledger.withheldRecoveries)
+        }
+        // Each recovery that pressed the clear key counts, confirmed or not; one that typed nothing does not.
+        let counted: [Recovery.Outcome] = [.recovered, .overtaken, .pausedAgain(.clearUnconfirmed)]
+        for (done, outcome) in counted.enumerated() {
+            XCTAssertNil(allowed(), "recovery \(done + 1)")
+            Recovery.record(.kept(.screenUnread), in: &ledger)
+            Recovery.record(.pausedAgain(.lineChanged), in: &ledger)
+            Recovery.record(outcome, in: &ledger)
         }
         XCTAssertEqual(Recovery.limit, 3)
-        XCTAssertEqual(Recovery.refusal(source: .mailbox, freshRing: true, receipt: withheld(), harness: "codex",
-                                        recoveries: ledger.withheldRecoveries), .limit)
+        XCTAssertEqual(ledger.withheldRecoveries, 3)
+        XCTAssertEqual(allowed(), .limit)
         MailboxDoorbellSequence.coverAfterSubmit(ledger: &ledger, unread: ["a"])
         XCTAssertEqual(ledger.withheldRecoveries, 0)
-        XCTAssertNil(Recovery.refusal(source: .mailbox, freshRing: true, receipt: withheld(), harness: "codex",
-                                      recoveries: ledger.withheldRecoveries))
+        XCTAssertNil(allowed())
+
+        // Only a confirmed clear ends the stranded belief and the mark.
+        for outcome in [Recovery.Outcome.overtaken, .pausedAgain(.clearUnconfirmed), .kept(.dialog), .pausedAgain(.lineChanged)] {
+            var kept = MailboxDoorbell.Ledger()
+            kept.strandedPending = true
+            kept.withheldLine = true
+            Recovery.record(outcome, in: &kept)
+            XCTAssertTrue(kept.strandedPending && kept.withheldLine, "\(outcome)")
+        }
+        var cleared = MailboxDoorbell.Ledger()
+        cleared.strandedPending = true
+        cleared.withheldLine = true
+        Recovery.record(.recovered, in: &cleared)
+        XCTAssertFalse(cleared.strandedPending || cleared.withheldLine)
+
+        // The pause policy's bar backstop outlasts the longest recovery, so the bar cannot show just before a
+        // recovery that succeeds.
+        XCTAssertGreaterThan(HCDisconnectedInput.ownWriteHoldBackstopSeconds, Recovery.longestSeconds + 1)
     }
 
     #if DEBUG
@@ -3443,14 +3531,17 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         let panel = UUID()
         let other = UUID()
         XCTAssertFalse(refusal.refuses(panelID: panel), "not armed")
-        XCTAssertTrue(refusal.arm(panelID: panel))
-        XCTAssertFalse(refusal.arm(panelID: other), "one at a time")
+        refusal.arm(panelID: panel)
         XCTAssertFalse(refusal.refuses(panelID: other))
         XCTAssertTrue(refusal.refuses(panelID: panel))
         XCTAssertTrue(refusal.refuses(panelID: panel), "every look of that ring")
         refusal.ringEnded(panelID: panel)
         XCTAssertFalse(refusal.refuses(panelID: panel), "the next ring is checked for real")
-        XCTAssertTrue(refusal.arm(panelID: other))
+        // An arming whose ring never came does not stick: a new one replaces it.
+        refusal.arm(panelID: panel)
+        refusal.arm(panelID: other)
+        XCTAssertFalse(refusal.refuses(panelID: panel))
+        XCTAssertTrue(refusal.refuses(panelID: other))
     }
     #endif
 }

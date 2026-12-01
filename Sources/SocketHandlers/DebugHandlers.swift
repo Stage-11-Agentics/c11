@@ -474,7 +474,7 @@ extension TerminalController {
     }
 
     /// C11-710: the next mailbox doorbell typed into this panel has the check before its Return answer no, so
-    /// its Return is withheld. One shot. Debug builds only.
+    /// its Return is withheld. One shot; a new arming replaces one no ring consumed. Debug builds only.
     private func v2DebugMailboxRefuseReturnCheck(params: [String: Any]) -> V2CallResult {
         guard let workspaceID = v2UUID(params, "workspace_id"),
               let panelID = v2UUID(params, FeedPanelParam.key(in: params)) else {
@@ -486,9 +486,7 @@ extension TerminalController {
             ), located.workspace.panels[panelID] is TerminalPanel else {
                 return .err(code: "not_found", message: "Terminal panel not found", data: nil)
             }
-            guard MailboxDoorbellDebugRefusal.shared.arm(panelID: panelID) else {
-                return .err(code: "invalid_state", message: "A doorbell refusal is already armed", data: nil)
-            }
+            MailboxDoorbellDebugRefusal.shared.arm(panelID: panelID)
             return .ok(["armed": true, "panel_id": panelID.uuidString])
         }
     }

@@ -204,11 +204,22 @@ def codesign(argv):
             return fail("no such file")
         signed[target] = option(argv, "--identifier") or Path(target).name
         save("codesign.json", signed)
+        authorities = load("codesign-authority.json", {})
+        authorities[target] = option(argv, "--sign")
+        save("codesign-authority.json", authorities)
         return 0
-    if "-dv" in argv:
+    if "-dv" in argv or "-dvv" in argv:
         target = os.path.realpath(argv[-1])
-        print(f"Executable={target}\nIdentifier={signed.get(target, Path(target).name)}\nFormat=stub",
-              file=sys.stderr)
+        lines = [f"Executable={target}", f"Identifier={signed.get(target, Path(target).name)}", "Format=stub"]
+        # Like the real tool, only -dvv names who signed, and only for what was signed.
+        authority = load("codesign-authority.json", {}).get(target)
+        # A test names another signer here, to prove the script reads the signature back.
+        if authority and os.environ.get("RELEASE_STUB_AUTHORITY"):
+            authority = os.environ["RELEASE_STUB_AUTHORITY"]
+        if "-dvv" in argv and authority:
+            lines += [f"Authority={authority}", "Authority=Developer ID Certification Authority",
+                      "Authority=Apple Root CA"]
+        print("\n".join(lines), file=sys.stderr)
         return 0
     if "--verify" in argv:
         return 0 if os.path.exists(argv[-1]) else fail("no such file")

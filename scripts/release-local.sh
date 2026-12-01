@@ -749,15 +749,25 @@ step "Create DMG"
 DMG_WORK="$OUT/dmg-work"
 rm -rf "$DMG_WORK" "$DMG_RELEASE"
 mkdir -p "$DMG_WORK"
-# create-dmg generates a styled drag-to-install DMG and signs it.
-npx --yes "create-dmg@${CREATE_DMG_VERSION}" --identity="$SIGNING_IDENTITY" "$APP_PATH" "$DMG_WORK/"
+# create-dmg generates a styled drag-to-install DMG. It does not sign it: its
+# own signing is codesign by identity name with no --keychain, which finds the
+# identity only through the user's keychain search list. The DMG is signed
+# below like the app, from the signing keychain when one is named.
+npx --yes "create-dmg@${CREATE_DMG_VERSION}" --no-code-sign "$APP_PATH" "$DMG_WORK/"
 shopt -s nullglob
 dmgs=("$DMG_WORK"/c11*.dmg)
 shopt -u nullglob
 [[ "${#dmgs[@]}" -eq 1 ]] || die "expected one DMG from create-dmg, found ${#dmgs[@]}"
 mv "${dmgs[0]}" "$DMG_RELEASE"
 rmdir "$DMG_WORK"
+DMG_SIGN=(/usr/bin/codesign --force --timestamp ${KC_ARGS[@]+"${KC_ARGS[@]}"} --sign "$SIGNING_IDENTITY" "$DMG_RELEASE")
+printf '  signing the DMG:'; printf ' %q' "${DMG_SIGN[@]}"; printf '\n'
+"${DMG_SIGN[@]}"
 codesign --verify --strict --verbose=2 "$DMG_RELEASE"
+# The reader takes its whole input: an early exit would fail the pipeline.
+DMG_AUTHORITY="$(/usr/bin/codesign -dvv "$DMG_RELEASE" 2>&1 | awk '/^Authority=/ && !n++ { sub(/^Authority=/, ""); print }')"
+[[ "$DMG_AUTHORITY" == "$SIGNING_IDENTITY" ]] || die "DMG is signed by '${DMG_AUTHORITY:-nothing}', not $SIGNING_IDENTITY"
+note "DMG signed by $DMG_AUTHORITY"
 
 step "Notarize DMG, staple"
 if [[ "$DRY_RUN" -eq 1 ]]; then

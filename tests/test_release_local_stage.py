@@ -270,6 +270,10 @@ def calls_of(run, tool, *prefix):
     return [c for c in run.calls if c["tool"] == tool and c["argv"][:len(prefix)] == list(prefix)]
 
 
+def value_after(argv, name):
+    return argv[argv.index(name) + 1] if name in argv[:-1] else None
+
+
 @unittest.skipUnless(sys.platform == "darwin", "release-local.sh is macOS only (PlistBuddy, ditto, plutil)")
 @unittest.skipUnless(all(REAL_TOOLS.values()), "needs git, jq and node on PATH")
 class ReleaseLocalStageTests(unittest.TestCase):
@@ -286,6 +290,31 @@ class ReleaseLocalStageTests(unittest.TestCase):
         self.assertEqual(publishing_calls(run.calls), [], run.output)
         self.assertEqual(calls_of(run, "xcrun", "notarytool", "submit"), [])
         self.assertEqual([c for c in run.calls if c["tool"] == "codesign" and "--sign" in c["argv"]], [])
+
+    def assert_keychain_named_everywhere(self, box, run):
+        """In signing-keychain mode nothing reaches the identity, the notary profile or a stored
+        key through the user's keychain search list: every call names the signing keychain."""
+        keychain = str(box.keychain)
+        signed = []
+        for index, call in enumerate(run.calls):
+            tool, argv = call["tool"], call["argv"]
+            if tool == "codesign" and "--sign" in argv:
+                self.assertEqual(value_after(argv, "--keychain"), keychain, argv)
+                signed.append((index, Path(argv[-1]).name))
+            elif tool == "xcrun" and argv[:1] == ["notarytool"]:
+                self.assertEqual(value_after(argv, "--keychain"), keychain, argv)
+            elif tool == "security":
+                self.assertEqual(argv[-1], keychain, argv)
+        # create-dmg signs by identity name alone, so it is told not to sign; the DMG is
+        # signed by the script, after it is built and before anything else reads it.
+        (built, dmg_build), = [(i, c) for i, c in enumerate(run.calls) if c["tool"] == "npx"]
+        self.assertIn("--no-code-sign", dmg_build["argv"])
+        self.assertEqual([a for a in dmg_build["argv"] if a.startswith("--identity")], [])
+        (dmg_signed, _), = [(i, name) for i, name in signed if name == "c11-macos.dmg"]
+        self.assertLess(built, dmg_signed)
+        self.assertEqual(run.calls[built + 1:dmg_signed], [], "something read the DMG before it was signed")
+        self.assertIn("signing the DMG: /usr/bin/codesign --force --timestamp --keychain ", run.output)
+        self.assertIn("DMG signed by Developer ID Application: ", run.output)
 
     # 1 ----------------------------------------------------------------------
     def test_stage_signs_notarizes_and_publishes_nothing(self):
@@ -306,6 +335,7 @@ class ReleaseLocalStageTests(unittest.TestCase):
         submits = calls_of(run, "xcrun", "notarytool", "submit")
         self.assertEqual([Path(c["argv"][2]).name for c in submits], ["c11-notary.zip", "c11-macos.dmg"])
         self.assertGreaterEqual(len([c for c in run.calls if c["tool"] == "codesign" and "--sign" in c["argv"]]), 4)
+        self.assert_keychain_named_everywhere(box, run)
         self.assertEqual(len([c for c in calls_of(run, "security", "find-generic-password")
                               if "https://sparkle-project.org" in c["argv"]]), 1)
         verify = [c for c in calls_of(run, "swift") if c["argv"][0].endswith("verify_sparkle_appcast.swift")]
@@ -400,6 +430,7 @@ class ReleaseLocalStageTests(unittest.TestCase):
                     run = results[label, mode][1]
                     self.assertEqual(run.code, 0, f"{label}:\n{run.output}")
                     self.assertIn(f"==== release-local {TAG} {finished} finished OK", run.output)
+                self.assert_keychain_named_everywhere(*results["branch", mode])
                 if ("baseline", mode) not in results:
                     continue
                 (base_box, base), (branch_box, branch) = results["baseline", mode], results["branch", mode]

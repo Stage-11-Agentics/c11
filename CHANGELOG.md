@@ -6,9 +6,25 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
-- An agent launched with a prompt now opens on `Read the file at <path>. It is your brief.` instead of `… and follow it exactly.` The pointer no longer tells every agent to read its brief literally; the brief itself sets how much latitude the agent has.
-- Agents c11 launches get their mail without setting anything. An interactive Claude Code, Codex, Grok, OpenCode, Pi or omp session started through c11 (including every `launch-agent` seat) is rung when mail arrives and it is idle; before, each had to set `mailbox.delivery=stdin` itself, and a seat that skipped it sat on its replies. Plain shells and one-shot commands are never rung, and every doorbell check still applies. To opt a panel out, set `mailbox.delivery=off` (or `mailbox.doorbell=off`); a value a panel already set is kept. `mailbox status`, `get-metadata` and `fleet --json` say whether delivery is on by default or set by the panel. (C11H-445)
-- Workspace mailbox folders no longer pile up in `~/Library/Application Support/c11/workspaces`. A workspace closed for good takes its folder with it when the folder holds no file; tests use a temporary folder and debug or tagged builds their own (`~/Library/Application Support/c11-dev/<bundle id>/`), so neither writes the release app's; and launch no longer reads every workspace's folder (the receipt sweep first runs ten minutes in, the messages page reads the mailbox trees when someone first looks at it). A build host had 229,031 folders and took 38 s to answer its socket at launch. (C11H-439)
+## [2.0.3] - 2026-11-30
+
+Headline: **c11 2.0.3. Agents c11 launches get their mail without setup, the yellow reconnect bar shows only for input someone made, and a closed browser page no longer lingers on screen.**
+
+### Changed
+
+- **Agents c11 launches get their mail without setting anything.** An interactive Claude Code, Codex, Grok, OpenCode, Pi or omp session started through c11 (including every `launch-agent` seat) is rung when mail arrives and it is idle; before, each had to set `mailbox.delivery=stdin` itself, and a seat that skipped it sat on its replies. Plain shells and one-shot commands are never rung, and every doorbell check still applies. To opt a panel out, set `mailbox.delivery=off` (or `mailbox.doorbell=off`); a value a panel already set is kept. `mailbox status`, `get-metadata` and `fleet --json` say whether delivery is on by default or set by the panel. (C11H-445)
+- **The launch note tells each agent its mail is on.** The note c11 gives an agent it launches now says that mail arrives by default and wakes the agent when it is idle, and how to take a stable address others can mail by name (`mailbox.address`). (C11H-444)
+- **An agent launched with a prompt opens on `Read the file at <path>. It is your brief.`** It replaces `… and follow it exactly.` The pointer no longer tells every agent to read its brief literally; the brief itself sets how much latitude the agent has. (#955)
+
+### Fixed
+
+- **The yellow "Input was not sent while this terminal reconnects" bar no longer appears by itself or lingers.** After c11 relaunched, a panel could show the bar although nobody had typed there: the terminal's own automatic replies raised it, and it stayed up after the terminal was back. The bar now appears only for input someone made. One raised by a program's send clears as soon as the terminal takes input again. One raised by your own keys stays until your next input goes through, because those keys really were dropped. (C11H-443)
+- **A closed browser page no longer stays drawn over the area that replaced it.** Closing a browser panel could leave its page on top of the layout: when the browser was the only panel in its area, the neighbouring area expanded underneath, but the page stayed visible until you switched workspaces and back. (#957)
+- **Workspace mailbox folders no longer pile up** in `~/Library/Application Support/c11/workspaces`. A workspace closed for good takes its folder with it when the folder holds no file; tests use a temporary folder and debug or tagged builds their own (`~/Library/Application Support/c11-dev/<bundle id>/`), so neither writes the release app's; and launch no longer reads every workspace's folder (the receipt sweep first runs ten minutes in, the messages page reads the mailbox trees when someone first looks at it). A build host had 229,031 folders and took 38 s to answer its socket at launch. (C11H-439)
+
+### Thanks to 1 contributor!
+
+[@BenevolentFutures](https://github.com/BenevolentFutures)
 
 ## [2.0.2] - 2026-11-27
 

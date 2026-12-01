@@ -213,6 +213,9 @@ def codesign(argv):
         lines = [f"Executable={target}", f"Identifier={signed.get(target, Path(target).name)}", "Format=stub"]
         # Like the real tool, only -dvv names who signed, and only for what was signed.
         authority = load("codesign-authority.json", {}).get(target)
+        # A test names another signer here, to prove the script reads the signature back.
+        if authority and os.environ.get("RELEASE_STUB_AUTHORITY"):
+            authority = os.environ["RELEASE_STUB_AUTHORITY"]
         if "-dvv" in argv and authority:
             lines += [f"Authority={authority}", "Authority=Developer ID Certification Authority",
                       "Authority=Apple Root CA"]

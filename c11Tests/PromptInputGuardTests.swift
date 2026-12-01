@@ -430,6 +430,54 @@ final class PromptInputClassifierTests: XCTestCase {
         XCTAssertEqual(PromptInputClassifier.classify(input, harness: "claude-code").state, .empty)
     }
 
+    /// C11-710: a working Codex holding c11's doorbell line. Codex 0.172.0 draws its working row above the
+    /// composer, the pasted line as plain typed text with the cursor after it, a blank row, then a dim status
+    /// line and `tab to queue message`. A settled screen of that shape reads as a draft equal to the line, so
+    /// the check before the doorbell's Return passes on it and the recovery reads it as c11's own line. What
+    /// withheld the Return on working Codex seats was a screen read that came back busy, not this reading.
+    func testAWorkingCodexHoldingTheDoorbellLineReadsAsExactlyThatLine() {
+        func working(composer: [Span]) -> PromptRegionSnapshot {
+            region([
+                Row(y: 20, spans: [Span(text: "• Working (9s • esc to interrupt) · 1 background terminal running")]),
+                Row(y: 21, spans: []),
+                Row(y: 22, spans: []),
+                Row(y: 23, spans: composer),
+                Row(y: 24, spans: []),
+                Row(y: 25, spans: [Span(text: "  Context 8% used · high · ~/work", faint: true)]),
+                Row(y: 26, spans: [Span(text: "  tab to queue message")]),
+            ], cursorY: 23)
+        }
+        let line = MailboxDoorbell.text
+        let held = working(composer: [Span(text: "› " + line)])
+        let state = PromptInputClassifier.classify(held, harness: "codex")
+        XCTAssertEqual(state.state, .draft)
+        XCTAssertEqual(state.draftLength, line.unicodeScalars.count)
+        let text = PromptInputClassifier.composerText(held, harness: "codex")
+        XCTAssertEqual(text, line)
+        XCTAssertEqual(MailboxDoorbellRecovery.composer(state: state.state, text: text), .line)
+        XCTAssertNil(MailboxDoorbellSequence.preReturn(rowIsCurrent: true, operatorInputUnchanged: true,
+            agentOwnsTerminal: true, captured: true, prompt: state.state, composer: text),
+            "the check before the Return passes on this screen")
+
+        // One character typed after it is someone's draft: the Return is refused and the recovery leaves it.
+        let edited = working(composer: [Span(text: "› " + line + "x")])
+        let editedText = PromptInputClassifier.composerText(edited, harness: "codex")
+        XCTAssertEqual(MailboxDoorbellRecovery.composer(
+            state: PromptInputClassifier.classify(edited, harness: "codex").state, text: editedText), .other)
+        XCTAssertNotNil(MailboxDoorbellSequence.preReturn(rowIsCurrent: true, operatorInputUnchanged: true,
+            agentOwnsTerminal: true, captured: true, prompt: .draft, composer: editedText))
+
+        // The same working screen with nothing typed is Codex's dim placeholder: the ring may type into it,
+        // and after the clear key the recovery reads it as empty.
+        let placeholder = working(composer: [Span(text: "› "), Span(text: "Ask Codex to do anything", faint: true)])
+        let empty = PromptRegionSnapshot(cursorX: 2, cursorY: placeholder.cursorY, cursorPendingWrap: false,
+            complete: true, rows: placeholder.rows, cells: placeholder.cells, text: placeholder.text)
+        let emptyState = PromptInputClassifier.classify(empty, harness: "codex").state
+        XCTAssertEqual(emptyState, .suggestion)
+        XCTAssertTrue(FeedAnswerPromptCommit.admits(emptyState))
+        XCTAssertEqual(MailboxDoorbellRecovery.composer(state: emptyState, text: nil), .empty)
+    }
+
     func testCodexEmptyPromptPlaceholderIsSuggestionAndHistoricalPromptRemainsUnknown() {
         let codex = region([
             Row(y: 0, spans: [Span(text: "› "), Span(text: "Ask Codex to do anything", faint: true)]),

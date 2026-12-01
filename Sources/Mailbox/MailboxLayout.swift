@@ -318,6 +318,11 @@ enum MailboxHoldNotice {
                 localized: "mailbox.hold.trace.composerUnread",
                 defaultValue: "held: the panel has no screen and c11 could not read its composer; it reads it again shortly"
             )
+        case "input_paused":  // C11-710, `MailboxDoorbellRecovery.pausedHold`
+            return String(
+                localized: "mailbox.hold.trace.inputPaused",
+                defaultValue: "held: the panel's input is paused after an interrupted write; c11 looks again when the pause lifts"
+            )
         default:
             return nil
         }

@@ -47,7 +47,7 @@ Quitting c11 detaches persistent terminals; their agents and jobs keep running. 
 
 ## When input is paused
 
-A write cut off midway (the link blinks while a message and its Return are going out) **pauses the panel's input**, so a half-sent message is never followed by more. A paused panel refuses `send` and `send-key` (`hc_input_inputFault`, or `hc_input_uncertain` for the cut write itself). Nothing resumes by itself. Recover in two steps:
+A write cut off midway (the link blinks while a message and its Return are going out) **pauses the panel's input**, so a half-sent message is never followed by more. A paused panel refuses `send` and `send-key` (`hc_input_inputFault`, or `hc_input_uncertain` for the cut write itself). One pause lifts by itself: when c11 withheld the Return of its own mailbox doorbell line in a Codex or Claude Code panel, it clears that line and lifts the pause while the composer still shows exactly that line ([mailbox](mailbox.md)). Every other pause stays until someone recovers it, in two steps:
 
 1. `c11 retry-input --panel <ref>` clears the pause; it never resends what was cut off. `reconnecting` means wait a few seconds and run it again; a panel that is not paused is refused (`hc_input_not_paused`).
 2. Clear what may be half-typed with `c11 send-key --panel <ref> ctrl+u` (or `escape` for a dialog), **the same `<ref>`**, read the screen, and only then send again.

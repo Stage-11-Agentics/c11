@@ -110,6 +110,47 @@ final class MailboxReceiptStatusTests: XCTestCase {
         XCTAssertEqual(json["wait_reason"] as? String, "stranded")
     }
 
+    /// C11-710: a ring at a paused panel is a hold with its own name, not a failed ring, and status says so. Once
+    /// c11 has cleared its own line the mail is not held by anything: it waits for the agent's next idle.
+    func testAPausedPanelIsHeldByNameAndAClearedLineWaitsForTheNextIdle() throws {
+        let zone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = Date()
+        let sent = now.addingTimeInterval(-40)
+        let id = newId(sent)
+        let cut = MailboxDispatchLog.Event.handler(id: id, recipient: "lead", handler: "stdin",
+            outcome: .doorbellSkipped, bytes: nil, elapsedMs: nil, reason: "stranded", recipientPanel: recipient,
+            why: "return_cut")
+        let paused = MailboxDispatchLog.Event.doorbellRecheck(id: id, recipient: "lead", reason: "input_paused",
+            nextMs: 5000, recipientPanel: recipient)
+        try writeLog(dispatched(id, at: sent) + [line(stdin(id, .doorbell, "started"), sent), line(cut, sent)])
+        try deliverFile(id, to: recipient, read: false)
+        var report = try status(id)
+        XCTAssertEqual(report.recipients.first?.delivery, .held)
+        XCTAssertTrue(report.humanText(now: now, timeZone: zone)
+            .contains("held: the doorbell line was typed but the agent did not take it (its Return was not sent)"))
+
+        try writeLog(dispatched(id, at: sent) + [line(stdin(id, .doorbell, "started"), sent), line(cut, sent),
+            line(stdin(id, .doorbellSkipped, "input_paused"), sent), line(paused, sent)])
+        report = try status(id)
+        XCTAssertEqual(report.recipients.first?.delivery, .held)
+        let text = report.humanText(now: now, timeZone: zone)
+        XCTAssertTrue(text.contains("delivered  no, held: the panel's input is paused after an interrupted write; c11 looks again when the pause lifts"), text)
+        var json = try XCTUnwrap((report.jsonObject(timeZone: zone, now: now)["recipients"] as? [[String: Any]])?.first)
+        XCTAssertEqual(json["wait_reason"] as? String, "input_paused")
+
+        let cleared = MailboxDispatchLog.Event.doorbellRecheck(id: id, recipient: "lead", reason: "line_cleared",
+            nextMs: 500, recipientPanel: recipient)
+        try writeLog(dispatched(id, at: sent) + [line(stdin(id, .doorbell, "started"), sent), line(cut, sent),
+                                                 line(cleared, sent)])
+        report = try status(id)
+        XCTAssertEqual(report.recipients.first?.delivery, .pending, "nothing holds the mail once the line is cleared")
+        json = try XCTUnwrap((report.jsonObject(timeZone: zone, now: now)["recipients"] as? [[String: Any]])?.first)
+        XCTAssertEqual(json["wait_reason"] as? String, "waiting_for_idle")
+        XCTAssertNil(json["delivery_detail"] as? String, "the why of the cut belongs to a line that is gone")
+        XCTAssertNil(MailboxHoldNotice.sentence(outcome: "doorbell_recheck", reason: "line_cleared"),
+                     "a cleared line is not a hold")
+    }
+
     /// C11H-304: a panel with no screen is held under a name that says why (its agent has not reported idle, or
     /// its composer cannot be read), not as a prompt c11 cannot read; a later delivery clears the detail.
     func testAHeadlessHoldIsNamedAndADeliveryClearsIt() throws {

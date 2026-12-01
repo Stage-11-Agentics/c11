@@ -401,6 +401,11 @@ enum MailboxReceiptStatus {
                 // An OpenCode 2 attempt awaiting replay, not a composer hold.
                 set(.pending, "native_hold")
                 wait("native_hold", nil)
+            } else if reason == "line_cleared" {
+                // C11-710: c11 cleared its own doorbell line after it withheld the Return. Nothing holds the
+                // mail now; it rings at the agent's next idle period.
+                set(.pending, "line_cleared")
+                wait("waiting_for_idle", nil)
             } else {
                 set(.held)
             }
@@ -411,7 +416,8 @@ enum MailboxReceiptStatus {
             if reason == "native_unconfirmed" { set(.held, "unconfirmed") } else { set(.failed) }
         case "doorbell_skipped":
             switch reason {
-            case "draft", "dialog", "unknown_prompt", "stranded", "headless_status", "composer_unread":
+            case "draft", "dialog", "unknown_prompt", "stranded", "headless_status", "composer_unread",
+                 "input_paused":
                 set(.held)
             case "unavailable":
                 // An unreadable or busy prompt read; retried like a hold.

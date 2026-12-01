@@ -37508,6 +37508,18 @@
         "ru": {"stringUnit": {"state": "translated", "value": "удержано: у панели нет экрана, а c11 не смог прочитать её поле ввода; вскоре он прочитает его снова"}}
       }
     },
+    "mailbox.hold.trace.inputPaused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "held: the panel's input is paused after an interrupted write; c11 looks again when the pause lifts"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "保留: 書き込みが中断されたため、パネルの入力が一時停止中。一時停止が解除されたら c11 が再度確認する"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "утримано: введення панелі призупинено після перерваного запису; щойно паузу знімуть, c11 перевірить знову"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "보류: 쓰기가 중단되어 패널의 입력이 일시 중지됨. 일시 중지가 해제되면 c11이 다시 확인함"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: 写入被中断，面板的输入已暂停；暂停解除后 c11 会再次检查"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: 寫入被中斷，面板的輸入已暫停；暫停解除後 c11 會再次檢查"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "удержано: ввод панели приостановлен после прерванной записи; как только пауза снимется, c11 проверит снова"}}
+      }
+    },
     "mailbox.relay.via": {
       "extractionState": "manual",
       "localizations": {

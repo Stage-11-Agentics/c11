@@ -611,7 +611,10 @@ final class HCDisconnectedInput: ObservableObject {
         while isFaulted, !canRetryInput, Date() < deadline, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        guard isFaulted else { return .recovered }
+        // The pause went away while this waited: someone else lifted it. The operator's button and
+        // `c11 retry-input` asked for exactly that. The quiet caller did not lift it and must not act as if it
+        // had (C11-710): it would then judge a composer someone else has already taken over.
+        guard isFaulted else { return quiet ? .notPaused : .recovered }
         if let blocker = retryBlocker {
             report(blocker, quiet: quiet)
             return blocker.reason == .reconnecting ? .reconnecting : .failed
@@ -625,7 +628,7 @@ final class HCDisconnectedInput: ObservableObject {
         guard let refusal = await attemptRetry() else { return .recovered }
         report(refusal, quiet: quiet)
         switch refusal.reason {
-        case .notPaused: return isFaulted ? .failed : .recovered
+        case .notPaused: return isFaulted ? .failed : (quiet ? .notPaused : .recovered)
         case .reconnecting: return .reconnecting
         default: return .failed
         }

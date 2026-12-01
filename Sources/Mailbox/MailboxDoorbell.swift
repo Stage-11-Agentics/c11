@@ -120,8 +120,10 @@ enum MailboxDoorbell {
         var withheldRecoveries = 0
         /// C11-710: a fresh ring's write was cut after its line went out: c11 withheld the Return, or the write
         /// was interrupted. The line may sit in the composer, and c11 decided against its Return or lost track
-        /// of it, so no later look presses Return on it. Only a read that shows the composer with no text ends
-        /// this; until then the line holds the mail like any draft.
+        /// of it, so no later look presses Return on it; it holds the mail like any draft. Set while a fresh
+        /// ring's write is under way, so a panel that moves workspaces mid-write carries it. It ends when a
+        /// fresh ring's Return is written (that ring's own check read the composer empty first), when the
+        /// recovery confirms its clear, or with a submitted ring. No single screen read ends it.
         var withheldLine = false
 
         func rung(in epoch: String) -> Bool { rungEpoch == epoch }
@@ -720,13 +722,16 @@ enum MailboxDoorbellSequence {
         }
     }
 
-    /// C11-710: whether a cut line may still be in the composer after this read. Only a composer read with no
-    /// text ends it. Other text does not: the line may be under it, and text that goes back to the exact line
-    /// must still get no Return.
-    static func withheldLineAfterRead(current: Bool, prompt: PromptInputState?) -> Bool {
-        switch prompt {
-        case .empty, .suggestion: return false
-        case .draft, .dialog, .unknown, .unavailable, nil: return current
+    /// C11-710: the cut-line mark once a ring's write has ended. `before` is the mark as it stood when the
+    /// ring started. A fresh ring cut after bytes of its line went out sets it. A fresh ring whose Return was
+    /// written ends it: its check read the composer empty before the line, so no older line is left, and this
+    /// line has its Return. A ring that wrote nothing, and a Return pressed on a stranded line, leave it.
+    static func withheldLineAfterRing(before: Bool, freshRing: Bool, outcome: HCInputOutcome) -> Bool {
+        guard freshRing else { return before }
+        switch outcome {
+        case .uncertain(let receipt): return receipt.bodyBytesWritten > 0 ? true : before
+        case .written(let receipt): return receipt.returnWritten ? false : before
+        case .refused: return before
         }
     }
 
@@ -1045,11 +1050,14 @@ enum MailboxDoorbellRecovery {
         // The agent redraws its composer a moment after the key. An empty composer is the recovery. Text that
         // is not c11's line is someone typing after the clear, and their input is not paused. A line still
         // there, or a screen that cannot be read, is not a clear c11 can vouch for: the panel is paused again.
+        // Two empty looks in a row, not one: a look can land while the agent is redrawing its composer.
         var last = Composer.unread
+        var empties = 0
         for _ in 0..<confirmLooks {
             await effects.sleep(lookGapNanoseconds)
             last = effects.look().composer
-            if last == .empty { return .recovered }
+            empties = last == .empty ? empties + 1 : 0
+            if empties == 2 { return .recovered }
         }
         if last == .other || last == .dialog { return .overtaken }
         effects.pauseAgain()

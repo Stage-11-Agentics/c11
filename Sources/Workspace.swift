@@ -8741,12 +8741,8 @@ final class Workspace: Identifiable, ObservableObject {
             )
             // C11H-306: a headless read that shows the composer without the line ends its stranded hold too.
             let clearsHeadless = input.headless && input.prompt != nil && !pending
-            // C11-710: a cut line's mark ends only on a read of a composer with no text.
-            let withheld = MailboxDoorbellSequence.withheldLineAfterRead(current: input.withheldLine, prompt: input.prompt)
-            input.withheldLine = withheld
             mailboxStdinState.doorbell.update(surfaceId: surfaceId) { ledger in
                 ledger.strandedPending = pending
-                ledger.withheldLine = withheld
                 if clearsHeadless { ledger.headlessStrandedEpoch = nil }
             }
             if clearsHeadless { input.headlessStranded = false }
@@ -9978,11 +9974,15 @@ final class Workspace: Identifiable, ObservableObject {
                 guard MailboxDoorbellSequence.preReturn(rowIsCurrent: true, operatorInputUnchanged: true,
                     agentOwnsTerminal: true, captured: true, prompt: state, composer: composer,
                     journalTurnOpen: false, journalInterruptionSettling: false) == nil else {
-                    switch MailboxDoorbellRecovery.composer(state: state, text: composer) {
-                    case .empty: return no("line_not_shown")
+                    // A composer that is empty or holds the start of the line is a line still being drawn.
+                    if FeedAnswerComposerCheck.compare(state: state, composer: composer,
+                                                       expected: MailboxDoorbell.text) == .notVisible {
+                        return no("line_not_shown")
+                    }
+                    switch state {
                     case .dialog: return no("dialog")
-                    case .unread: return no("screen_unread")
-                    case .line, .other: return no("composer_changed")
+                    case .unknown, .unavailable: return no("screen_unread")
+                    case .draft, .empty, .suggestion: return no("composer_changed")
                     }
                 }
                 return true
@@ -10000,6 +10000,12 @@ final class Workspace: Identifiable, ObservableObject {
             baseline.prompt = strandedEpoch == nil ? .empty : .draft
             // C11-710: the operator's stamps before any byte, for the look that undoes a withheld line.
             let operatorKeyAt = terminalSurface.lastOperatorKeyAt
+            // C11-710: a line is going out. Marked before the write, so a panel that moves to another workspace
+            // while the write waits carries the mark with its ledger; settled once the write has ended.
+            let markedBefore = self.mailboxStdinState.doorbell.ledger(for: surfaceId).withheldLine
+            if strandedEpoch == nil {
+                self.mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.withheldLine = true }
+            }
             let outcome = await terminalSurface.submitHCInput(strandedEpoch == nil ? MailboxDoorbell.text : "",
                 submit: true, source: .mailbox,
                 screenGuard: { _ in guardPrompt(strandedEpoch != nil) },
@@ -10022,15 +10028,20 @@ final class Workspace: Identifiable, ObservableObject {
             #if DEBUG
             MailboxDoorbellDebugRefusal.shared.ringEnded(panelID: surfaceId)
             #endif
-            // C11-710: a fresh ring cut after its line went out. Whatever follows, no later look presses
-            // Return on that line (`Ledger.withheldLine`).
+            // C11-710: a fresh ring cut after its line went out stays marked. Whatever follows, no later look
+            // presses Return on that line (`Ledger.withheldLine`). A panel that moved away meanwhile took its
+            // ledger, mark set, with it; nothing is recreated for it here.
+            let stillHere = self.panels[surfaceId] != nil
+            if stillHere {
+                let marked = MailboxDoorbellSequence.withheldLineAfterRing(before: markedBefore,
+                    freshRing: strandedEpoch == nil, outcome: outcome)
+                self.mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.withheldLine = marked }
+            }
             var withheldReceipt: HCWriteReceipt?
-            if strandedEpoch == nil, case .uncertain(let receipt) = outcome, receipt.bodyBytesWritten > 0 {
-                self.mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.withheldLine = true }
-                if receipt.returnWithheld != nil {
-                    withheldReceipt = receipt
-                    MailboxDoorbellRecovery.logWithheld(panelID: surfaceId, cause: receipt.returnWithheld, check: lastNo.why)
-                }
+            if strandedEpoch == nil, case .uncertain(let receipt) = outcome, receipt.bodyBytesWritten > 0,
+               receipt.returnWithheld != nil {
+                withheldReceipt = receipt
+                MailboxDoorbellRecovery.logWithheld(panelID: surfaceId, cause: receipt.returnWithheld, check: lastNo.why)
             }
             guard current() else {
                 self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed,

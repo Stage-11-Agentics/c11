@@ -3062,6 +3062,7 @@ final class MailboxHeadlessHoldTests: XCTestCase {
 final class MailboxDoorbellRecoveryTests: XCTestCase {
     private typealias Recovery = MailboxDoorbellRecovery
 
+    @MainActor
     private final class Panel {
         var paused = true
         var composer: Recovery.Composer = .line
@@ -3076,6 +3077,10 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         var clearWorks = true
         /// What the composer holds once the clear key has gone out, when someone types right after it.
         var typedAfterClear: Recovery.Composer?
+        /// What the looks after the clear key read first (a look that lands mid-redraw).
+        var afterKeyReadings: [Recovery.Composer] = []
+        /// Every effect in the order it ran.
+        var events: [String] = []
         var keys: [String] = []
         var looks = 0
         var resumes = 0
@@ -3088,12 +3093,19 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
                 freshScreen: { self.screenComes },
                 look: {
                     self.looks += 1
-                    let composer = self.readings.isEmpty ? self.composer : self.readings.removeFirst()
+                    self.events.append("look")
+                    let composer: Recovery.Composer
+                    if !self.keys.isEmpty, !self.afterKeyReadings.isEmpty {
+                        composer = self.afterKeyReadings.removeFirst()
+                    } else {
+                        composer = self.readings.isEmpty ? self.composer : self.readings.removeFirst()
+                    }
                     return Recovery.Look(sameTarget: self.sameTarget, agentOwnsTerminal: self.owns,
                                          operatorUntouched: self.untouched, composer: composer)
                 },
                 resume: {
                     self.resumes += 1
+                    self.events.append("resume")
                     guard self.resumeAllowed else { return false }
                     self.paused = false
                     self.afterResume?()
@@ -3102,12 +3114,13 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
                 pressClear: {
                     // A paused panel drops keys; so does one with no terminal.
                     guard self.canPress, !self.paused else { return false }
+                    self.events.append("press")
                     self.keys.append(Recovery.clearKey)
                     if self.clearWorks { self.composer = self.typedAfterClear ?? .empty }
                     return true
                 },
                 pauseAgain: { self.pausedAgain += 1; self.paused = true },
-                sleep: { _ in })
+                sleep: { [weak self] _ in await MainActor.run { self?.events.append("sleep") } })
         }
     }
 
@@ -3127,6 +3140,28 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(panel.composer, .empty)
         XCTAssertEqual(panel.resumes, 1)
         XCTAssertEqual(panel.pausedAgain, 0)
+        // The key follows the look that read the line with nothing between them: no wait, no other effect.
+        let press = panel.events.firstIndex(of: "press")!
+        XCTAssertEqual(panel.events[press - 1], "look")
+        XCTAssertEqual(Array(panel.events.prefix(press + 1)), ["look", "resume", "look", "press"])
+        // One empty look is not the proof: a look can land while the agent redraws its composer.
+        XCTAssertEqual(panel.events.filter { $0 == "look" }.count, 4, "two looks before the key, two empty looks after")
+
+        // A busy read just before the key is taken again, and the key still follows a look directly.
+        let busy = Panel()
+        busy.afterResume = { busy.readings = [.unread] }
+        let again = await Recovery.run(busy.effects)
+        XCTAssertEqual(again, .recovered)
+        let pressed = busy.events.firstIndex(of: "press")!
+        XCTAssertEqual(Array(busy.events[(pressed - 3)...pressed]), ["look", "sleep", "look", "press"])
+
+        // An empty look followed by the line again was a look mid-redraw: the clear is not confirmed.
+        let torn = Panel()
+        torn.clearWorks = false
+        torn.afterKeyReadings = [.empty]
+        let unconfirmed = await Recovery.run(torn.effects)
+        XCTAssertEqual(unconfirmed, .pausedAgain(.clearUnconfirmed))
+        XCTAssertTrue(torn.paused)
     }
 
     /// Someone else's text is never touched: any composer that is not exactly the line keeps the pause, with no
@@ -3287,21 +3322,34 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         input.turnlessReringDue = false
         XCTAssertEqual(MailboxDoorbellSequence.look(input, composer: .matches, busyExhausted: false), .submitStranded)
 
-        // Only a composer read with no text ends the mark. Other text does not: the line may be under it, and
-        // text that goes back to the exact line still gets no Return.
-        for prompt in [PromptInputState.draft, .dialog, .unknown, .unavailable] {
-            XCTAssertTrue(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: prompt), "\(prompt)")
-        }
-        XCTAssertTrue(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: nil), "no read")
-        XCTAssertFalse(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: .empty))
-        XCTAssertFalse(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: .suggestion))
-        XCTAssertFalse(MailboxDoorbellSequence.withheldLineAfterRead(current: false, prompt: .draft))
-        // Emptied, the composer rings as any empty composer does.
+        // The mark does not hold mail by itself: an emptied composer rings as any empty composer does.
         var emptied = MailboxDoorbell.Input()
         emptied.unreadIds = ["a"]
         emptied.prompt = .empty
-        emptied.withheldLine = MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: .empty)
+        emptied.withheldLine = true
         XCTAssertEqual(MailboxDoorbell.decide(emptied), .ring)
+
+        // What sets and ends the mark is how a ring's write ended, never one read of the screen.
+        func receipt(body: Int, returned: Bool, withheld: String? = nil) -> HCWriteReceipt {
+            HCWriteReceipt(operationID: UUID(), attachmentGeneration: 1, bodyBytesWritten: body,
+                           returnWritten: returned, returnWithheld: withheld)
+        }
+        func after(_ before: Bool, fresh: Bool = true, _ outcome: HCInputOutcome) -> Bool {
+            MailboxDoorbellSequence.withheldLineAfterRing(before: before, freshRing: fresh, outcome: outcome)
+        }
+        XCTAssertTrue(after(false, .uncertain(receipt(body: 56, returned: false, withheld: "prompt_changed"))),
+                      "the Return was withheld")
+        XCTAssertTrue(after(false, .uncertain(receipt(body: 20, returned: false))), "the write was interrupted mid-line")
+        XCTAssertFalse(after(false, .uncertain(receipt(body: 0, returned: false))), "no byte of a line went out")
+        XCTAssertFalse(after(false, .refused(.guardRefused)))
+        // An older cut line may still be there when a ring writes nothing.
+        XCTAssertTrue(after(true, .refused(.guardRefused)))
+        XCTAssertTrue(after(true, .uncertain(receipt(body: 0, returned: false))))
+        // A fresh ring whose Return was written read the composer empty first: no older line is left.
+        XCTAssertFalse(after(true, .written(receipt(body: 56, returned: true))))
+        // A Return pressed on a stranded line is not a fresh ring and changes nothing.
+        XCTAssertTrue(after(true, fresh: false, .written(receipt(body: 0, returned: true))))
+        XCTAssertFalse(after(false, fresh: false, .uncertain(receipt(body: 56, returned: false))))
         // A submitted ring ends it too.
         var ledger = MailboxDoorbell.Ledger()
         ledger.withheldLine = true

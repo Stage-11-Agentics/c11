@@ -232,6 +232,36 @@ final class HCDisconnectedInputTests: XCTestCase {
         XCTAssertEqual(second.submissions.count, 1)
     }
 
+    /// C11-710: the pause can be lifted by someone else while the mailbox waits to lift it: an agent told to run
+    /// `c11 retry-input`, or the operator's button. The quiet reset then did not lift it and says so, so the
+    /// mailbox stops instead of judging a composer someone else has taken over. The button's own call still
+    /// reports the pause gone.
+    func testAQuietResetDoesNotClaimAPauseSomeoneElseLifted() async {
+        for quiet in [true, false] {
+            let f = HCReconnectFixture()
+            let request = f.request(source: .mailbox)
+            let receipt = HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
+                bodyBytesWritten: request.payload.count, returnWritten: false, returnWithheld: "prompt_changed")
+            f.attachment.submitHandler = { _ in .uncertain(receipt) }
+            let policy = HCDisconnectedInput(panelID: f.panelID, setAdmission: HCReconnectTestAttachment.setAdmission,
+                                             resetFault: { _, _ in true })
+            policy.retryLog = { _ in }
+            policy.bind(f.attachment, display: f.display(1))
+            _ = await policy.submit(request)
+            // Waits for a fresh attachment; none comes to it before the other caller is done.
+            let waiting = Task { quiet ? await policy.resumeAfterOwnWrite(seconds: 3) : await policy.retryInputWaiting(seconds: 3) }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            policy.disconnect()
+            let second = HCReconnectTestAttachment(key: f.key, generation: 2)
+            policy.bind(second, display: f.display(2))
+            let other = await policy.retryInput()
+            XCTAssertTrue(other, "someone else lifted the pause")
+            let outcome = await waiting.value
+            XCTAssertEqual(outcome, quiet ? .notPaused : .recovered)
+            XCTAssertFalse(policy.isFaulted)
+        }
+    }
+
     /// C11-710: every way a pause lifts tells the owner, so mail held behind it is looked at again.
     func testRetryInputTellsTheOwnerThePauseLifted() async {
         let f = HCReconnectFixture()

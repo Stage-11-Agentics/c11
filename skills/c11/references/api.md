@@ -1792,7 +1792,7 @@ validation. Arm it with the exact `workspace_id`, `panel_id`, and `hold_ms` (1â€
 before calling `feed.answer`; the one-shot delay is added after paste and before
 the Return callback. It is omitted from Release builds and does not send Return.
 
-Debug builds also expose `debug.mailbox.refuse_return_check`. Arm it with the exact
+Debug builds also expose `debug.mailbox.refuse_return_check`. Arm it with the panel's
 `workspace_id` and `panel_id`; the next mailbox doorbell typed into that panel has the
 check before its Return answer no, so the Return is withheld. One shot, omitted from
 Release builds.

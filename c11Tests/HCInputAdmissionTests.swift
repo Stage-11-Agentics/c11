@@ -341,6 +341,18 @@ final class HCInputAdmissionTests: XCTestCase {
             XCTAssertNil(receipt.returnWithheld, reattached ? "a new attachment" : "a closed gate")
         }
 
+        // The check itself says no, but the gate was closed under it: the port changed, and that is the cut.
+        let closedWriter = HCAdmissionReturnWriter()
+        let closed = coordinator(closedWriter)
+        let underClosedGate = HCInputRequest(operationID: UUID(), panelID: panel, key: key,
+            attachmentGeneration: 3, source: .mailbox, payload: Data("invitation".utf8), submitReturn: true,
+            returnGuard: { _ in
+                closed.invalidate(generation: 3, reason: .unavailable)
+                return false
+            })
+        guard case .uncertain(let lost) = await closed.submit(underClosedGate) else { return XCTFail("Return crossed a closed gate") }
+        XCTAssertNil(lost.returnWithheld, "a no under a gate that closed is not c11's own withheld Return")
+
         let entered = expectation(description: "body reached transport")
         let cancelled = expectation(description: "writer revoked while awaiting write")
         let held = HCAdmissionSuspendedWriter(entered: { entered.fulfill() }, cancelled: { cancelled.fulfill() })

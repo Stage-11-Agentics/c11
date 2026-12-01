@@ -151,6 +151,27 @@ final class HCDisconnectedInputTests: XCTestCase {
         XCTAssertFalse(cut.holdsBarForOwnWrite)
         XCTAssertEqual(HCInputBarModel(cut)?.role, .paused)
 
+        // Input the operator made is refused by the pause while the bar is held back: they get the bar now.
+        // A program's refused send does not end the hold.
+        var keyAt: Date?
+        let f = HCReconnectFixture()
+        let request = f.request(source: .mailbox)
+        f.attachment.submitHandler = { _ in .uncertain(HCWriteReceipt(operationID: request.operationID,
+            attachmentGeneration: 1, bodyBytesWritten: request.payload.count, returnWritten: false,
+            returnWithheld: "prompt_changed")) }
+        let typedInto = HCDisconnectedInput(panelID: f.panelID, setAdmission: HCReconnectTestAttachment.setAdmission,
+            resetFault: { _, _ in true }, lastOperatorKey: { keyAt })
+        typedInto.bind(f.attachment, display: f.display(1))
+        _ = await typedInto.submit(request)
+        XCTAssertTrue(typedInto.holdsBarForOwnWrite)
+        typedInto.record(.refused(.inputFault), from: .program)
+        typedInto.record(.refused(.inputFault), from: .keystroke)   // no operator key since the hold began
+        XCTAssertTrue(typedInto.holdsBarForOwnWrite)
+        keyAt = Date().addingTimeInterval(1)
+        typedInto.record(.refused(.inputFault), from: .keystroke)
+        XCTAssertFalse(typedInto.holdsBarForOwnWrite)
+        XCTAssertEqual(HCInputBarModel(typedInto)?.role, .paused)
+
         // A recovery that never reports back cannot hide the bar for good.
         let silent = await faulted(source: .mailbox, withheld: "prompt_changed", holdSeconds: 0.05)
         XCTAssertNil(HCInputBarModel(silent))

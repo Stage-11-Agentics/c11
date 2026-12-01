@@ -134,7 +134,7 @@ final class MailboxReceiptStatusTests: XCTestCase {
         report = try status(id)
         XCTAssertEqual(report.recipients.first?.delivery, .held)
         let text = report.humanText(now: now, timeZone: zone)
-        XCTAssertTrue(text.contains("delivered  no, held: the panel's input is paused after an interrupted write; it rings once the pause lifts"), text)
+        XCTAssertTrue(text.contains("delivered  no, held: the panel's input is paused after an interrupted write; c11 looks again when the pause lifts"), text)
         var json = try XCTUnwrap((report.jsonObject(timeZone: zone, now: now)["recipients"] as? [[String: Any]])?.first)
         XCTAssertEqual(json["wait_reason"] as? String, "input_paused")
 

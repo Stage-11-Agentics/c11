@@ -182,6 +182,7 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
             }
         } else if let predicate = request.returnGuard {
             let looks = request.returnGuardLooks
+            let looksAgain = request.returnGuardLooksAgain
             beforeReturn = { [self] in
                 // The check runs after the body is out, so a no also costs the
                 // pause (C11H-124). The display revision moves for reasons that
@@ -216,7 +217,9 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
                                     return open
                                 }
                                 noes += 1
-                                guard noes < looks else {
+                                var again = noes < looks
+                                if again, let looksAgain { again = await looksAgain() }
+                                guard again else {
                                     withheld.set("prompt_changed")
                                     Self.logReturnCheck(generation: generation, attempt: moves, outcome: "prompt_changed")
                                     return false
@@ -225,6 +228,12 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
                             }
                         }
                     } else if displayRevision() == revision {
+                        // No receipt can also mean the attachment went away under the wait; that is not the
+                        // check's own answer.
+                        guard !Task.isCancelled, gate.refusal(for: stamp) == nil else {
+                            Self.logReturnCheck(generation: generation, attempt: moves, outcome: "gate")
+                            return false
+                        }
                         withheld.set("screen_unavailable")
                         Self.logReturnCheck(generation: generation, attempt: moves, outcome: "screen_unavailable")
                         return false
@@ -254,10 +263,13 @@ final class HCInputCoordinator: HCInputPort, @unchecked Sendable {
             writer.cancel(reservation)
         }
         if case .uncertain(var receipt) = outcome {
+            // Read before this write's own pause closes the gate: a gate already closed, or a cancelled
+            // write, was cut by something else (a detach, a lost connection), whatever the check also said.
+            let onlyTheCheck = gate.refusal(for: stamp) == nil && !Task.isCancelled
             invalidate(generation: generation, reason: .inputFault)
             // C11-710: the check withheld this Return itself. The pause is latched as for any cut write; the
             // receipt says which cut this was, so the writer of the text can undo its own line.
-            if !receipt.returnWritten, receipt.bodyBytesWritten > 0, let cause = withheld.value {
+            if onlyTheCheck, !receipt.returnWritten, receipt.bodyBytesWritten > 0, let cause = withheld.value {
                 receipt.returnWithheld = cause
                 return .uncertain(receipt)
             }

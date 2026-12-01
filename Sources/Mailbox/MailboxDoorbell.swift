@@ -85,6 +85,9 @@ enum MailboxDoorbell {
         /// C11-710: the panel's input is paused (an interrupted write latched it). Nothing can be typed until
         /// the pause lifts, so this is the hold, whatever the composer shows.
         var inputPaused: Bool = false
+        /// C11-710: a fresh ring's write was cut after its line went out (`Ledger.withheldLine`). No look
+        /// presses Return on that line.
+        var withheldLine: Bool = false
 
         static let absent = Input(hasUnread: false, prompt: nil)
     }
@@ -115,6 +118,11 @@ enum MailboxDoorbell {
         /// C11-710: recoveries of a withheld doorbell Return since the last submitted ring. At
         /// `MailboxDoorbellRecovery.limit` the next withheld Return keeps its pause.
         var withheldRecoveries = 0
+        /// C11-710: a fresh ring's write was cut after its line went out: c11 withheld the Return, or the write
+        /// was interrupted. The line may sit in the composer, and c11 decided against its Return or lost track
+        /// of it, so no later look presses Return on it. Only a read that shows the composer with no text ends
+        /// this; until then the line holds the mail like any draft.
+        var withheldLine = false
 
         func rung(in epoch: String) -> Bool { rungEpoch == epoch }
 
@@ -407,6 +415,7 @@ enum MailboxDoorbellSequence {
         ledger.draftWatch = nil
         ledger.strandedPending = false
         ledger.withheldRecoveries = 0
+        ledger.withheldLine = false
     }
 
     /// Nothing still unread ends the series. The next envelope must not
@@ -664,7 +673,8 @@ enum MailboxDoorbellSequence {
     /// back exactly, qualifies; a prefix or an edit stays held. Every other
     /// ring check applies, including the quiet window and the rate cap.
     static func submitsStranded(_ input: MailboxDoorbell.Input, composer: FeedAnswerComposerCheck?) -> Bool {
-        guard !input.nativeRoute, composer == .matches else { return false }
+        // C11-710: a line whose write was cut is never given its Return later; it holds like a draft.
+        guard !input.nativeRoute, !input.withheldLine, composer == .matches else { return false }
         return MailboxDoorbell.decide(strandedProbe(input)) == .ring
     }
 
@@ -707,6 +717,16 @@ enum MailboxDoorbellSequence {
             return false
         case .dialog, .unknown, .unavailable, nil:
             return current
+        }
+    }
+
+    /// C11-710: whether a cut line may still be in the composer after this read. Only a composer read with no
+    /// text ends it. Other text does not: the line may be under it, and text that goes back to the exact line
+    /// must still get no Return.
+    static func withheldLineAfterRead(current: Bool, prompt: PromptInputState?) -> Bool {
+        switch prompt {
+        case .empty, .suggestion: return false
+        case .draft, .dialog, .unknown, .unavailable, nil: return current
         }
     }
 
@@ -930,10 +950,15 @@ enum MailboxDoorbellRecovery {
     enum Outcome: Equatable {
         /// The line is cleared, a look read the composer empty, and the pause is lifted. The mail is still unread.
         case recovered
+        /// The clear key went out and the pause stays lifted, but the composer now holds text that is not
+        /// c11's line alone: someone typed after the clear. c11 does not pause over input it did not make. The
+        /// line stays marked (`Ledger.withheldLine`), so no look presses Return on whatever is left of it.
+        case overtaken
         /// Nothing was typed and the pause stands, as for any cut write.
         case kept(Stop)
         /// The pause was lifted and the panel was paused again: the composer was no longer c11's line (nothing
-        /// was typed), or the clear key went out and no look read the composer empty (`clearUnconfirmed`).
+        /// was typed), or the clear key went out and the line is still there or cannot be read
+        /// (`clearUnconfirmed`).
         case pausedAgain(Stop)
     }
 
@@ -1017,12 +1042,16 @@ enum MailboxDoorbellRecovery {
             effects.pauseAgain()
             return .pausedAgain(late)
         }
-        // The pause stays lifted only once a look reads the composer empty. A line that might still be there
-        // must not be left where a later look could press Return on it.
+        // The agent redraws its composer a moment after the key. An empty composer is the recovery. Text that
+        // is not c11's line is someone typing after the clear, and their input is not paused. A line still
+        // there, or a screen that cannot be read, is not a clear c11 can vouch for: the panel is paused again.
+        var last = Composer.unread
         for _ in 0..<confirmLooks {
             await effects.sleep(lookGapNanoseconds)
-            if effects.look().composer == .empty { return .recovered }
+            last = effects.look().composer
+            if last == .empty { return .recovered }
         }
+        if last == .other || last == .dialog { return .overtaken }
         effects.pauseAgain()
         return .pausedAgain(.clearUnconfirmed)
     }
@@ -1042,6 +1071,7 @@ extension MailboxDoorbellRecovery {
         let text: String
         switch outcome {
         case .recovered: text = "outcome=recovered"
+        case .overtaken: text = "outcome=overtaken"
         case .kept(let stop): text = "outcome=kept why=\(stop.rawValue)"
         case .pausedAgain(let stop): text = "outcome=paused_again why=\(stop.rawValue)"
         }
@@ -1053,6 +1083,16 @@ extension MailboxDoorbellRecovery {
 @MainActor
 final class MailboxDoorbellCheckNote {
     var why: String?
+
+    /// Whether another look could answer differently: a read that lost the terminal's lock, a screen that could
+    /// not be judged, or a line the agent has not drawn yet. The operator's input, a changed composer, a dialog,
+    /// an open turn or a changed target stay what they are, and are not asked twice.
+    var worthAnotherLook: Bool {
+        switch why {
+        case "read_busy", "screen_unread", "line_not_shown": return true
+        default: return false
+        }
+    }
 }
 
 #if DEBUG

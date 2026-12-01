@@ -321,7 +321,7 @@ enum MailboxHoldNotice {
         case "input_paused":  // C11-710, `MailboxDoorbellRecovery.pausedHold`
             return String(
                 localized: "mailbox.hold.trace.inputPaused",
-                defaultValue: "held: the panel's input is paused after an interrupted write; it rings once the pause lifts"
+                defaultValue: "held: the panel's input is paused after an interrupted write; c11 looks again when the pause lifts"
             )
         default:
             return nil

@@ -302,6 +302,17 @@ final class HCInputAdmissionTests: XCTestCase {
         XCTAssertEqual(writer.received, operation.payload, "no Return byte followed")
         guard case .refused(.inputFault) = await input.submit(request()) else { return XCTFail("the cut write did not pause") }
 
+        // A no that another look cannot change ends the looks at once.
+        let definite = HCAdmissionReturnWriter()
+        let asked = HCAdmissionCounter()
+        let final = HCInputRequest(operationID: UUID(), panelID: panel, key: key,
+            attachmentGeneration: 3, source: .mailbox, payload: Data("invitation".utf8), submitReturn: true,
+            returnGuard: { _ in _ = asked.next(); return false }, returnGuardLooks: 3,
+            returnGuardLooksAgain: { false })
+        guard case .uncertain(let once) = await coordinator(definite).submit(final) else { return XCTFail("a definite no sent the Return") }
+        XCTAssertEqual(asked.count, 1)
+        XCTAssertEqual(once.returnWithheld, "prompt_changed")
+
         // More looks than the limit are read as the limit, and fewer than one as one.
         XCTAssertEqual(HCInputRequest(operationID: UUID(), panelID: panel, key: key, attachmentGeneration: 3,
             source: .mailbox, payload: Data(), submitReturn: true, returnGuardLooks: 99).returnGuardLooks,

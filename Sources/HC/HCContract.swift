@@ -768,6 +768,10 @@ struct HCInputRequest: Sendable {
     /// withheld Return costs the pause. Looks after the first are `HCInputRequest.returnGuardLookGapNanoseconds`
     /// apart. 1 asks once, as every caller but the mailbox doorbell does.
     let returnGuardLooks: Int
+    /// C11-710: asked after `returnGuard` says no and before it is asked again: false ends the looks at once.
+    /// A no that another look cannot change (the operator typed, the composer holds other text) is then not
+    /// held for the remaining looks. Nil asks again every time.
+    let returnGuardLooksAgain: (@Sendable () async -> Bool)?
 
     /// The gap between two looks of a return guard that is asked more than once.
     static let returnGuardLookGapNanoseconds: UInt64 = 75_000_000
@@ -785,7 +789,8 @@ struct HCInputRequest: Sendable {
         screenGuard: HCInputGuard? = nil,
         returnGuard: HCInputGuard? = nil,
         eligibility: (@Sendable () async -> Bool)? = nil,
-        returnGuardLooks: Int = 1
+        returnGuardLooks: Int = 1,
+        returnGuardLooksAgain: (@Sendable () async -> Bool)? = nil
     ) {
         self.operationID = operationID
         self.panelID = panelID
@@ -798,6 +803,7 @@ struct HCInputRequest: Sendable {
         self.returnGuard = returnGuard
         self.eligibility = eligibility
         self.returnGuardLooks = min(max(1, returnGuardLooks), Self.returnGuardLooksLimit)
+        self.returnGuardLooksAgain = returnGuardLooksAgain
     }
 }
 

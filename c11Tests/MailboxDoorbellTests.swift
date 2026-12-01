@@ -1202,7 +1202,7 @@ final class HeldComposerSeriesTests: XCTestCase {
         XCTAssertEqual(Array(run.delays.prefix(3)), [5, 15, 30])
         XCTAssertTrue(run.relooks.allSatisfy { $0 == "input_paused" })
         XCTAssertEqual(MailboxHoldNotice.sentence(outcome: "doorbell_skipped", reason: "input_paused"),
-                       "held: the panel's input is paused after an interrupted write; it rings once the pause lifts")
+                       "held: the panel's input is paused after an interrupted write; c11 looks again when the pause lifts")
         // The pause is not a draft: the drawer's "held behind a draft" count stays at zero.
         XCTAssertEqual(MailboxHoldNotice.draftHoldCount(relook: "input_paused", queued: 3), 0)
 
@@ -3074,6 +3074,8 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         var resumeAllowed = true
         var canPress = true
         var clearWorks = true
+        /// What the composer holds once the clear key has gone out, when someone types right after it.
+        var typedAfterClear: Recovery.Composer?
         var keys: [String] = []
         var looks = 0
         var resumes = 0
@@ -3101,7 +3103,7 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
                     // A paused panel drops keys; so does one with no terminal.
                     guard self.canPress, !self.paused else { return false }
                     self.keys.append(Recovery.clearKey)
-                    if self.clearWorks { self.composer = .empty }
+                    if self.clearWorks { self.composer = self.typedAfterClear ?? .empty }
                     return true
                 },
                 pauseAgain: { self.pausedAgain += 1; self.paused = true },
@@ -3225,8 +3227,8 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertTrue(gone.paused)
     }
 
-    /// The pause stays lifted only once a look reads the composer empty. A line that might still be there is
-    /// not left where a later look could press Return on it.
+    /// The pause stays lifted only once a look reads the composer empty. A line that is still there after the
+    /// key, or a screen that cannot be read, is not a clear c11 can vouch for: the panel is paused again.
     func testAClearThatNoLookConfirmsPausesThePanelAgain() async {
         let panel = Panel()
         panel.clearWorks = false
@@ -3235,6 +3237,93 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(panel.keys, ["ctrl+u"], "the key is pressed once, never again")
         XCTAssertTrue(panel.paused)
         XCTAssertEqual(panel.looks, 2 + Recovery.confirmLooks)
+
+        let dark = Panel()
+        dark.typedAfterClear = .unread
+        let unread = await Recovery.run(dark.effects)
+        XCTAssertEqual(unread, .pausedAgain(.clearUnconfirmed))
+        XCTAssertTrue(dark.paused)
+    }
+
+    /// Once the pause is lifted, an agent's send or the operator's keys go through again. Text that appears
+    /// after the clear key is theirs: c11 does not pause over input it did not make, and it presses nothing more.
+    func testSomeoneTypingAfterTheClearIsNotPausedOver() async {
+        for theirs in [Recovery.Composer.other, .dialog] {
+            let panel = Panel()
+            panel.typedAfterClear = theirs
+            let outcome = await Recovery.run(panel.effects)
+            XCTAssertEqual(outcome, .overtaken, "\(theirs)")
+            XCTAssertFalse(panel.paused, "their input is not cut: \(theirs)")
+            XCTAssertEqual(panel.pausedAgain, 0)
+            XCTAssertEqual(panel.keys, ["ctrl+u"])
+        }
+    }
+
+    /// The withheld Return is never sent late. A cut line that is still in the composer when the pause lifts
+    /// (the recovery stopped and the operator pressed Retry, a composer whose clear key is not proven, the
+    /// limit) is exactly the line the stranded look submits. Marked, it holds like a draft in every look: in
+    /// the idle period that rang, at the 5-minute re-ring, and after a turn edge.
+    func testACutLineNeverGetsItsReturnFromALaterLook() {
+        var input = MailboxDoorbell.Input()
+        input.unreadIds = ["a"]
+        input.prompt = .draft
+        input.withheldLine = true
+        let states: [(rung: Bool, stranded: Bool, turnless: Bool)] = [
+            (true, true, false), (true, true, true), (true, false, true), (false, true, false), (false, false, false),
+        ]
+        for state in states {
+            input.rungThisEpoch = state.rung
+            input.strandedPending = state.stranded
+            input.turnlessReringDue = state.turnless
+            XCTAssertFalse(MailboxDoorbellSequence.submitsStranded(input, composer: .matches), "\(state)")
+            let look = MailboxDoorbellSequence.look(input, composer: .matches, busyExhausted: false)
+            XCTAssertNotEqual(look, .submitStranded, "\(state)")
+            XCTAssertNotEqual(look, .decide(.ring), "a line in the composer is never typed over: \(state)")
+        }
+        // The same looks without the mark: this is the line an idle look presses Return on.
+        input.withheldLine = false
+        input.rungThisEpoch = true
+        input.strandedPending = true
+        input.turnlessReringDue = false
+        XCTAssertEqual(MailboxDoorbellSequence.look(input, composer: .matches, busyExhausted: false), .submitStranded)
+
+        // Only a composer read with no text ends the mark. Other text does not: the line may be under it, and
+        // text that goes back to the exact line still gets no Return.
+        for prompt in [PromptInputState.draft, .dialog, .unknown, .unavailable] {
+            XCTAssertTrue(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: prompt), "\(prompt)")
+        }
+        XCTAssertTrue(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: nil), "no read")
+        XCTAssertFalse(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: .empty))
+        XCTAssertFalse(MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: .suggestion))
+        XCTAssertFalse(MailboxDoorbellSequence.withheldLineAfterRead(current: false, prompt: .draft))
+        // Emptied, the composer rings as any empty composer does.
+        var emptied = MailboxDoorbell.Input()
+        emptied.unreadIds = ["a"]
+        emptied.prompt = .empty
+        emptied.withheldLine = MailboxDoorbellSequence.withheldLineAfterRead(current: true, prompt: .empty)
+        XCTAssertEqual(MailboxDoorbell.decide(emptied), .ring)
+        // A submitted ring ends it too.
+        var ledger = MailboxDoorbell.Ledger()
+        ledger.withheldLine = true
+        MailboxDoorbellSequence.coverAfterSubmit(ledger: &ledger, unread: ["a"])
+        XCTAssertFalse(ledger.withheldLine)
+    }
+
+    /// A no that another look cannot change is not asked again: the Return check does not hold the operator's
+    /// own keys behind it for the remaining looks.
+    func testOnlyANoALookCouldChangeIsWorthAnotherLook() {
+        let note = MailboxDoorbellCheckNote()
+        for why in ["read_busy", "screen_unread", "line_not_shown"] {
+            note.why = why
+            XCTAssertTrue(note.worthAnotherLook, why)
+        }
+        for why in ["operator_input", "target_changed", "not_foreground", "dialog", "composer_changed", "turn_open",
+                    "interruption_settling", "debug_refusal"] {
+            note.why = why
+            XCTAssertFalse(note.worthAnotherLook, why)
+        }
+        note.why = nil
+        XCTAssertFalse(note.worthAnotherLook)
     }
 
     /// A screen that never settles after the pause, or a reset that refuses, leaves the pause exactly as any
@@ -3297,14 +3386,6 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(ledger.withheldRecoveries, 0)
         XCTAssertNil(Recovery.refusal(source: .mailbox, freshRing: true, receipt: withheld(), harness: "codex",
                                       recoveries: ledger.withheldRecoveries))
-    }
-
-    /// The doorbell asks for the look count the coordinator allows, and uses the numbers of the look before
-    /// the ring.
-    func testTheDoorbellsReturnCheckLooksAsOftenAsTheLookBeforeTheRing() {
-        XCTAssertEqual(Recovery.returnLooks, MailboxDoorbellSequence.busyAttempts)
-        XCTAssertEqual(Double(HCInputRequest.returnGuardLookGapNanoseconds) / 1e9, MailboxDoorbellSequence.busyRetryGap,
-                       accuracy: 0.0001)
     }
 
     #if DEBUG

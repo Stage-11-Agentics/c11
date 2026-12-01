@@ -5201,7 +5201,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
                        returnGuard: HCInputGuard? = nil,
                        waitSeconds: TimeInterval = 0,
                        eligibility: (@Sendable () async -> Bool)? = nil,
-                       returnGuardLooks: Int = 1) async -> HCInputOutcome {
+                       returnGuardLooks: Int = 1,
+                       returnGuardLooksAgain: (@Sendable () async -> Bool)? = nil) async -> HCInputOutcome {
         guard let runtime = hcSession, runtime.identity.persistence == .persistent else { return .refused(.unavailable) }
         guard text.utf8.count <= HCLimits.transactionBytes else {
             let result = HCInputOutcome.refused(.tooLarge)
@@ -5232,7 +5233,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
                 // C11H-306: a screen-free check for a terminal with no screen, asked before the text and again
                 // before the Return; a no cuts the write.
                 eligibility: eligibility,
-                returnGuardLooks: returnGuardLooks)
+                returnGuardLooks: returnGuardLooks, returnGuardLooksAgain: returnGuardLooksAgain)
             return await runtime.submitInput(request)
         }
         // A submission that never reached the port is recorded here, once.

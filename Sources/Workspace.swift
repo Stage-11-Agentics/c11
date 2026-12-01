@@ -8332,6 +8332,7 @@ final class Workspace: Identifiable, ObservableObject {
         input.strandedPending = ledger.strandedPending
         // C11-710: a paused panel is the hold, before any screen is read.
         input.inputPaused = terminalPanel.surface.hcSession?.disconnectedInput?.isFaulted == true
+        input.withheldLine = ledger.withheldLine
         input.headless = headless
         input.headlessHold = headlessHold
         input.headlessStranded = headless && ledger.headlessStrandedEpoch == epoch
@@ -8740,8 +8741,12 @@ final class Workspace: Identifiable, ObservableObject {
             )
             // C11H-306: a headless read that shows the composer without the line ends its stranded hold too.
             let clearsHeadless = input.headless && input.prompt != nil && !pending
+            // C11-710: a cut line's mark ends only on a read of a composer with no text.
+            let withheld = MailboxDoorbellSequence.withheldLineAfterRead(current: input.withheldLine, prompt: input.prompt)
+            input.withheldLine = withheld
             mailboxStdinState.doorbell.update(surfaceId: surfaceId) { ledger in
                 ledger.strandedPending = pending
+                ledger.withheldLine = withheld
                 if clearsHeadless { ledger.headlessStrandedEpoch = nil }
             }
             if clearsHeadless { input.headlessStranded = false }
@@ -9558,7 +9563,8 @@ final class Workspace: Identifiable, ObservableObject {
         if surfaceObject.usesPersistentHCInput {
             beginHCMailboxDoorbell(surfaceId: surfaceId, terminalSurface: surfaceObject,
                 nativeSurface: native, surfaceLifetimeID: lifetime, operatorInputAt: operatorInputAt,
-                attempted: queued, strandedEpoch: nil)
+                attempted: queued, strandedEpoch: nil,
+                charge: .init(at: attemptAt, priorRungEpoch: priorCharge.rungEpoch, priorRungAt: priorCharge.rungAt))
             return
         }
         // The gate runs on main inside the paste-settle delay. Do not wait on
@@ -9922,7 +9928,7 @@ final class Workspace: Identifiable, ObservableObject {
     private func beginHCMailboxDoorbell(
         surfaceId: UUID, terminalSurface: TerminalSurface, nativeSurface: ghostty_surface_t,
         surfaceLifetimeID: UUID, operatorInputAt: Date?, attempted: [MailboxStdinBuffer.Entry],
-        strandedEpoch: String?
+        strandedEpoch: String?, charge: MailboxHeadlessAttemptCharge? = nil
     ) {
         Task { @MainActor [weak self, weak terminalSurface] in
             guard let self else { FeedAnswerInFlight.end(panelID: surfaceId); return }
@@ -10008,12 +10014,24 @@ final class Workspace: Identifiable, ObservableObject {
                     return guardPrompt(true)
                 },
                 // C11-710: one look can lose the terminal's lock to a redraw; a withheld Return costs the pause.
-                returnGuardLooks: MailboxDoorbellRecovery.returnLooks)
+                // A no that another look cannot change is not asked again.
+                returnGuardLooks: MailboxDoorbellRecovery.returnLooks,
+                returnGuardLooksAgain: { await MainActor.run { lastNo.worthAnotherLook } })
             // C11-710: the bar held back for a withheld Return waits no longer than this ring.
             defer { terminalSurface.hcSession?.disconnectedInput?.endOwnWriteHold() }
             #if DEBUG
             MailboxDoorbellDebugRefusal.shared.ringEnded(panelID: surfaceId)
             #endif
+            // C11-710: a fresh ring cut after its line went out. Whatever follows, no later look presses
+            // Return on that line (`Ledger.withheldLine`).
+            var withheldReceipt: HCWriteReceipt?
+            if strandedEpoch == nil, case .uncertain(let receipt) = outcome, receipt.bodyBytesWritten > 0 {
+                self.mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.withheldLine = true }
+                if receipt.returnWithheld != nil {
+                    withheldReceipt = receipt
+                    MailboxDoorbellRecovery.logWithheld(panelID: surfaceId, cause: receipt.returnWithheld, check: lastNo.why)
+                }
+            }
             guard current() else {
                 self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed,
                                                reason: sameTarget() ? "operator_input" : "target_lost")
@@ -10066,6 +10084,14 @@ final class Workspace: Identifiable, ObservableObject {
                 // C11-710: the panel's input was paused between the decision and the write. Zero bytes. The pause
                 // is the hold, and the mail looks again on the held series until it lifts.
                 let epoch = strandedEpoch ?? self.mailboxStdinState.buffer.ringEpoch(surfaceId: surfaceId)
+                // No byte reached the agent: the idle period comes back, so the look after the pause lifts can
+                // ring. The attempt keeps its place under the cap (as C11H-327 does for a panel with no screen).
+                if let charge {
+                    self.mailboxStdinState.doorbell.update(surfaceId: surfaceId) {
+                        $0.refundIdlePeriod(at: charge.at, epoch: epoch, priorRungEpoch: charge.priorRungEpoch,
+                                            priorRungAt: charge.priorRungAt)
+                    }
+                }
                 self.logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: MailboxDoorbellRecovery.pausedHold)
                 let plan = self.mailboxDoorbellPlan(decision: .skip(reason: MailboxDoorbellRecovery.pausedHold),
                     surfaceId: surfaceId, epoch: epoch, busyExhausted: false, strandedDoorbell: false)
@@ -10074,11 +10100,13 @@ final class Workspace: Identifiable, ObservableObject {
             case .refused(let reason):
                 self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_" + reason.rawValue)
                 // Zero bytes: a later prompt edge may make a new guarded attempt.
-            case .uncertain(let receipt) where strandedEpoch == nil && receipt.returnWithheld != nil:
+            case .uncertain where withheldReceipt != nil:
                 // C11-710: the line is whole in the composer and its Return was withheld by the check above.
-                await self.recoverWithheldDoorbellReturn(surfaceId: surfaceId, terminalSurface: terminalSurface,
-                    receipt: receipt, operatorInputAt: operatorInputAt, operatorKeyAt: operatorKeyAt,
-                    attempted: attempted, check: lastNo.why)
+                if let receipt = withheldReceipt {
+                    await self.recoverWithheldDoorbellReturn(surfaceId: surfaceId, terminalSurface: terminalSurface,
+                        receipt: receipt, operatorInputAt: operatorInputAt, operatorKeyAt: operatorKeyAt,
+                        attempted: attempted)
+                }
             case .uncertain, .written:
                 self.mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.strandedPending = false }
                 self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_uncertain")
@@ -10093,13 +10121,16 @@ final class Workspace: Identifiable, ObservableObject {
     /// unread either way; nothing here presses Return.
     private func recoverWithheldDoorbellReturn(
         surfaceId: UUID, terminalSurface: TerminalSurface, receipt: HCWriteReceipt, operatorInputAt: Date?,
-        operatorKeyAt: Date?, attempted: [MailboxStdinBuffer.Entry], check: String?
+        operatorKeyAt: Date?, attempted: [MailboxStdinBuffer.Entry]
     ) async {
-        MailboxDoorbellRecovery.logWithheld(panelID: surfaceId, cause: receipt.returnWithheld, check: check)
-        // The line is in the composer and its Return was not sent: the stranded hold, with its why.
+        // The line is in the composer and its Return was not sent: the stranded hold, with its why. Looks in
+        // this idle period read the composer, and none presses Return on it (`withheldLine`).
         mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.strandedPending = true }
         logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: "stranded", why: "return_cut")
-        let policy = terminalSurface.hcSession?.disconnectedInput
+        // The session that was paused. A terminal that ended and was replaced meanwhile is another session,
+        // and nothing here types into it or pauses it.
+        let session = terminalSurface.hcSession
+        let policy = session?.disconnectedInput
         let outcome: MailboxDoorbellRecovery.Outcome
         if let stop = MailboxDoorbellRecovery.refusal(source: .mailbox, freshRing: true, receipt: receipt,
             harness: surfaceActivityTerminalKind(panelId: surfaceId),
@@ -10114,17 +10145,20 @@ final class Workspace: Identifiable, ObservableObject {
                         ?? MailboxDoorbellRecovery.Look(sameTarget: false, composer: .unread)
                 },
                 resume: { await policy.resumeAfterOwnWrite(seconds: MailboxDoorbellRecovery.resumeSeconds) == .recovered },
-                pressClear: { [weak terminalSurface] in
+                pressClear: { [weak terminalSurface, weak session] in
                     // The path `c11 send-key` takes. Another writer's paste-then-Return in flight is not ours
                     // to type into.
-                    guard let terminalSurface, !terminalSurface.isInputTransactionActive,
-                          let live = terminalSurface.surface else { return false }
+                    guard let terminalSurface, let session, terminalSurface.hcSession === session,
+                          !terminalSurface.isInputTransactionActive, let live = terminalSurface.surface else { return false }
                     let pressed = TerminalController.shared.sendNamedKey(live, keyName: MailboxDoorbellRecovery.clearKey,
                         stillLive: { [weak terminalSurface] in terminalSurface?.surface })
                     if pressed { terminalSurface.forceRefresh(reason: "mailbox.doorbellRecovery") }
                     return pressed
                 },
-                pauseAgain: { [weak terminalSurface] in terminalSurface?.hcSession?.inputInterrupted() }))
+                pauseAgain: { [weak terminalSurface, weak session] in
+                    guard let session, terminalSurface?.hcSession === session else { return }
+                    session.inputInterrupted()
+                }))
         } else {
             outcome = .kept(.screenNotSettled)
         }
@@ -10135,6 +10169,7 @@ final class Workspace: Identifiable, ObservableObject {
         case .recovered:
             mailboxStdinState.doorbell.update(surfaceId: surfaceId) { ledger in
                 ledger.strandedPending = false
+                ledger.withheldLine = false
                 ledger.withheldRecoveries += 1
             }
             // The mail is still unread. This look writes why it waits now (the attempt used its idle period),
@@ -10144,6 +10179,10 @@ final class Workspace: Identifiable, ObservableObject {
                     reason: MailboxDoorbellRecovery.clearedRelook,
                     nextMs: Int((MailboxDoorbellSequence.shortRecheck * 1000).rounded()), recipientPanel: surfaceId)
             }
+        case .overtaken:
+            // Someone typed after the clear. Their text is a draft and holds the mail as one; the line stays
+            // marked until a look reads the composer empty.
+            mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.withheldRecoveries += 1 }
         case .kept(let stop), .pausedAgain(let stop):
             // A clear key that went out counts toward the limit even unconfirmed: the limit errs toward the pause.
             if stop == .clearUnconfirmed {

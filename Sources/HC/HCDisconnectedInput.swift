@@ -143,7 +143,12 @@ final class HCDisconnectedInput: ObservableObject {
     /// `ownWriteHoldSeconds` if nothing reports, and then the bar shows as for any pause.
     @Published private(set) var holdsBarForOwnWrite = false
     private var ownWriteHoldToken: UInt64 = 0
+    private var ownWriteHoldStartedAt: Date?
     private let ownWriteHoldSeconds: TimeInterval
+    /// The longest one recovery can take: the wait for the fresh screen (3 s) and its receipt, the reset's two
+    /// receipts (`HCLimits.screenSeconds` each), and its looks. A recovery usually ends within two seconds and
+    /// ends the hold itself; this only bounds one that never reports.
+    static let ownWriteHoldBackstopSeconds: TimeInterval = 3 + 3 * HCLimits.screenSeconds + 3
     /// C11-710: called once each time a pause lifts, however it lifted. The owner looks at the panel's
     /// waiting mail again.
     var onResumed: (@MainActor () -> Void)?
@@ -192,7 +197,7 @@ final class HCDisconnectedInput: ObservableObject {
          lastOperatorKey: @escaping @MainActor () -> Date? = { nil },
          clock: @escaping @MainActor () -> Date = { Date() },
          attributeWrites: @escaping @MainActor (any HCAttachment, Bool) -> Void = { _, _ in },
-         ownWriteHoldSeconds: TimeInterval = 6,
+         ownWriteHoldSeconds: TimeInterval = HCDisconnectedInput.ownWriteHoldBackstopSeconds,
          changed: @escaping @MainActor (HCDisconnectedInput) -> Void = { _ in }) {
         self.panelID = panelID
         self.ownWriteHoldSeconds = ownWriteHoldSeconds
@@ -215,7 +220,7 @@ final class HCDisconnectedInput: ObservableObject {
                      lastOperatorKey: @escaping @MainActor () -> Date? = { nil },
                      clock: @escaping @MainActor () -> Date = { Date() },
                      attributeWrites: @escaping @MainActor (any HCAttachment, Bool) -> Void = { _, _ in },
-                     ownWriteHoldSeconds: TimeInterval = 6,
+                     ownWriteHoldSeconds: TimeInterval = HCDisconnectedInput.ownWriteHoldBackstopSeconds,
                      changed: @escaping @MainActor (HCDisconnectedInput) -> Void = { _ in }) {
         self.init(panelID: panelID, setAdmission: setAdmission, clearFault: { attachment, receipt in
             await resetFault(attachment, receipt) ? nil : HCRetryRefusal(.stateMismatch, "owner.resetRefused")
@@ -343,6 +348,7 @@ final class HCDisconnectedInput: ObservableObject {
         case .refused(let reason):
             if reason == .inputFault {
                 Self.logRefusal(panelID: panelID, reason, from: attribution, bar: "paused")
+                endOwnWriteHoldIfOperators(attribution)
                 if !isFaulted { latchFault(receipt: nil) }
             } else {
                 show(reason, from: attribution)
@@ -487,6 +493,8 @@ final class HCDisconnectedInput: ObservableObject {
         ownWriteHoldToken &+= 1
         let token = ownWriteHoldToken
         holdsBarForOwnWrite = true
+        ownWriteHoldStartedAt = clock()
+        Self.logger.notice("input pause bar=held_back panel=\(self.panelID.uuidString, privacy: .public)")
         let nanoseconds = UInt64(max(0, ownWriteHoldSeconds) * 1_000_000_000)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: nanoseconds)
@@ -496,11 +504,29 @@ final class HCDisconnectedInput: ObservableObject {
     }
 
     /// C11-710: the mailbox stopped undoing its line (or never started): the bar shows as for any pause.
+    /// The log says whether this pause's bar was ever drawn: `shown` when the pause stands, `never_shown`
+    /// when it lifted first.
     func endOwnWriteHold() {
         guard holdsBarForOwnWrite else { return }
         ownWriteHoldToken &+= 1
         holdsBarForOwnWrite = false
+        ownWriteHoldStartedAt = nil
+        Self.logger.notice("input pause bar=\(self.isFaulted ? "shown" : "never_shown", privacy: .public) panel=\(self.panelID.uuidString, privacy: .public)")
         changed(self)
+    }
+
+    /// C11-710: input the operator made was refused while the bar was held back. They are owed the bar now;
+    /// the mailbox stops at its next look, since the operator touched the panel. Refused-input path only.
+    private func endOwnWriteHoldIfOperators(_ attribution: HCInputAttribution) {
+        guard holdsBarForOwnWrite else { return }
+        switch attribution {
+        case .operatorInput:
+            endOwnWriteHold()
+        case .native, .keystroke, .terminal:
+            if let key = lastOperatorKey(), let started = ownWriteHoldStartedAt, key >= started { endOwnWriteHold() }
+        case .program:
+            return
+        }
     }
 
     /// C11-710: waits, up to `seconds`, for the fresh attachment a pause asked for and for its screen to be
@@ -636,6 +662,7 @@ final class HCDisconnectedInput: ObservableObject {
         if reason == .inputFault {
             // Faulted already: the pause stays as it is.
             Self.logRefusal(panelID: panelID, reason, from: attribution, bar: "paused")
+            endOwnWriteHoldIfOperators(attribution)
         } else {
             show(reason, from: attribution)
         }

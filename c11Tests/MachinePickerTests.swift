@@ -10,9 +10,10 @@ import XCTest
 /// and where an agent launch goes.
 final class MachinePickerTests: XCTestCase {
 
-    func testAsksOnlyWhenEnabledAndAnotherMachineIsConnected() {
-        XCTAssertFalse(MachinePickerModel.shouldAsk(enabled: true, machines: [:]), "no machine: today's behavior")
-        XCTAssertFalse(MachinePickerModel.shouldAsk(enabled: true, machines: ["studio": false]), "only a down link")
+    func testAsksWhenEnabledAndAnotherMachineIsLinked() {
+        XCTAssertFalse(MachinePickerModel.shouldAsk(enabled: true, machines: [:]), "no machine: this Mac, no question")
+        XCTAssertTrue(MachinePickerModel.shouldAsk(enabled: true, machines: ["studio": false]),
+                      "every link down: still ask, so an offline launch never lands here silently")
         XCTAssertTrue(MachinePickerModel.shouldAsk(enabled: true, machines: ["studio": true, "linuxbox": false]))
         XCTAssertFalse(MachinePickerModel.shouldAsk(enabled: false, machines: ["studio": true]), "the switch is off")
     }

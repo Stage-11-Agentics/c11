@@ -5397,7 +5397,7 @@ struct SettingsView: View {
             SettingsCardRow(
                 String(localized: "settings.machines.ask", defaultValue: "Ask which machine for new terminals"),
                 subtitle: askMachineForNewTerminals
-                    ? String(localized: "settings.machines.ask.subtitleOn", defaultValue: "When another machine is connected, New Terminal and agent launches ask where to run. Press its number to choose; Return picks this Mac.")
+                    ? String(localized: "settings.machines.ask.subtitleOn", defaultValue: "When another machine is linked, New Terminal and agent launches ask where to run, even while its link is down. Press its number to choose; Return picks this Mac.")
                     : String(localized: "settings.machines.ask.subtitleOff", defaultValue: "New terminals and agents open on this Mac. File > New Terminal on <Machine> still opens one elsewhere.")
             ) {
                 Toggle("", isOn: $askMachineForNewTerminals)

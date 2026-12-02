@@ -29387,43 +29387,43 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When another machine is connected, New Terminal and agent launches ask where to run. Press its number to choose; Return picks this Mac."
+            "value": "When another machine is linked, New Terminal and agent launches ask where to run, even while its link is down. Press its number to choose; Return picks this Mac."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ほかのマシンが接続されているとき、新規ターミナルやエージェントの起動時に実行場所を確認します。番号を押して選択し、Return で この Mac を選びます。"
+            "value": "ほかのマシンがリンクされているときは、リンクが切れていても、新規ターミナルやエージェントの起動時に実行場所を確認します。番号を押して選択し、Return で この Mac を選びます。"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Коли підключено інший комп’ютер, «Новий термінал» і запуск агентів питатимуть, де виконувати. Натисніть його цифру, щоб вибрати; Return вибирає цей Mac."
+            "value": "Коли під’єднано інший комп’ютер, «Новий термінал» і запуск агентів питатимуть, де виконувати, навіть якщо зв’язок із ним розірвано. Натисніть його цифру, щоб вибрати; Return вибирає цей Mac."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "다른 컴퓨터가 연결되어 있으면 새 터미널과 에이전트를 실행할 때 어디서 실행할지 묻습니다. 번호를 눌러 선택하고, Return을 누르면 이 Mac이 선택됩니다."
+            "value": "다른 컴퓨터가 링크되어 있으면 링크가 끊겨 있어도 새 터미널과 에이전트를 실행할 때 어디서 실행할지 묻습니다. 번호를 눌러 선택하고, Return을 누르면 이 Mac이 선택됩니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接了其他电脑时，新建终端和启动智能体会询问在哪里运行。按对应数字键选择；按 Return 选择这台 Mac。"
+            "value": "关联了其他电脑时，即使其链接已断开，新建终端和启动智能体也会询问在哪里运行。按对应数字键选择；按 Return 选择这台 Mac。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "連線了其他電腦時，新增終端機和啟動代理程式會詢問要在哪裡執行。按對應的數字鍵選擇；按 Return 選擇這台 Mac。"
+            "value": "連結了其他電腦時，即使其連線已中斷，新增終端機和啟動代理程式也會詢問要在哪裡執行。按對應的數字鍵選擇；按 Return 選擇這台 Mac。"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Когда подключён другой компьютер, при создании терминала и запуске агентов приложение спросит, где их запускать. Нажмите его цифру, чтобы выбрать; Return выбирает этот Mac."
+            "value": "Когда привязан другой компьютер, при создании терминала и запуске агентов приложение спросит, где их запускать, даже если связь с ним прервана. Нажмите его цифру, чтобы выбрать; Return выбирает этот Mac."
           }
         }
       }

@@ -9,7 +9,7 @@
 #       [--app-env K=V,K=V] [--app-sock <guest socket path>]
 #
 # baseline     c11h -> quit -> c11h again (the harness checking itself).
-# h15-to-2.0   c11h -> quit -> the --app build with C11_MIGRATION_QA=1.
+# h15-to-2.0   c11h -> quit -> the --app build with C11_MIGRATION_QA=1; then a panel gets a journal state.
 # twice        h15-to-2.0, then quit and launch the --app build again.
 # back-to-c11h h15-to-2.0, then quit it and launch c11h: its own state and terminals.
 # baseline1x   c11 1.8.x world -> quit -> 1.8.x again (the 1.x checker checking itself).
@@ -284,7 +284,10 @@ case "$scenario" in
     guest relaunch "app=$guest_app" "env=$mig_env" $sock_arg || exit 2
     guest check "app=$guest_app" label=first-2.0-launch $sock_arg || rc=1
     guest shot label=first-2.0-launch
-    if [[ "$scenario" == twice ]]; then
+    if [[ "$scenario" == h15-to-2.0 ]]; then
+      # C11-711: a panel of the adopted world gets a journal state. Last: it changes that panel.
+      guest checkjournalstate "app=$guest_app" label=journal-state $sock_arg || rc=1
+    elif [[ "$scenario" == twice ]]; then
       guest quit "app=$guest_app" || rc=1
       guest relaunch "app=$guest_app" "env=$mig_env" $sock_arg || exit 2
       guest check "app=$guest_app" label=second-2.0-launch $sock_arg || rc=1

@@ -1433,6 +1433,50 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertEqual(spoolFiles(bundleID: bundleID), [], "a refused append was spooled for replay")
     }
 
+    /// C11-711: on a Mac that adopted the earlier line's state the state root
+    /// is a link, and the app and the CLI open the journal in one real folder
+    /// behind it. The real CLI spools an event, the app's own layout finds and
+    /// commits it, and `c11 journal export` reads it back.
+    func testOnAnAdoptedHomeTheCLIAndTheAppUseOneJournalFolder() throws {
+        let support = home.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let real = support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true)
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: state.path,
+                                                   withDestinationPath: C11Identity.Legacy.stateDirectoryName)
+        let bundleID = C11Identity.releaseBundleIdentifier + ".c11-711"
+        let env = ["CMUX_BUNDLE_ID": bundleID, Self.timeBudgetKey: Self.loadedHostTimeBudgetMs]
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let draft = JournalTestData.draft(.questionRequested, at: now)
+        let event = String(decoding: try draft.canonicalData(), as: UTF8.self)
+
+        let spooled = try run(["agent-event", "append", "--stdin"], stdin: event, extraEnvironment: env,
+                              stamped: false, answer: ["agent.event.append": .failure("internal_error")])
+        XCTAssertTrue(spooled.stdout.contains("\"spooled\":true"), spooled.stdout + spooled.stderr)
+
+        // The app's side: the same resolver, run in this process.
+        let layout = try JournalStorageLayout.resolve(bundleID: bundleID, supportDirectory: support)
+        XCTAssertEqual(layout.directory.path, real.appendingPathComponent("journal/\(bundleID)").path)
+        let ready = ((try? FileManager.default.contentsOfDirectory(atPath: layout.spool.path)) ?? []).filter { $0.hasSuffix(".ready") }
+        XCTAssertEqual(ready.count, 1, "the CLI spooled outside the folder the app opens")
+        var store: JournalStore? = try JournalStore(layout: layout)
+        let counts = JournalSpool(layout: layout).drain(now: now) {
+            _ = try store!.append(draft: $0, context: JournalContext(eligible: true, historical: true))
+        }
+        XCTAssertEqual(counts.committed, 1)
+        store = nil
+
+        let exported = try run(["journal", "export", "--bundle-id", bundleID], extraEnvironment: env, stamped: false,
+                               answer: ["system.brand": .success(["bundle": ["identifier": bundleID]])])
+        XCTAssertEqual(exported.status, 0, exported.stderr)
+        XCTAssertTrue(exported.stdout.contains(draft.eventID.uuidString), "the CLI read another folder: \(exported.stdout)")
+
+        // With the app down the CLI clears the same folder itself.
+        let cleared = try run(["journal", "clear", "--yes", "--bundle-id", bundleID], extraEnvironment: env,
+                              stamped: false, appDown: true, answer: [:])
+        XCTAssertEqual(cleared.status, 0, cleared.stderr)
+        XCTAssertEqual(try JournalStore(layout: layout, readOnly: true).readPage(after: 0).count, 0)
+    }
+
     // MARK: claude-hook stop (panel.list)
 
     func testAStopHookClaimsNothingWhenRefused() throws {
@@ -1579,14 +1623,15 @@ final class MailboxAdmissionCLITests: XCTestCase {
 
     private enum Answer { case refuse, failure(String), success([String: Any]) }
 
+    /// `appDown` runs the CLI against a socket path nothing listens on.
     private func run(_ args: [String], stdin: String = "", extraEnvironment: [String: String] = [:],
-                     stamped: Bool = true,
+                     stamped: Bool = true, appDown: Bool = false,
                      answer: [String: Answer]) throws -> (status: Int32, stdout: String, stderr: String) {
-        let socket = try FakeAppSocket(answers: answer)
-        defer { socket.stop() }
+        let socket = appDown ? nil : try FakeAppSocket(answers: answer)
+        defer { socket?.stop() }
         let process = Process()
         process.executableURL = try Self.bundledCLI()
-        process.arguments = ["--socket", socket.path] + args
+        process.arguments = ["--socket", socket?.path ?? "/tmp/c11h40-\(UUID().uuidString.prefix(8)).sock"] + args
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys where key.hasPrefix("C11_") || key.hasPrefix("CMUX_") || key.hasPrefix("CLAUDE") {
             environment.removeValue(forKey: key)

@@ -585,6 +585,44 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertNil(SessionPersistenceStore.loadHistorySnapshot(from: outsideURL, forSnapshot: snapshotURL))
     }
 
+    /// C11-711: on a Mac that adopted the earlier line's state the state root
+    /// is a link, so the folder listing reports the archives under the real
+    /// folder's name. The archive the operator names under the state root's own
+    /// name is still the one restored.
+    func testSelectedHistoryArchiveRestoresWhenTheStateRootIsTheAdoptionLink() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("c11-session-history-adopted-\(UUID())", isDirectory: true)
+        let earlier = tempDir.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true)
+        try FileManager.default.createDirectory(at: earlier, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let stateRoot = tempDir.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: stateRoot.path,
+                                                   withDestinationPath: C11Identity.Legacy.stateDirectoryName)
+
+        let snapshotURL = stateRoot.appendingPathComponent("session.json")
+        var archived = makeSnapshotWithShape(workspaceCount: 1, surfacesPerWorkspace: 0, titlePrefix: "Archived")
+        archived.windows[0].workspaceManager.workspaces[0].customTitle = "Archived workspace"
+        var current = makeSnapshotWithShape(workspaceCount: 1, surfacesPerWorkspace: 0, titlePrefix: "Current")
+        current.windows[0].workspaceManager.workspaces[0].customTitle = "Current workspace"
+        try JSONEncoder().encode(archived).write(to: snapshotURL)
+        XCTAssertTrue(SessionPersistenceStore.save(current, fileURL: snapshotURL, purpose: .cleanShutdown))
+
+        let listed = try XCTUnwrap(SessionPersistenceStore.historyFileURLs(for: snapshotURL).first)
+        let named = SessionPersistenceStore.historyDirectoryURL(for: snapshotURL)
+            .appendingPathComponent(listed.lastPathComponent)
+        let loaded = try XCTUnwrap(SessionPersistenceStore.load(
+            fileURL: snapshotURL,
+            historyFileURL: SessionPersistenceStore.startupHistoryRestoreURL(environment: [
+                SessionPersistenceStore.historyRestoreEnvironmentKey: named.path
+            ])
+        ))
+        XCTAssertEqual(loaded.windows[0].workspaceManager.workspaces[0].customTitle, "Archived workspace")
+
+        let outsideURL = tempDir.appendingPathComponent(listed.lastPathComponent)
+        try Data(contentsOf: listed).write(to: outsideURL)
+        XCTAssertNil(SessionPersistenceStore.loadHistorySnapshot(from: outsideURL, forSnapshot: snapshotURL))
+    }
+
     func testSessionPanelSnapshotCustomColorRoundTrip() throws {
         let panelId = UUID()
         let snapshot = SessionPanelSnapshot(

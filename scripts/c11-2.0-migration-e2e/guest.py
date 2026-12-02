@@ -16,7 +16,10 @@ relaunch  open an app (app=<path>) with extra env (env=K=V,K=V) and wait for
 check     every recorded panel is back attached: same shell pid, same stand-in
           pid, scrollback has the pre-quit mark, input lands, nothing was typed
           into it, nothing resumed, metadata kept, and a survivor's own CLI
-          (c11h's, from its inherited env) still reaches the running app.
+          (c11h's, from its inherited env) still reaches the running app. For
+          the 2.0 app, the lifecycle journal is available too (C11-711).
+checkjournalstate  a panel of the adopted world gets a journal state. It
+          changes the panel it uses, so it runs last.
 
 Never run on a host: it kills every herdr-core and wipes c11h state in $HOME.
 """
@@ -848,6 +851,92 @@ def relaunch(a):
     say("relaunched", app)
 
 
+def journal_report(cli):
+    """C11-711: what the lifecycle journal answers. After an adoption the state
+    root is a link to c11h's folder; the journal's storage refuses links and has
+    to resolve that one. Available means the roster reports its storage and the
+    export reads it."""
+    link = f"{HOME}/Library/Application Support/c11"
+    roster = cli.run("agents", "--json", check=False)
+    try:
+        doc = json.loads(roster.stdout)
+    except ValueError:
+        doc = {}
+    export = cli.run("journal", "export", check=False)
+    rows = []
+    for line in export.stdout.splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass
+    report = {"state_root_link": os.readlink(link) if os.path.islink(link) else None,
+              "storage": (doc.get("coverage") or {}).get("storage"),
+              "health": (doc.get("coverage") or {}).get("health"),
+              "export_rc": export.returncode,
+              "export_manifest": bool(rows) and rows[0].get("record_type") == "manifest",
+              "export_rows": len(rows), "export_error": export.stderr.strip()[-300:]}
+    report["available"] = report["storage"] == "ok" and export.returncode == 0 and report["export_manifest"]
+    return report, doc, rows
+
+
+def check_journal_state(a):
+    """C11-711: on an adopted install a panel gets a journal state. One recorded
+    panel is given a conversation, then one turn start in the shape a registered
+    adapter sends; the roster must read that panel as working and the export
+    must carry the event. It changes the panel it uses, so it runs last."""
+    app = a["app"]
+    label = a.get("label", "journal-state")
+    cli = CLI(app, a.get("sock") or default_sock(app))
+    rec = json.load(open(f"{W}/record.json"))
+    panel = rec["agents"][0]["panel_id"]
+    _, panels = tree_panels(cli)
+    workspace = (panels.get(panel) or {}).get("workspace")
+    before, _, _ = journal_report(cli)
+    session, event = str(uuid.uuid4()), str(uuid.uuid4())
+    cwd = f"{W}/journal-state"
+    os.makedirs(cwd, exist_ok=True)
+    pushed = cli.run("conversation", "push", "--panel", panel, "--kind", "claude-code", "--id", session,
+                     "--source", "hook", "--state", "alive", "--cwd", cwd, check=False)
+    draft = {"schema_version": 1, "event_id": event, "kind": "agent.turn.started",
+             "emitted_at_ms": int(time.time() * 1000), "panel_id": panel, "workspace_id": workspace,
+             "session_id": session, "agent_kind": "claude-code", "source": "hook", "adapter": "claude_hook",
+             "native_event": "UserPromptSubmit"}
+    sent = subprocess.run([cli.bin, "agent-event", "append", "--stdin"], input=json.dumps(draft),
+                          capture_output=True, text=True, timeout=30, env=cli.env)
+    try:
+        receipt = json.loads(sent.stdout)
+    except ValueError:
+        receipt = {}
+
+    def row():
+        _, doc, _ = journal_report(cli)
+        return next((p for p in doc.get("panels", []) if (p.get("panel_id") or "").upper() == panel.upper()), {})
+    wait_for(lambda: row().get("state") == "working", 15, 1.0)
+    state = row()
+    after, _, rows = journal_report(cli)
+    exported = [r for r in rows if (r.get("event_id") or "").upper() == event.upper()]
+    verdict = {"label": label, "app": app, "at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
+               "panel": panel, "journal_before": before, "journal_after": after,
+               "conversation_push": {"rc": pushed.returncode, "err": pushed.stderr.strip()[-300:]},
+               "append": {"rc": sent.returncode, "receipt": receipt, "err": sent.stderr.strip()[-300:]},
+               "roster_row": {k: state.get(k) for k in ("state", "source", "confirmation", "connection", "health", "session_id")},
+               "assertions": {
+                   "state_root_is_the_adoption_link": after["state_root_link"] == "c11h",  # c11-2.0:legacy
+                   "journal_available": bool(before["available"] and after["available"]),
+                   "append_committed": receipt.get("projection_effect") == "applied" and not receipt.get("spooled"),
+                   "panel_has_journal_state": state.get("state") == "working",
+                   "export_has_the_event": len(exported) == 1,
+               }}
+    verdict["result"] = "pass" if all(verdict["assertions"].values()) else "fail"
+    save_verdict(label, verdict)
+    print("===MIG-VERDICT-BEGIN===")
+    print(json.dumps(verdict, indent=1))
+    print("===MIG-VERDICT-END===")
+    say(label, verdict["result"], {k: v for k, v in verdict["assertions"].items() if not v} or "all pass")
+    if verdict["result"] != "pass":
+        raise SystemExit(1)  # failed verdict
+
+
 def check(a):
     app = a.get("app", C11H_APP)
     label = a.get("label", "check")
@@ -919,6 +1008,11 @@ def check(a):
     restore = cli.run("restore", "status", "--json", check=False).stdout
     agg = {k: all(r[k] for r in results.values()) for k in next(iter(results.values()))
            if k not in ("title", "scrollback_reads")}
+    # C11-711: 2.0 running on c11h's state must still have its lifecycle journal.
+    journal = None
+    if os.path.realpath(app) != os.path.realpath(C11H_APP):
+        journal, _, _ = journal_report(cli)
+        agg["journal_available"] = journal["available"]
     verdict = {
         "label": label, "app": app, "at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
         "panels": len(agents), "shards": rec["shards"], "hidden_agents": rec["hidden_agents"],
@@ -927,7 +1021,7 @@ def check(a):
                            **{f"skew_{k}": v["pass"] for k, v in skew.items()}),
         "skew": skew, "migration_timing": timing,
         "per_panel": results, "survivor_cli_run": runs[-1] if runs else None,
-        "restore_status": restore[-2000:],
+        "restore_status": restore[-2000:], "journal": journal,
     }
     verdict["result"] = "pass" if all(verdict["assertions"].values()) else "fail"
     save_verdict(label, verdict)
@@ -1110,6 +1204,8 @@ def main():
         relaunch(a)
     elif phase == "check":
         check(a)
+    elif phase == "checkjournalstate":
+        check_journal_state(a)
     elif phase == "shot":
         shot(a)
     elif phase == "crashlaunch":

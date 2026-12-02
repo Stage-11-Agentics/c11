@@ -80,6 +80,8 @@ enum C11Identity {
     static let tmpStableSocketPath = "/tmp/c11.sock"
     static var portalLogPath: String { C11UserRuntime.logPath("c11-portal.log") }
     static let snapshotDirectoryName = ".c11-snapshots"
+    /// `~/.c11`: the Claude hook session file and the shutdown markers.
+    static let runtimeDirectoryName = ".c11"
 
     /// `<per-user folder>/<stem>.sock`, cut to fit `sun_path` (C11UserRuntime).
     static func userSocketPath(stem: String) -> String {
@@ -94,7 +96,7 @@ enum C11Identity {
     /// Claude hook session file under the home directory. The
     /// `CMUX_CLAUDE_HOOK_STATE_PATH` override still wins when it is set.
     static func claudeHookStateFile(home: URL) -> URL {
-        home.appendingPathComponent(".c11", isDirectory: true)
+        home.appendingPathComponent(runtimeDirectoryName, isDirectory: true)
             .appendingPathComponent("claude-hook-sessions.json")
     }
 
@@ -384,9 +386,9 @@ enum C11Identity {
 
     // c11-2.0:begin-keep
     /// The c11h line's names (c11h 1.x). Read only by first-launch migration
-    /// (C11H-266) and by the hidden aliases the identity map lists; no c11 2.0
-    /// build writes them. Every line carries `c11-2.0:legacy` so the rename
-    /// codemod leaves it alone.
+    /// (C11H-266), by `adoptedStateRoot`, and by the hidden aliases the identity
+    /// map lists; no c11 2.0 build writes them. Every line carries
+    /// `c11-2.0:legacy` so the rename codemod leaves it alone.
     enum Legacy {
         /// The earlier app's name, as copy shows it (C11H-335).
         static let appName = "c11h" // c11-2.0:legacy
@@ -437,6 +439,44 @@ enum C11Identity {
         /// The hc session names c11h's release build used: `c11h`, `c11h-s1`…`c11h-s8`.
         static func releaseSessionNames(poolSize: Int = 8) -> [String] {
             [hcSessionBase] + (1...poolSize).map { "\(hcSessionBase)-s\($0)" }
+        }
+
+        /// The real folder behind a link first-launch migration makes while 2.0  c11-2.0:legacy
+        /// runs on c11h's state (C11-711). The migration turns a folder 2.0 uses
+        /// into a link to the sibling it adopted, and code that refuses symlinks
+        /// resolves that one link here. Only the migration's own link is taken:
+        /// `link` belongs to `uid`, its target is exactly the bare name
+        /// `sibling`, and that sibling is a real directory `uid` owns. Anything
+        /// else gives nil: a real folder, another target (absolute, or any other
+        /// name), another owner, or a sibling that is itself a link. The answer
+        /// is the sibling beside `link`, never whatever the link points at.
+        static func adoptedFolder(behind link: URL, named sibling: String, uid: uid_t = getuid()) -> URL? {
+            // `lstat` never follows the name it is given, so a link is seen as a link.
+            func isOwn(_ url: URL, _ kind: mode_t) -> Bool {
+                var info = stat()
+                return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == kind && info.st_uid == uid
+            }
+            let real = link.deletingLastPathComponent().appendingPathComponent(sibling, isDirectory: true)
+            guard isOwn(link, S_IFLNK),
+                  (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == sibling,
+                  isOwn(real, S_IFDIR) else { return nil }
+            return real
+        }
+
+        /// The state root's real folder on an adopted Mac: `<Application
+        /// Support>/c11` linked to its sibling `stateDirectoryName`.
+        static func adoptedStateRoot(appSupport: URL, uid: uid_t = getuid()) -> URL? {
+            adoptedFolder(behind: appSupport.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true),
+                          named: stateDirectoryName, uid: uid)
+        }
+
+        /// The same for the two store roots in the home folder the migration
+        /// links: `~/.c11-snapshots` and `~/.c11`. Nil for any other root.
+        static func adoptedStoreRoot(_ root: URL, uid: uid_t = getuid()) -> URL? {
+            let siblings = [C11Identity.snapshotDirectoryName: snapshotDirectoryName,
+                            C11Identity.runtimeDirectoryName: runtimeDirectoryName]
+            guard let sibling = siblings[root.lastPathComponent] else { return nil }
+            return adoptedFolder(behind: root, named: sibling, uid: uid)
         }
     }
     // c11-2.0:end-keep

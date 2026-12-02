@@ -392,6 +392,64 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(try permissions(home), 0o755)
     }
 
+    /// C11-711: on a Mac that adopted the earlier line's state, a store root is
+    /// the migration's link to the folder it adopted. That link's folder is
+    /// tightened at launch; no other link is followed.
+    func testTightenExistingStoreRootsFollowsTheAdoptionLinkAndNoOtherLink() throws {
+        let home = sandbox.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        func loose(_ name: String) throws -> URL {
+            let url = home.appendingPathComponent(name, isDirectory: true)
+            XCTAssertEqual(mkdir(url.path, mode_t(0o755)), 0)
+            // mkdir honours the process umask, which this test does not own.
+            XCTAssertEqual(chmod(url.path, mode_t(0o755)), 0)
+            return url
+        }
+        func link(_ root: URL, to target: String) throws {
+            try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: target)
+        }
+        let roots = PrivateFileWriter.storeRoots(home: home)
+        XCTAssertEqual(roots.map(\.lastPathComponent), [".c11-snapshots", ".cmuxterm", ".c11"])
+        // The migration's own link: the bare name of the sibling it adopted.
+        let adopted = try loose(C11Identity.Legacy.snapshotDirectoryName)
+        try link(roots[0], to: C11Identity.Legacy.snapshotDirectoryName)
+        // A store the migration never links, linked by this user to a folder.
+        let plain = try loose("plain")
+        try link(roots[1], to: "plain")
+        // The migration's name for the sibling, but the sibling is itself a link.
+        let far = try loose("far")
+        try link(home.appendingPathComponent(C11Identity.Legacy.runtimeDirectoryName), to: "far")
+        try link(roots[2], to: C11Identity.Legacy.runtimeDirectoryName)
+
+        // Judged for another account, the adoption link is not this user's.
+        XCTAssertEqual(PrivateFileWriter.tightenExistingStoreRoots(roots, expectedOwner: getuid() + 1), [])
+        XCTAssertEqual(try permissions(adopted), 0o755)
+
+        let changed = PrivateFileWriter.tightenExistingStoreRoots(roots)
+
+        XCTAssertEqual(changed.map(\.lastPathComponent), [".c11-snapshots"])
+        XCTAssertEqual(try permissions(adopted), 0o700)
+        XCTAssertEqual(try fileType(roots[0]), mode_t(S_IFLNK), "the link stays a link")
+        XCTAssertEqual(try permissions(plain), 0o755, "a link the migration does not make was followed")
+        XCTAssertEqual(try permissions(far), 0o755, "a chain of links was followed")
+        XCTAssertEqual(PrivateFileWriter.tightenExistingStoreRoots(roots), [], "a second launch changes nothing")
+
+        // The right root linked to another folder, with the folder the
+        // migration would have named sitting right beside it.
+        let other = sandbox.appendingPathComponent("other-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let otherRoots = PrivateFileWriter.storeRoots(home: other)
+        for name in [C11Identity.Legacy.snapshotDirectoryName, "elsewhere"] {
+            let url = other.appendingPathComponent(name, isDirectory: true)
+            XCTAssertEqual(mkdir(url.path, mode_t(0o755)), 0)
+            XCTAssertEqual(chmod(url.path, mode_t(0o755)), 0)
+        }
+        try link(otherRoots[0], to: "elsewhere")
+        XCTAssertEqual(PrivateFileWriter.tightenExistingStoreRoots(otherRoots), [])
+        XCTAssertEqual(try permissions(other.appendingPathComponent("elsewhere")), 0o755)
+        XCTAssertEqual(try permissions(other.appendingPathComponent(C11Identity.Legacy.snapshotDirectoryName)), 0o755)
+    }
+
     private func makeACL(_ text: String, on url: URL) throws -> acl_t {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/chmod")

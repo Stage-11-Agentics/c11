@@ -516,13 +516,14 @@ struct WorkspaceSnapshotStore: Sendable {
         source: WorkspaceSnapshotIndex.Source
     ) -> [WorkspaceSnapshotIndex] {
         guard fileManager.fileExists(atPath: directory.path) else { return [] }
+        // Listed by path. Foundation's URL listing refuses a folder that is
+        // itself a link, which the store root is on a Mac that adopted the
+        // earlier line's state, and the catch would then report no snapshots.
         let entries: [URL]
         do {
-            entries = try fileManager.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            )
+            entries = try fileManager.contentsOfDirectory(atPath: directory.path)
+                .filter { !$0.hasPrefix(".") }
+                .map { directory.appendingPathComponent($0, isDirectory: false) }
         } catch {
             return []
         }

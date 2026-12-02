@@ -64,18 +64,26 @@ enum PrivateFileWriter {
 
     /// Sets each existing store root to 0700, once at launch, so a store an
     /// earlier c11 left 0755 is closed before c11 next writes there. Modes
-    /// only: a missing root stays missing, a symlink is never followed (the
-    /// migration's alias is tightened at its next write), a folder another
-    /// account owns is left as it is, and the files inside are untouched,
-    /// since a 0700 folder already closes them. Returns the roots it changed.
+    /// only: a missing root stays missing, a folder another account owns is
+    /// left as it is, and the files inside are untouched, since a 0700 folder
+    /// already closes them. A root that is a symlink is followed in one case:
+    /// the link first-launch migration makes to the folder it adopted
+    /// (`C11Identity.Legacy.adoptedStoreRoot`), whose real folder is tightened.
+    /// No other link is followed. Returns the roots it changed.
     @discardableResult
     static func tightenExistingStoreRoots(_ roots: [URL], expectedOwner: uid_t = getuid()) -> [URL] {
         var changed: [URL] = []
         for root in roots {
-            let path = root.standardizedFileURL.path
+            let standardized = root.standardizedFileURL
+            var path = standardized.path
             var info = stat()
-            guard lstat(path, &info) == 0,
-                  info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
+            guard lstat(path, &info) == 0 else { continue }
+            if info.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) {
+                guard let adopted = C11Identity.Legacy.adoptedStoreRoot(standardized, uid: expectedOwner) else { continue }
+                path = adopted.path
+                guard lstat(path, &info) == 0 else { continue }
+            }
+            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
                   info.st_mode & mode_t(0o7777) != mode_t(0o700) else { continue }
             do {
                 try verifyOwnedDirectory(path: path, expectedOwner: expectedOwner, chmodTo: 0o700)

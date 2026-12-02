@@ -123,6 +123,41 @@ final class LaunchPromptStoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [])
     }
 
+    /// C11-711: on a Mac that adopted the earlier line's state the state root
+    /// is the migration's link. When no prompt was ever staged there, the walk
+    /// that creates the missing folders reaches that link and must pass it.
+    func testTheAdoptedStateRootLinkIsPassedWhenItsRuntimeFolderIsMissing() throws {
+        let support = sandbox.appendingPathComponent("Application Support", isDirectory: true)
+        let earlier = support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true)
+        try FileManager.default.createDirectory(at: earlier, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: support.appendingPathComponent(C11Identity.stateDirectoryName).path,
+            withDestinationPath: C11Identity.Legacy.stateDirectoryName)
+        let adoptedRoot = LaunchPromptStore.defaultRootDirectory(applicationSupport: support)
+        let prompt = try LaunchPromptStore(rootDirectory: adoptedRoot).stage(prompt: "adopted fixture")
+        XCTAssertEqual(try String(contentsOf: prompt.url, encoding: .utf8), "adopted fixture")
+        XCTAssertTrue(prompt.url.path.hasPrefix(adoptedRoot.path + "/"), "the staged path keeps the state root's own name")
+        XCTAssertEqual(try permissions(earlier.appendingPathComponent("runtime/launch-prompts")), 0o700)
+    }
+
+    /// Only that link: a state root linked anywhere else is still refused,
+    /// with the earlier line's folder sitting right beside it.
+    func testAStateRootLinkedElsewhereIsRefusedWhenItsRuntimeFolderIsMissing() throws {
+        let support = sandbox.appendingPathComponent("Application Support", isDirectory: true)
+        let elsewhere = support.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true),
+            withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: support.appendingPathComponent(C11Identity.stateDirectoryName).path, withDestinationPath: "elsewhere")
+        let store = LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
+        XCTAssertThrowsError(try store.stage(prompt: "must not be written")) {
+            XCTAssertEqual($0 as? LaunchPromptStore.StoreError, .unsafeDirectory)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path), [])
+    }
+
     func testSymlinkFileIsRefusedWithoutReadingOrDeletingTarget() throws {
         let store = LaunchPromptStore(rootDirectory: root)
         let prompt = try store.stage(prompt: "staged")

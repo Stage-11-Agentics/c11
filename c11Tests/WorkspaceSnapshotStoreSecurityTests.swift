@@ -195,6 +195,29 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         }
     }
 
+    // MARK: - C11-711: the store root is a link on a Mac that adopted the earlier line's state
+
+    /// The migration makes `~/.c11-snapshots` a link to the folder it adopted.
+    /// Writes already follow it; the listing has to read it too.
+    func testListReadsAStoreRootThatIsTheAdoptionLink() throws {
+        let home = tmpRoot.appendingPathComponent("home", isDirectory: true)
+        let adopted = home.appendingPathComponent(C11Identity.Legacy.snapshotDirectoryName, isDirectory: true)
+        try FileManager.default.createDirectory(at: adopted, withIntermediateDirectories: true)
+        let link = C11Identity.snapshotDirectory(home: home)
+        try FileManager.default.createSymbolicLink(atPath: link.path,
+                                                   withDestinationPath: C11Identity.Legacy.snapshotDirectoryName)
+        let store = WorkspaceSnapshotStore(currentDirectory: link, legacyDirectory: link, fileManager: .default)
+        let snapshotId = "01KQ0ADOPTEDLINK0000000001"
+        _ = try store.writeToDefaultDirectory(makeEnvelope(snapshotId: snapshotId))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: adopted.appendingPathComponent("\(snapshotId).json").path))
+
+        let listed = try store.list()
+        XCTAssertEqual(listed.map(\.snapshotId), [snapshotId])
+        XCTAssertEqual(listed.first?.readability, .ok)
+        XCTAssertEqual(listed.first.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent().lastPathComponent },
+                       C11Identity.snapshotDirectoryName)
+    }
+
     // MARK: - C11H-364 L15: snapshots are private files in a private folder
 
     private func mode(_ url: URL) throws -> Int {

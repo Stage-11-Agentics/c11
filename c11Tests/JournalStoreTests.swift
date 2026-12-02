@@ -522,4 +522,165 @@ final class JournalStoreTests: XCTestCase {
             XCTAssertEqual($0 as? JournalError, .invalidEvent)
         }
     }
+
+    // MARK: The state root on a Mac that adopted the earlier line's state (C11-711)
+
+    private var support: URL { directory.appendingPathComponent("Library/Application Support", isDirectory: true) }
+    private var stateLink: URL { support.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true) }
+    private var earlierRoot: URL { support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true) }
+    private let namespace = C11Identity.releaseBundleIdentifier
+
+    /// What first-launch migration leaves: the earlier line's folder, real, and
+    /// the state root a link whose target is that folder's bare name.
+    private func adoptStateRoot(linkTarget: String = C11Identity.Legacy.stateDirectoryName) throws {
+        try FileManager.default.createDirectory(at: earlierRoot, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: stateLink.path, withDestinationPath: linkTarget)
+    }
+
+    private func resolvedLayout() throws -> JournalStorageLayout {
+        try JournalStorageLayout.resolve(bundleID: namespace, supportDirectory: support)
+    }
+
+    private func entries(_ url: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted()
+    }
+
+    private func assertRefused(_ layout: JournalStorageLayout, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try JournalStore(layout: layout), message, file: file, line: line) {
+            XCTAssertEqual($0 as? JournalError, .unavailable, message, file: file, line: line)
+        }
+        XCTAssertFalse(JournalTestData.spool(layout).write(JournalTestData.draft(.turnStarted)), message, file: file, line: line)
+    }
+
+    func testAnAdoptedStateRootOpensInTheRealFolderAndTakesAWriteAndARead() throws {
+        try adoptStateRoot()
+        let layout = try resolvedLayout()
+        XCTAssertEqual(layout.directory.path, earlierRoot.appendingPathComponent("journal/\(namespace)").path,
+                       "every path is built from the real folder, not through the link")
+        XCTAssertTrue(layout.isNamespace(underHome: directory))
+        XCTAssertFalse(JournalStorageLayout(directory: directory.appendingPathComponent("elsewhere/journal/\(namespace)"))
+            .isNamespace(underHome: directory))
+        var writer: JournalStore? = try JournalStore(layout: layout, clock: { 1000 })
+        let draft = JournalTestData.draft(.turnStarted)
+        _ = try writer!.append(draft: draft, context: JournalContext(eligible: true))
+        XCTAssertEqual(try writer!.readPage(after: 0).map(\.draft.eventID), [draft.eventID])
+        writer = nil
+        let reader = try JournalStore(layout: try resolvedLayout(), readOnly: true)
+        XCTAssertEqual(try reader.listCurrent().map(\.phase), [.working])
+        XCTAssertTrue(JournalTestData.spool(try resolvedLayout()).write(JournalTestData.draft(.turnCompleted)))
+
+        // The link is as the migration made it, and reaches the same database.
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: stateLink.path),
+                       C11Identity.Legacy.stateDirectoryName)
+        var real = stat(), throughLink = stat()
+        XCTAssertEqual(lstat(layout.database.path, &real), 0)
+        XCTAssertEqual(lstat(stateLink.appendingPathComponent("journal/\(namespace)/lifecycle.sqlite3").path, &throughLink), 0)
+        XCTAssertEqual(real.st_ino, throughLink.st_ino)
+    }
+
+    /// Only the target the migration writes is taken: the bare sibling name.
+    func testAStateRootLinkedAnywhereElseIsStillRefused() throws {
+        let elsewhere = support.appendingPathComponent("elsewhere", isDirectory: true)
+        for target in ["elsewhere", earlierRoot.path, "./" + C11Identity.Legacy.stateDirectoryName] {
+            try? FileManager.default.removeItem(at: directory)
+            try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+            try adoptStateRoot(linkTarget: target)
+            XCTAssertNil(C11Identity.Legacy.adoptedStateRoot(appSupport: support), target)
+            let layout = try resolvedLayout()
+            XCTAssertEqual(layout.directory.path, stateLink.appendingPathComponent("journal/\(namespace)").path, target)
+            assertRefused(layout, target)
+            XCTAssertEqual(entries(elsewhere), [], target)
+            XCTAssertEqual(entries(earlierRoot), [], target)
+        }
+    }
+
+    /// A link another account made cannot be planted from a test, so the same
+    /// link is judged on behalf of another account.
+    func testAStateRootLinkThatIsNotThisUsersIsStillRefused() throws {
+        try adoptStateRoot()
+        XCTAssertEqual(C11Identity.Legacy.adoptedStateRoot(appSupport: support)?.path, earlierRoot.path)
+        XCTAssertNil(C11Identity.Legacy.adoptedStateRoot(appSupport: support, uid: getuid() + 1))
+        // Left unresolved, the link stays in the path and the store refuses it.
+        assertRefused(JournalStorageLayout(directory: stateLink.appendingPathComponent("journal/\(namespace)", isDirectory: true)),
+                      "a link left in the path")
+        XCTAssertEqual(entries(earlierRoot), [])
+    }
+
+    func testAStateRootThatReachesItsFolderThroughASecondLinkIsStillRefused() throws {
+        let far = support.appendingPathComponent("far", isDirectory: true)
+        try FileManager.default.createDirectory(at: far, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: earlierRoot.path, withDestinationPath: "far")
+        try FileManager.default.createSymbolicLink(atPath: stateLink.path,
+                                                   withDestinationPath: C11Identity.Legacy.stateDirectoryName)
+        XCTAssertNil(C11Identity.Legacy.adoptedStateRoot(appSupport: support))
+        assertRefused(try resolvedLayout(), "a chain of links")
+        XCTAssertEqual(entries(far), [])
+    }
+
+    /// Resolving the state root excuses nothing below it.
+    func testALinkBelowAnAdoptedStateRootIsStillRefused() throws {
+        let fm = FileManager.default
+        let outside = directory.appendingPathComponent("outside", isDirectory: true)
+        let journal = earlierRoot.appendingPathComponent("journal", isDirectory: true)
+        let folder = journal.appendingPathComponent(namespace, isDirectory: true)
+        let plants: [(String, () throws -> Void)] = [
+            ("journal", { try fm.createSymbolicLink(atPath: journal.path, withDestinationPath: outside.path) }),
+            ("namespace", {
+                try fm.createDirectory(at: journal, withIntermediateDirectories: true)
+                try fm.createSymbolicLink(atPath: folder.path, withDestinationPath: outside.path)
+            }),
+            ("spool", {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                try fm.createSymbolicLink(atPath: folder.appendingPathComponent("spool").path, withDestinationPath: outside.path)
+            }),
+            ("database", {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                try fm.createSymbolicLink(atPath: folder.appendingPathComponent("lifecycle.sqlite3").path,
+                                          withDestinationPath: outside.appendingPathComponent("planted.sqlite3").path)
+            }),
+        ]
+        for (name, plant) in plants {
+            try? fm.removeItem(at: directory)
+            try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+            try adoptStateRoot()
+            try plant()
+            assertRefused(try resolvedLayout(), name)
+            XCTAssertEqual(entries(outside), [], name)
+        }
+    }
+
+    /// The first launch after the journal starts working finds agents already
+    /// mid-turn, with no row. Their tool activity proves no turn start, so it
+    /// makes none, and a panel without a row has no journal state at all: its
+    /// first state is the turn's real end.
+    func testAMidTurnAgentTheJournalNeverSawHasNoStateUntilARealEdge() throws {
+        try adoptStateRoot()
+        let coordinator = JournalCoordinator(store: try JournalStore(layout: try resolvedLayout(), clock: { 1000 }))
+        var tool = JournalTestData.draft(.stateChanged)
+        tool.signal = .toolActivity
+        let owner = try XCTUnwrap(tool.owner)
+        coordinator.register(panelID: owner.panelID, workspaceID: JournalTestData.workspace)
+        coordinator.setOwner(panelID: owner.panelID, owner: owner)
+
+        let seen = try coordinator.append(tool)
+        XCTAssertEqual(seen.receipt.projectionEffect, .advisory)
+        XCTAssertNil(coordinator.snapshot(panelID: owner.panelID), "tool activity alone gave the panel a state")
+        let readback = coordinator.readback(panelID: owner.panelID)
+        XCTAssertEqual(readback["phase"] as? String, "unknown")
+        XCTAssertEqual(readback["coverage"] as? String, "unavailable")
+        XCTAssertEqual(readback["health"] as? String, "ok")
+        let roster = coordinator.rosterDocument(live: [AgentRoster.LivePanel(
+            panelID: owner.panelID, workspaceID: JournalTestData.workspace, sessionID: owner.sessionID,
+            kind: owner.agentKind, snapshot: coordinator.snapshot(panelID: owner.panelID), turnStartedMs: nil,
+            flagged: false, suppressed: false, lastSeenAt: nil)], now: 1000)
+        XCTAssertEqual((roster["coverage"] as? [String: Any])?["storage"] as? String, "ok")
+        let row = try XCTUnwrap((roster["panels"] as? [[String: Any]])?.first)
+        XCTAssertTrue(row["state"] is NSNull, "a panel with no journal row read as \(String(describing: row["state"]))")
+        XCTAssertFalse(MailboxStdinDelivery.journalTurnOpen(coordinator.snapshot(panelID: owner.panelID)))
+
+        var stop = JournalTestData.draft(.turnCompleted)
+        stop.eventID = UUID()
+        _ = try coordinator.append(stop)
+        XCTAssertEqual(coordinator.snapshot(panelID: owner.panelID)?.phase, .idle)
+    }
 }

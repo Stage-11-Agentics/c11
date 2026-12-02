@@ -1469,6 +1469,12 @@ final class MailboxAdmissionCLITests: XCTestCase {
                                answer: ["system.brand": .success(["bundle": ["identifier": bundleID]])])
         XCTAssertEqual(exported.status, 0, exported.stderr)
         XCTAssertTrue(exported.stdout.contains(draft.eventID.uuidString), "the CLI read another folder: \(exported.stdout)")
+
+        // With the app down the CLI clears the same folder itself.
+        let cleared = try run(["journal", "clear", "--yes", "--bundle-id", bundleID], extraEnvironment: env,
+                              stamped: false, appDown: true, answer: [:])
+        XCTAssertEqual(cleared.status, 0, cleared.stderr)
+        XCTAssertEqual(try JournalStore(layout: layout, readOnly: true).readPage(after: 0).count, 0)
     }
 
     // MARK: claude-hook stop (panel.list)
@@ -1617,14 +1623,15 @@ final class MailboxAdmissionCLITests: XCTestCase {
 
     private enum Answer { case refuse, failure(String), success([String: Any]) }
 
+    /// `appDown` runs the CLI against a socket path nothing listens on.
     private func run(_ args: [String], stdin: String = "", extraEnvironment: [String: String] = [:],
-                     stamped: Bool = true,
+                     stamped: Bool = true, appDown: Bool = false,
                      answer: [String: Answer]) throws -> (status: Int32, stdout: String, stderr: String) {
-        let socket = try FakeAppSocket(answers: answer)
-        defer { socket.stop() }
+        let socket = appDown ? nil : try FakeAppSocket(answers: answer)
+        defer { socket?.stop() }
         let process = Process()
         process.executableURL = try Self.bundledCLI()
-        process.arguments = ["--socket", socket.path] + args
+        process.arguments = ["--socket", socket?.path ?? "/tmp/c11h40-\(UUID().uuidString.prefix(8)).sock"] + args
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys where key.hasPrefix("C11_") || key.hasPrefix("CMUX_") || key.hasPrefix("CLAUDE") {
             environment.removeValue(forKey: key)

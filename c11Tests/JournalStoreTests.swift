@@ -557,6 +557,9 @@ final class JournalStoreTests: XCTestCase {
         let layout = try resolvedLayout()
         XCTAssertEqual(layout.directory.path, earlierRoot.appendingPathComponent("journal/\(namespace)").path,
                        "every path is built from the real folder, not through the link")
+        XCTAssertTrue(layout.isNamespace(underHome: directory))
+        XCTAssertFalse(JournalStorageLayout(directory: directory.appendingPathComponent("elsewhere/journal/\(namespace)"))
+            .isNamespace(underHome: directory))
         var writer: JournalStore? = try JournalStore(layout: layout, clock: { 1000 })
         let draft = JournalTestData.draft(.turnStarted)
         _ = try writer!.append(draft: draft, context: JournalContext(eligible: true))

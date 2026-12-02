@@ -140,11 +140,15 @@ final class LaunchPromptStoreTests: XCTestCase {
         XCTAssertEqual(try permissions(earlier.appendingPathComponent("runtime/launch-prompts")), 0o700)
     }
 
-    /// Only that link: a state root linked anywhere else is still refused.
+    /// Only that link: a state root linked anywhere else is still refused,
+    /// with the earlier line's folder sitting right beside it.
     func testAStateRootLinkedElsewhereIsRefusedWhenItsRuntimeFolderIsMissing() throws {
         let support = sandbox.appendingPathComponent("Application Support", isDirectory: true)
         let elsewhere = support.appendingPathComponent("elsewhere", isDirectory: true)
         try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true),
+            withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(
             atPath: support.appendingPathComponent(C11Identity.stateDirectoryName).path, withDestinationPath: "elsewhere")
         let store = LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))

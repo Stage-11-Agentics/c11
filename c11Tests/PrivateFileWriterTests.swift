@@ -433,6 +433,21 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(try permissions(plain), 0o755, "a link the migration does not make was followed")
         XCTAssertEqual(try permissions(far), 0o755, "a chain of links was followed")
         XCTAssertEqual(PrivateFileWriter.tightenExistingStoreRoots(roots), [], "a second launch changes nothing")
+
+        // The right root linked to another folder, with the folder the
+        // migration would have named sitting right beside it.
+        let other = sandbox.appendingPathComponent("other-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let otherRoots = PrivateFileWriter.storeRoots(home: other)
+        for name in [C11Identity.Legacy.snapshotDirectoryName, "elsewhere"] {
+            let url = other.appendingPathComponent(name, isDirectory: true)
+            XCTAssertEqual(mkdir(url.path, mode_t(0o755)), 0)
+            XCTAssertEqual(chmod(url.path, mode_t(0o755)), 0)
+        }
+        try link(otherRoots[0], to: "elsewhere")
+        XCTAssertEqual(PrivateFileWriter.tightenExistingStoreRoots(otherRoots), [])
+        XCTAssertEqual(try permissions(other.appendingPathComponent("elsewhere")), 0o755)
+        XCTAssertEqual(try permissions(other.appendingPathComponent(C11Identity.Legacy.snapshotDirectoryName)), 0o755)
     }
 
     private func makeACL(_ text: String, on url: URL) throws -> acl_t {

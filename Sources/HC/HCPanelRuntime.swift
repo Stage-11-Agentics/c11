@@ -693,6 +693,9 @@ final class HCPanelSession: ObservableObject {
     /// Ticket 6 installs these callbacks; delivery always occurs on main.
     var onConnectionLoss: ((HCUnavailableReason) -> Void)?
     var onInputFault: ((HCInputRefusal) -> Void)?
+    /// C11-710: a pause on this panel's input lifted (Retry input, `c11 retry-input`, or c11 undoing its own
+    /// doorbell line). Main actor; the owner looks at the panel's waiting mail again.
+    var onInputResumed: (@MainActor () -> Void)?
     var onAttachmentBound: ((any HCAttachment, HCDisplayState) -> Void)?
     var onAttachmentDetached: ((UInt64) -> Void)?
     var onSurfaceDisposed: (() -> Void)?
@@ -815,6 +818,7 @@ final class HCPanelSession: ObservableObject {
            reattach: { [weak self] in self?.requestInputFaultReattach?() },
            lastOperatorKey: { [weak self] in self?.lastOperatorKey() },
            attributeWrites: { attachment, on in (attachment as? HCPanelAttachment)?.attributeWrites(on) })
+        policy.onResumed = { [weak self] in self?.onInputResumed?() }
         disconnectedInput = policy
         onAttachmentBound = { [weak self, weak policy] attachment, display in
             guard let self else { return }

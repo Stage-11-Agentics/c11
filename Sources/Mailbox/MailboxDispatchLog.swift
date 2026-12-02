@@ -138,8 +138,10 @@ final class MailboxDispatchLog {
         case doorbellCapped = "doorbell_capped"
         /// The invitation was not submitted. `reason` is the feed-answer code.
         case doorbellFailed = "doorbell_failed"
-        /// A held ring looked again. `reason` is `draft`, `unknown_prompt`
-        /// or `stranded`; `next_ms` is the delay to the next look.
+        /// A held ring looked again. `reason` is `draft`, `unknown_prompt`,
+        /// `stranded` or `input_paused`; `next_ms` is the delay to the next
+        /// look. `line_cleared` (C11-710) is the look after c11 cleared its
+        /// own doorbell line.
         case doorbellRecheck = "doorbell_recheck"
     }
 

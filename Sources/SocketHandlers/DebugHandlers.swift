@@ -104,6 +104,8 @@ extension TerminalController {
             })
         case "debug.feed_answer.hold_after_paste":
             return v2Result(id: id, self.v2DebugFeedAnswerHoldAfterPaste(params: params))
+        case "debug.mailbox.refuse_return_check":
+            return v2Result(id: id, self.v2DebugMailboxRefuseReturnCheck(params: params))
         case "debug.app.activate":
             return v2Result(id: id, self.v2DebugActivateApp())
         case "debug.command_palette.toggle":
@@ -468,6 +470,24 @@ extension TerminalController {
                 return .err(code: "invalid_state", message: "A feed-answer hold is already armed", data: nil)
             }
             return .ok(["armed": true, "panel_id": panelID.uuidString, "hold_ms": holdMilliseconds])
+        }
+    }
+
+    /// C11-710: the next mailbox doorbell typed into this panel has the check before its Return answer no, so
+    /// its Return is withheld. One shot; a new arming replaces one no ring consumed. Debug builds only.
+    private func v2DebugMailboxRefuseReturnCheck(params: [String: Any]) -> V2CallResult {
+        guard let workspaceID = v2UUID(params, "workspace_id"),
+              let panelID = v2UUID(params, FeedPanelParam.key(in: params)) else {
+            return .err(code: "invalid_params", message: "workspace_id and panel_id are required", data: nil)
+        }
+        return v2MainSync {
+            guard let located = AppDelegate.shared?.workspaceContainingPanel(
+                panelId: panelID, preferredWorkspaceId: workspaceID
+            ), located.workspace.panels[panelID] is TerminalPanel else {
+                return .err(code: "not_found", message: "Terminal panel not found", data: nil)
+            }
+            MailboxDoorbellDebugRefusal.shared.arm(panelID: panelID)
+            return .ok(["armed": true, "panel_id": panelID.uuidString])
         }
     }
 #endif

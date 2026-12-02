@@ -332,6 +332,7 @@ extension TerminalController {
             "debug.terminal.scroll_viewport",
             "debug.terminal.runtime_start_hold",
             "debug.feed_answer.hold_after_paste",
+            "debug.mailbox.refuse_return_check",
             "debug.app.activate",
             "debug.command_palette.toggle",
             "debug.command_palette.rename_panel.open",

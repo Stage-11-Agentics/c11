@@ -384,9 +384,9 @@ enum C11Identity {
 
     // c11-2.0:begin-keep
     /// The c11h line's names (c11h 1.x). Read only by first-launch migration
-    /// (C11H-266) and by the hidden aliases the identity map lists; no c11 2.0
-    /// build writes them. Every line carries `c11-2.0:legacy` so the rename
-    /// codemod leaves it alone.
+    /// (C11H-266), by `adoptedStateRoot`, and by the hidden aliases the identity
+    /// map lists; no c11 2.0 build writes them. Every line carries
+    /// `c11-2.0:legacy` so the rename codemod leaves it alone.
     enum Legacy {
         /// The earlier app's name, as copy shows it (C11H-335).
         static let appName = "c11h" // c11-2.0:legacy
@@ -437,6 +437,29 @@ enum C11Identity {
         /// The hc session names c11h's release build used: `c11h`, `c11h-s1`…`c11h-s8`.
         static func releaseSessionNames(poolSize: Int = 8) -> [String] {
             [hcSessionBase] + (1...poolSize).map { "\(hcSessionBase)-s\($0)" }
+        }
+
+        /// The real folder behind the state root while 2.0 runs on c11h's state  c11-2.0:legacy
+        /// (C11-711). First-launch migration makes `<Application Support>/c11` a
+        /// link to its sibling `stateDirectoryName`; storage that refuses
+        /// symlinks resolves that one link here and builds its paths from the
+        /// answer. Only the link the migration makes is taken: it belongs to
+        /// `uid`, its target is the bare sibling name, and the sibling is a real
+        /// directory `uid` owns. Any other state root gives nil: a real folder,
+        /// another target (absolute or elsewhere), another owner, or a sibling
+        /// that is itself a link.
+        static func adoptedStateRoot(appSupport: URL, uid: uid_t = getuid()) -> URL? {
+            // `lstat` never follows the name it is given, so a link is seen as a link.
+            func isOwn(_ url: URL, _ kind: mode_t) -> Bool {
+                var info = stat()
+                return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == kind && info.st_uid == uid
+            }
+            let root = appSupport.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true)
+            let real = appSupport.appendingPathComponent(stateDirectoryName, isDirectory: true)
+            guard isOwn(root, S_IFLNK),
+                  (try? FileManager.default.destinationOfSymbolicLink(atPath: root.path)) == stateDirectoryName,
+                  isOwn(real, S_IFDIR) else { return nil }
+            return real
         }
     }
     // c11-2.0:end-keep

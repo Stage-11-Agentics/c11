@@ -344,8 +344,9 @@ enum JournalQueryCommand {
     }
 
     private static func clearOffline(_ layout: JournalStorageLayout) throws {
-        let expected = "/Library/Application Support/c11/journal/"
-        guard layout.directory.path.contains(expected), layout.directory.path.hasPrefix(NSHomeDirectory()) else {
+        // The layout's folder is the real one behind an adoption link, so the
+        // guard asks the layout rather than matching the state root's name.
+        guard layout.isNamespace(underHome: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) else {
             throw CLIError(message: "journal: refusing unsafe namespace path")
         }
         do {

@@ -1185,8 +1185,12 @@ enum SessionPersistenceStore {
         let historyDirectory = historyDirectoryURL(for: snapshotFileURL).standardizedFileURL
         let candidate = historyFileURL.standardizedFileURL
         guard candidate.deletingLastPathComponent().path == historyDirectory.path else { return nil }
+        // A named archive of this snapshot, matched by name: the candidate is
+        // directly inside the history folder (above), and the listing reports
+        // resolved paths, which differ from it when a folder above is a link
+        // (the state root on a Mac that adopted the earlier line's state).
         guard historyFileURLs(for: snapshotFileURL).contains(where: {
-            $0.standardizedFileURL.path == candidate.path
+            $0.lastPathComponent == candidate.lastPathComponent
         }) else { return nil }
 
         let resolvedSnapshotDirectory = snapshotFileURL.deletingLastPathComponent()

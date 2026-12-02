@@ -31,7 +31,29 @@ struct JournalStorageLayout {
               bundleID.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 46 || $0 == 45 }),
               !bundleID.contains("..") else { throw JournalError.unavailable }
         let support = supportDirectory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return JournalStorageLayout(directory: support.appendingPathComponent("c11/journal/\(bundleID)", isDirectory: true))
+        return JournalStorageLayout(directory: stateRoot(support: support).appendingPathComponent("journal/\(bundleID)", isDirectory: true))
+    }
+
+    /// The folder the journal's paths are built from. On a Mac that adopted the
+    /// earlier line's state the state root is the migration's link, which
+    /// `prepare()` would refuse like any other. That one link is resolved here,
+    /// once, and every path is built from the real folder behind it, so
+    /// `prepare()` checks real folders all the way down and later opens never
+    /// pass through the link. A link of any other shape is left in the path
+    /// for `prepare()` to refuse. The app and the CLI both come through here.
+    static func stateRoot(support: URL) -> URL {
+        C11Identity.Legacy.adoptedStateRoot(appSupport: support)
+            ?? support.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true)
+    }
+
+    /// Whether this is a journal namespace of `home`'s state root: what
+    /// `resolve` builds, for the state root's own name or the real folder
+    /// behind an adoption link.
+    func isNamespace(underHome home: URL) -> Bool {
+        let support = home.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let journal = Self.stateRoot(support: support).appendingPathComponent("journal", isDirectory: true)
+        return directory.deletingLastPathComponent().standardizedFileURL.path == journal.standardizedFileURL.path
+            && C11Identity.isFamilyBundleIdentifier(directory.lastPathComponent)
     }
 
     func prepare() throws {

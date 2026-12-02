@@ -182,6 +182,37 @@ final class C11MigrationTests: XCTestCase {
         XCTAssertEqual(try plan(alive: false), .alreadyDone)
     }
 
+    /// C11-711: the lifecycle journal on the link this adoption makes. Its
+    /// storage refuses symlinks, so it resolves that one link and works in the
+    /// real folder; what it wrote there is still its history after convergence.
+    func testTheJournalOpensOnAnAdoptedMacAndKeepsItsRowsThroughConvergence() throws {
+        try seedLegacy()
+        let earlierJournal = "Library/Application Support/c11h/journal/com.stage11.c11h/lifecycle.sqlite3"  // c11-2.0:legacy
+        try write(earlierJournal, "the earlier line's journal")
+        try launch(alive: true)
+        XCTAssertEqual(try plan(alive: true), .stayAdopted)
+        XCTAssertEqual(C11MigrationLayout.linkTarget(layout.destSupport), layout.sourceSupportName)
+
+        let adopted = try JournalStorageLayout.resolve(bundleID: layout.destBundleIdentifier, supportDirectory: layout.appSupport)
+        XCTAssertEqual(adopted.directory.path,
+                       layout.sourceSupport.appendingPathComponent("journal/\(layout.destBundleIdentifier)").path)
+        var writer: JournalStore? = try JournalStore(layout: adopted, clock: { 1000 })
+        let draft = JournalTestData.draft(.turnStarted)
+        _ = try writer!.append(draft: draft, context: JournalContext(eligible: true))
+        XCTAssertEqual(try writer!.current(owner: try XCTUnwrap(draft.owner))?.phase, .working)
+        writer = nil
+        XCTAssertEqual(C11MigrationLayout.linkTarget(layout.destSupport), layout.sourceSupportName, "the link is as the adoption made it")
+        XCTAssertEqual(read(earlierJournal), "the earlier line's journal", "the earlier line's journal is neither read nor replaced")
+
+        try launch(alive: false)
+        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
+        let converged = try JournalStorageLayout.resolve(bundleID: layout.destBundleIdentifier, supportDirectory: layout.appSupport)
+        XCTAssertEqual(converged.directory.path,
+                       layout.destSupport.appendingPathComponent("journal/\(layout.destBundleIdentifier)").path)
+        let reader = try JournalStore(layout: converged, readOnly: true)
+        XCTAssertEqual(try reader.readPage(after: 0).map(\.draft.eventID), [draft.eventID])
+    }
+
     func testDirectConvergeCarriesNamesKeysAndCredentials() throws {
         try seedLegacy()
         try launch(alive: false)

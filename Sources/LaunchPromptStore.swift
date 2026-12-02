@@ -244,7 +244,14 @@ final class LaunchPromptStore: @unchecked Sendable {
     private static func ensureDirectory(_ url: URL) throws {
         var info = stat()
         if lstat(url.path, &info) == 0 {
-            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { throw StoreError.unsafeDirectory }
+            if info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) { return }
+            // The one link the walk passes: the state root on a Mac that
+            // adopted the earlier line's state, which the migration made a link
+            // to its sibling. Every other link, and anything else, is refused.
+            guard url.lastPathComponent == C11Identity.stateDirectoryName,
+                  C11Identity.Legacy.adoptedStateRoot(appSupport: url.deletingLastPathComponent()) != nil else {
+                throw StoreError.unsafeDirectory
+            }
             return
         }
         guard errno == ENOENT else { throw StoreError.io(operation: "directory inspection", code: errno) }

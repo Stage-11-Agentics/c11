@@ -69,10 +69,13 @@ enum MachinePickerModel {
         case ignore
     }
 
-    /// Ask only when the setting is on and at least one other machine's link is
-    /// up; otherwise the panel opens on this Mac exactly as before.
+    /// Ask whenever the setting is on and any other machine is linked, even
+    /// when every link is down: the picker then lists those machines as down,
+    /// so an offline launch is the operator's visible choice (Return keeps it
+    /// on this Mac) rather than a silent fallback. With no linked machine the
+    /// panel opens on this Mac without asking.
     static func shouldAsk(enabled: Bool, machines: [String: Bool]) -> Bool {
-        enabled && machines.values.contains(true)
+        enabled && !machines.isEmpty
     }
 
     /// This Mac is 1, then hc's machines by name, numbered 2 to 9. A machine

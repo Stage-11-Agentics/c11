@@ -29387,7 +29387,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When another machine is linked, New Terminal and agent launches ask where to run, even while its link is down. Press its number to choose; Return picks this Mac."
+            "value": "When another machine is linked, New Terminal and agent launches ask where to run, even while its link is down. Press a machine's number to choose; Return picks this Mac."
           }
         },
         "ja": {
@@ -29399,7 +29399,7 @@
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Коли під’єднано інший комп’ютер, «Новий термінал» і запуск агентів питатимуть, де виконувати, навіть якщо зв’язок із ним розірвано. Натисніть його цифру, щоб вибрати; Return вибирає цей Mac."
+            "value": "Коли пов’язано інший комп’ютер, «Новий термінал» і запуск агентів питатимуть, де виконувати, навіть якщо зв’язок із ним розірвано. Натисніть його цифру, щоб вибрати; Return вибирає цей Mac."
           }
         },
         "ko": {

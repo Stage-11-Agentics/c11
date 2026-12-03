@@ -4,7 +4,7 @@ Print this page with `c11 guide remote`. Terminals on another machine, machine c
 
 ## Machine chips
 
-Each terminal's title bar carries a where-it-runs chip naming its machine. `c11 machine list|set|rm` (or Settings ▸ Herder Topography) sets a display name and any hex color per machine (`--id <machine>` as `c11 machine list` names it, or `local` for this Mac); open chips repaint at once, and every chip keeps one width. When another machine is connected, the operator's New Terminal and agent launches ask which machine; your CLI calls never ask, so pass `--on <machine>` to place a terminal elsewhere. Details: [the API reference](api.md#the-machine-roster-c11-machine).
+Each terminal's title bar carries a where-it-runs chip naming its machine. `c11 machine list|set|rm` (or Settings ▸ Herder Topography) sets a display name and any hex color per machine (`--id <machine>` as `c11 machine list` names it, or `local` for this Mac); open chips repaint at once, and every chip keeps one width. When another machine is linked, even while its link is down, the operator's New Terminal and agent launches ask which machine; your CLI calls never ask, so pass `--on <machine>` to place a terminal elsewhere. Details: [the API reference](api.md#the-machine-roster-c11-machine).
 
 ## Terminals on other machines
 

@@ -6,13 +6,21 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-02
+
+Headline: **c11 2.0.4. A mail ring c11 held back no longer leaves an agent deaf to its mail, and the lifecycle journal works on a Mac that moved to 2.0 from c11h.**
+
 ### Fixed
 
-- **A doorbell whose Return c11 held back no longer leaves the panel's input paused.** When c11 types its mail line into an agent and then decides not to press Return, the panel's input paused, nothing lifted the pause, and the agent never heard its mail again. c11 now looks up to three times before holding the Return back, and when it still does, in a Codex or Claude Code panel it clears its own line and lifts the pause, as long as the composer still shows exactly that line and the operator has touched nothing. The mail stays unread and rings at the agent's next idle. Text anyone else typed is never touched, and a line c11 held the Return back from gets no Return later while c11 keeps running.
-- **Mail for a paused panel says so, and rings when the pause lifts.** `c11 mailbox status`, `c11 mailbox trace` and `c11 fleet --json` report `input_paused` instead of a failed ring or a stale "line still in the composer", and Retry input or `c11 retry-input` now makes c11 look at the waiting mail at once instead of at the next message.
+- **A doorbell whose Return c11 held back no longer leaves the panel's input paused.** When c11 types its mail line into an agent and then decides not to press Return, the panel's input paused, nothing lifted the pause, and the agent never heard its mail again. c11 now looks up to three times before holding the Return back, and when it still does, in a Codex or Claude Code panel it clears its own line and lifts the pause, as long as the composer still shows exactly that line and the operator has touched nothing. The mail stays unread and rings at the agent's next idle. Text anyone else typed is never touched, and a line c11 held the Return back from gets no Return later while c11 keeps running. (C11-710)
+- **Mail for a paused panel says so, and rings when the pause lifts.** `c11 mailbox status`, `c11 mailbox trace` and `c11 fleet --json` report `input_paused` instead of a failed ring or a stale "line still in the composer", and Retry input or `c11 retry-input` now makes c11 look at the waiting mail at once instead of at the next message. (C11-710)
 - **The lifecycle journal works on a Mac that moved to 2.0 from c11h.** While 2.0 still runs on c11h's folders, the journal never opened: `c11 agents` reported its storage unavailable, `c11 journal query` and `c11 journal export` failed, no panel had a journal state, and mail could ring an agent in the middle of a long turn. It opens now. An agent already mid-turn when you update has no journal state until that turn ends, so that one turn is not held; every turn after it is. The journal c11h kept stays where it is and is not imported. (C11-711)
 - **Three more things work on a Mac that moved to 2.0 from c11h.** `c11 list-snapshots` listed nothing, although `c11 restore <id>` worked. A session-history archive named in `C11_SESSION_HISTORY_RESTORE_FILE` was ignored and the live session loaded instead. And where no agent had been launched with a prompt before the move, launching one failed with "Couldn't prepare the agent prompt". (C11-711)
 - **The store folders of a Mac that moved to 2.0 from c11h are private from launch.** c11 sets its store folders to owner-only when it starts, but skipped the ones the move had turned into links, so `~/.c11h-snapshots` could stay readable by other accounts on the Mac until the next snapshot was written. At launch, c11 now follows the two links its own migration makes for these folders (`~/.c11-snapshots` and `~/.c11`), and no other link. (C11-711)
+
+### Thanks to 1 contributor!
+
+[@BenevolentFutures](https://github.com/BenevolentFutures)
 
 ## [2.0.3] - 2026-11-30
 

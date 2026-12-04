@@ -13,13 +13,23 @@ enum ClaudeHookMapping {
     static func isRunUnderPanelAgent(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        func pid(_ key: String) -> Int32? {
-            guard let raw = environment[key], let value = Int32(raw.trimmingCharacters(in: .whitespaces)),
-                  value > 1 else { return nil }
-            return value
-        }
-        guard let own = pid("CMUX_CLAUDE_PID"), let agent = pid("C11_AGENT_INTERACTIVE_PID") else { return false }
+        guard let own = pid("CMUX_CLAUDE_PID", in: environment),
+              let agent = interactiveAgentPID(environment: environment) else { return false }
         return own != agent
+    }
+
+    /// The interactive agent process a report comes from: the PID its c11
+    /// wrapper exported, which the agent's hooks and tools inherit.
+    static func interactiveAgentPID(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Int32? {
+        pid("C11_AGENT_INTERACTIVE_PID", in: environment)
+    }
+
+    private static func pid(_ key: String, in environment: [String: String]) -> Int32? {
+        guard let raw = environment[key], let value = Int32(raw.trimmingCharacters(in: .whitespaces)),
+              value > 1 else { return nil }
+        return value
     }
 
     static func map(subcommand: String, object: [String: Any]) -> JournalDraft? {

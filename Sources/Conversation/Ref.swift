@@ -99,6 +99,11 @@ struct ConversationRef: Codable, Sendable, Equatable {
     /// transcript is. Recovery stats this file first: `cwd` only leads to a
     /// transcript under the default config folder. Never read for its text.
     var transcriptPath: String? = nil
+    /// C11-586: the agent process that reported this conversation, as an
+    /// opaque token (its PID and start time). Two conversations with one
+    /// token are one agent that changed conversation (a cleared context, a
+    /// session picked inside the agent), not a new agent in the panel.
+    var agentRun: String? = nil
 
     init(
         kind: String,
@@ -127,8 +132,8 @@ struct ConversationRef: Codable, Sendable, Equatable {
 }
 
 /// C11-586: the mailbox identity (`mailbox.address` and the keys beside it)
-/// one conversation's agent gave its panel, kept while that conversation is
-/// not running there. It goes back to the panel only when that same
+/// one conversation's agent gave its panel, kept while that agent is not the
+/// one running there. It goes back to the panel only when that same
 /// conversation reports live in it again; any other agent sets its own.
 struct HeldMailboxIdentity: Codable, Sendable, Equatable {
     var kind: String
@@ -146,10 +151,34 @@ struct HeldMailboxIdentity: Codable, Sendable, Equatable {
 struct PanelConversations: Codable, Sendable, Equatable {
     var active: ConversationRef?
     var history: [ConversationRef]
-    /// C11-586: mailbox identity taken off the panel when recovery did not
-    /// resume the conversation that set it. Optional, so older snapshots
-    /// decode without it.
-    var heldMailboxIdentity: HeldMailboxIdentity? = nil
+    /// C11-586: mailbox identity taken off the panel when the agent that set
+    /// it stopped being the panel's agent, newest last, one entry per
+    /// conversation. Optional, so older snapshots decode without it.
+    var heldMailboxIdentities: [HeldMailboxIdentity]? = nil
+
+    /// Keep `keys` for a conversation, on top of what is already kept for it.
+    mutating func hold(_ keys: [String: String], kind: String, id: String) {
+        guard !keys.isEmpty else { return }
+        var all = heldMailboxIdentities ?? []
+        var entry = HeldMailboxIdentity(kind: kind, id: id, keys: [:])
+        if let index = all.firstIndex(where: { $0.kind == kind && $0.id.lowercased() == id.lowercased() }) {
+            entry = all.remove(at: index)
+        }
+        entry.keys.merge(keys) { _, new in new }
+        all.append(entry)
+        heldMailboxIdentities = Array(all.suffix(Self.heldIdentityLimit))
+    }
+
+    /// Remove and return what is kept for `ref`'s conversation.
+    mutating func releaseHeld(for ref: ConversationRef) -> HeldMailboxIdentity? {
+        guard var all = heldMailboxIdentities, let index = all.firstIndex(where: { $0.belongs(to: ref) }) else { return nil }
+        let entry = all.remove(at: index)
+        heldMailboxIdentities = all.isEmpty ? nil : all
+        return entry
+    }
+
+    /// A panel that has seen more agents than this forgets the oldest hold.
+    static let heldIdentityLimit = 8
 
     init(active: ConversationRef? = nil, history: [ConversationRef] = []) {
         self.active = active
@@ -215,6 +244,7 @@ extension ConversationRef {
     mutating func inheritFixedFacts(from known: ConversationRef) {
         if kind == "claude-code", let start = known.cwd, !start.isEmpty { cwd = start }
         if let recorded = known.transcriptPath { transcriptPath = recorded }
+        if agentRun == nil { agentRun = known.agentRun }
     }
 
     /// Causal exact refs are the only refs allowed to resolve duplicate or

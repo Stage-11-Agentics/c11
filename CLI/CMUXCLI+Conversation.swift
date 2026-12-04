@@ -290,6 +290,8 @@ extension CMUXCLI {
         }
         if let cwd = optionValue(subArgs, name: "--cwd") { params["cwd"] = cwd }
         if let reason = optionValue(subArgs, name: "--reason") { params["diagnostic_reason"] = reason }
+        // C11-586: an agent's own report says which agent process it is.
+        if source == "hook", let agent = ClaudeHookMapping.interactiveAgentPID() { params["agent_pid"] = Int(agent) }
         if let payloadObj = try readConversationPayload(subArgs) {
             params["payload"] = payloadObj
         }
@@ -391,8 +393,8 @@ extension CMUXCLI {
             print("reason: \(reason)")
         }
         // C11-586: mailbox identity kept for a conversation that was not resumed.
-        if let held = response["held_mailbox_identity"] as? [String: Any],
-           let keys = held["keys"] as? [String: String], !keys.isEmpty {
+        for held in response["held_mailbox_identities"] as? [[String: Any]] ?? [] {
+            guard let keys = held["keys"] as? [String: String], !keys.isEmpty else { continue }
             let listed = keys.keys.sorted().map { "\($0)=\(HCCoreUtility.printable(keys[$0] ?? ""))" }
             print("held mailbox identity (\(held["id"] as? String ?? "?")): \(listed.joined(separator: " "))")
         }

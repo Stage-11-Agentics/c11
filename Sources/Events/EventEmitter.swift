@@ -493,8 +493,8 @@ final class EventEmitter {
         case addressTaken = "mailbox_address_taken"
         /// Recovery did not resume the panel's conversation; the keys are held with it.
         case resumeSkipped = "mailbox_resume_skipped"
-        /// Another conversation reported in the panel; the keys were the previous agent's.
-        case newConversation = "mailbox_new_conversation"
+        /// Another agent process took the panel; the keys are held with the previous agent's conversation.
+        case newAgent = "mailbox_new_agent"
         /// The conversation the keys were held for reported in its panel again.
         case conversationReturned = "mailbox_conversation_returned"
     }

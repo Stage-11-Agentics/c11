@@ -238,9 +238,9 @@ The dispatcher only sees files that match `*.msg` and do not start with `.`. Alw
 
 > **Raw writers are workspace-local.** `outbox-dir` prints *your own* workspace's outbox, and a dispatcher only resolves names within its own workspace. So a raw file write reaches only recipients in your workspace. To deliver across workspaces, use `c11 mailbox send` (which resolves globally and routes for you) — or write into the recipient workspace's outbox directly. A raw envelope whose `to` matches nobody in that workspace is **rejected**, not silently dropped (see below).
 
-### One address, one open panel
+### One address, one open panel in a workspace
 
-The panel that sets a `mailbox.address` last holds it. c11 removes that address from every other open panel in the app, whichever workspace it is in, and says so in the reply:
+In a workspace, the panel that sets a `mailbox.address` last holds it. c11 removes that address from every other open panel of the workspace and says so in the reply:
 
 ```
 $ c11 set-metadata --key mailbox.address --value captain --type string
@@ -249,17 +249,21 @@ OK panel:14
   mailbox.address: taken from panel:9 (Old seat), which no longer answers to it
 ```
 
-`--json` carries the same as `mailbox_address_taken_from` (`panel_id`, `panel_ref`, `workspace_id`, `workspace_ref`, `title`). This is how a seat's address moves to its replacement: the new seat claims it, and mail to the address reaches the new seat alone. Only the address moves; the older panel keeps its other keys. `mailbox.role` and titles are not claimed this way and may be shared.
+`--json` carries the same as `mailbox_address_taken_from` (`panel_id`, `panel_ref`, `workspace_id`, `workspace_ref`, `title`). This is how a seat's address moves to its replacement: the new seat claims it, and mail to the address reaches the new seat alone. Only the address moves; the older panel keeps its other keys. Another workspace may hold the same address for its own seat (a send prefers its own workspace, below), and `mailbox.role` and titles are never claimed this way.
 
-### Identity follows the conversation
+### Identity follows the agent
 
-`mailbox.address`, `mailbox.role`, `mailbox.subscribe`, `mailbox.delivery` and `mailbox.doorbell` are set by an agent, so they belong to that agent's conversation rather than to the panel it ran in.
+`mailbox.address`, `mailbox.role`, `mailbox.subscribe`, `mailbox.delivery` and `mailbox.doorbell` are set by an agent, so they belong to that agent rather than to the panel it runs in.
 
-- **Another conversation reports in the panel** (a new agent started there, or `/clear`): the keys are cleared, and the new agent sets its own. The first conversation a panel ever has clears nothing, so a panel can be given its address before its agent starts. A run the panel's own agent starts from its shell tool (`claude -p`) is not the panel's conversation.
-- **Recovery does not resume the panel's conversation** (after a restart or a lost terminal host): the keys leave the panel and are kept with that conversation. When the same conversation reports in that panel again (the banner's Resume conversation, `c11 restore run`) they go back, except a key the panel has set since and an address another panel has claimed since. `c11 conversation get --json` shows what is kept as `held_mailbox_identity`.
+- **The same agent keeps them.** `/clear`, a compaction, a session picked inside the agent and a resume in place leave the keys alone: the same agent process with another conversation id is the same seat. A run the agent starts from its shell tool (`claude -p`) is not the panel's conversation.
+- **Another agent process starts in the panel**: the keys leave the panel and are kept with the previous agent's conversation; the new agent sets its own. The first agent a panel ever has takes nothing, so a panel can be given its address before its agent starts.
+- **Recovery does not resume the panel's conversation** (after a restart or a lost terminal host): the keys leave the panel and are kept with that conversation.
+- **A kept conversation reports in that panel again** (the banner's Resume conversation, `c11 restore run`, a resume typed there): its keys go back, except a key the panel has set since and an address another panel of the workspace has claimed since. `c11 conversation get --json` lists what is kept as `held_mailbox_identities`.
 - A session resumed by hand in a different panel declares its address again there.
 
-Each move is one `metadata.changed` event per key, with `reason` set to `mailbox_address_taken`, `mailbox_resume_skipped`, `mailbox_new_conversation` or `mailbox_conversation_returned`:
+c11 tells one agent process from another by the PID its wrapper exported (`C11_AGENT_INTERACTIVE_PID`, sent as `agent_pid` on `conversation.push`) and, for Claude, by a `SessionStart` whose source is `clear`. Codex and OpenCode claim the panel at every launch, so for them a new id with no launch between is the same process.
+
+Each move is one `metadata.changed` event per key, with `reason` set to `mailbox_address_taken`, `mailbox_resume_skipped`, `mailbox_new_agent` or `mailbox_conversation_returned`:
 
 ```bash
 c11 events tail --filter type=metadata.changed --since 1h
@@ -276,7 +280,7 @@ Resolution precedence is deterministic:
 1. **Local-first.** If the name matches a panel in *your* workspace, it is delivered there — a same-workspace send never reaches into another workspace, even if a same-named panel exists elsewhere. Existing same-workspace behavior is unchanged.
 2. Otherwise, among the other workspaces: exactly one match → delivered there; **more than one workspace** has the name → the send fails with an *ambiguous* error listing the candidate workspaces; no match anywhere → the send fails *unresolved* with a non-zero exit (the message is not written).
 
-**Name collisions across workspaces** (two panels both titled `Builder`, or sharing a `mailbox.role`, in different workspaces; an address has one holder) are resolved by qualifying with `--to-workspace <ref>`:
+**Name collisions across workspaces** (two panels both named `Builder`, or holding the same address, in different workspaces) are resolved by qualifying with `--to-workspace <ref>`:
 
 ```bash
 c11 mailbox send --to Builder --to-workspace workspace:4 --body "go"

@@ -5,7 +5,8 @@ A stand-in agent that reports to c11 the way Claude does (the real
 `c11 claude-hook`, a transcript in a Claude config folder) is driven through:
 
   * a `compact` SessionStart from a subfolder, a session kept under another
-    Claude config folder, and a `claude -p` run started by a panel's own agent;
+    Claude config folder, a `claude -p` run started by a panel's own agent,
+    and an agent that clears its context;
   * a host end (this build's hc cores and holders ended by PID, c11 quit) and
     a relaunch;
   * a resume c11 skips, a fresh agent in that panel, the old session resumed
@@ -98,6 +99,15 @@ while True:
         r = subprocess.run([CLI, "set-metadata", "--panel", PANEL, "--key", key, "--value", value, "--type", "string"],
                            capture_output=True, text=True, timeout=30)
         log({"event": "set", "key": key, "value": value, "rc": r.returncode, "out": (r.stdout + r.stderr)[-600:]})
+    elif word == "E2E-CLEAR":
+        # /clear: this same process goes on with a new session and transcript.
+        sid = str(uuid.uuid4())
+        path = transcript(start)
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": start, "sessionId": sid, "uuid": str(uuid.uuid4()),
+                                "message": {"role": "user", "content": "after clear"}}) + "\n")
+        log({"event": "transcript", "path": path, "sid": sid})
+        hook("session-start", source="clear", hook_event_name="SessionStart")
     elif word == "E2E-NESTED":
         # What an agent's shell tool does: the wrapper is first on this PATH.
         r = subprocess.run(["claude", "-p", "say hi"], capture_output=True, text=True, timeout=60)
@@ -160,8 +170,8 @@ def holders(meta, panels, address):
     return sorted(name for name, p in panels.items() if metadata(meta, p).get("mailbox.address") == address)
 
 
-def new_panel(meta, workspace, beside, direction):
-    made = H.c11_json(meta, "new-split", direction, "--workspace", workspace, "--panel", beside)
+def new_panel(meta, workspace):
+    made = H.c11_json(meta, "new-panel", "--workspace", workspace)
     return H.find_uuid(made, ("panel_id", "surface_id", "id")).upper()
 
 
@@ -195,10 +205,8 @@ def main(argv):
     selected = next(w for w in (H.tree_view(meta) or []) if w["selected"] and w["panels"])
     ws, first = selected["id"], selected["panels"][0]["id"]
     panels = {"lead": {"panel": first}}
-    last = first
-    for name, direction in (("other_config", "right"), ("skipped", "down"), ("returning", "right"), ("nested", "down")):
-        last = new_panel(meta, ws, last, direction)
-        panels[name] = {"panel": last}
+    for name in ("other_config", "skipped", "returning", "nested"):
+        panels[name] = {"panel": new_panel(meta, ws)}
     for name, p in panels.items():
         p.update(name=name, workspace=ws, folder=os.path.join(WORK, name, "proj"), address=f"{name}-586")
     time.sleep(2.0)
@@ -244,6 +252,23 @@ def main(argv):
           metadata(meta, p).get("mailbox.address") == p["address"], "green",
           address=metadata(meta, p).get("mailbox.address"))
 
+    print("--- an agent that clears its context", flush=True)
+    p = panels["returning"]
+    t0 = H.now()
+    before = p["sid"]
+    say(meta, p, "E2E-CLEAR")
+    cleared_hook = need("clear hook", lambda: rows("hook", p["panel"], since=t0, sub="session-start"), 30)[0]
+    p["sid"] = cleared_hook["sid"]
+    p["transcript"] = rows("transcript", p["panel"], sid=p["sid"])[0]["path"]
+    time.sleep(1.0)
+    active = conversation(meta, p).get("active") or {}
+    kept = metadata(meta, p)
+    check("B1_an_agent_that_clears_its_context_keeps_its_address",
+          active.get("id") == p["sid"] != before and kept.get("mailbox.address") == p["address"]
+          and kept.get("mailbox.delivery") == "silent", "green",
+          session_before=before, session_after=active.get("id"), address=kept.get("mailbox.address"),
+          delivery=kept.get("mailbox.delivery"), agent_run=active.get("agent_run"))
+
     print("--- host end", flush=True)
     for name in ("skipped", "returning"):  # recovery finds no transcript and skips these
         os.rename(panels[name]["transcript"], panels[name]["transcript"] + ".held")
@@ -262,7 +287,7 @@ def main(argv):
         p, got = panels[name], resumed(panels[name])
         check(label, len(got) == 1 and got[0]["resume"].lower() == p["sid"] and got[0]["cwd"] == p["folder"], base,
               resumes=[{"resume": r["resume"], "cwd": r["cwd"]} for r in got], session=p["sid"], started_in=p["folder"])
-    check("B1_a_resumed_panel_keeps_its_address",
+    check("B1b_a_resumed_panel_keeps_its_address",
           metadata(meta, panels["lead"]).get("mailbox.address") == panels["lead"]["address"], "green",
           address=metadata(meta, panels["lead"]).get("mailbox.address"))
 
@@ -275,7 +300,7 @@ def main(argv):
     not_resumed = not resumed(panels["skipped"]) and not resumed(panels["returning"])
     check("B2_a_skipped_resume_leaves_no_mailbox_identity_on_its_panel",
           not_resumed and not any(left.values()), "red", left=left, resumed_anyway=not not_resumed,
-          held=conversation(meta, panels["skipped"]).get("held_mailbox_identity"))
+          held=conversation(meta, panels["skipped"]).get("held_mailbox_identities"))
 
     p = panels["skipped"]
     fresh = start_agent(meta, p)
@@ -287,7 +312,7 @@ def main(argv):
           fresh_session=fresh["sid"])
 
     print("--- the old session, resumed by hand in another panel", flush=True)
-    hand = {"panel": new_panel(meta, ws, panels["lead"]["panel"], "down"), "workspace": ws, "name": "by_hand",
+    hand = {"panel": new_panel(meta, ws), "workspace": ws, "name": "by_hand",
             "folder": p["folder"]}
     panels["by_hand"] = hand
     time.sleep(2.0)

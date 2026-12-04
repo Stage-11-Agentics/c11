@@ -625,8 +625,8 @@ final class PanelMetadataStore: @unchecked Sendable {
         /// Keys removed by clear-all, keyed clear, or replace semantics.
         /// Consumers use this to invalidate projections whose inputs disappeared.
         var removedKeys: Set<String> = []
-        /// C11-586: the open panels that held the `mailbox.address` this
-        /// write set, and no longer do.
+        /// C11-586: the open panels of this workspace that held the
+        /// `mailbox.address` this write set, and no longer do.
         var mailboxAddressTakenFrom: [MailboxAddressHolder] = []
     }
 
@@ -1503,12 +1503,14 @@ final class PanelMetadataStore: @unchecked Sendable {
         result.sources = sblob.mapValues { $0.toJSON() }
         if mutated { metadataStoreRevision &+= 1 }
 
-        // C11-586: one address, one open panel. The panel that sets an
-        // address last holds it, whether or not the value changed here: a
-        // seat re-declaring its address takes it from a stale holder too.
+        // C11-586: in a workspace, one address names one open panel. The
+        // panel that sets an address last holds it, whether or not the value
+        // changed here: a seat re-declaring its address takes it from a
+        // stale holder too. Another workspace's panels keep theirs: a send
+        // prefers its own workspace, so one address per workspace works.
         if result.applied[MetadataKey.mailboxAddress] == true,
            let address = blob[MetadataKey.mailboxAddress] as? String, !address.isEmpty {
-            result.mailboxAddressTakenFrom = takeMailboxAddressLocked(address, for: surfaceId)
+            result.mailboxAddressTakenFrom = takeMailboxAddressLocked(address, for: surfaceId, in: workspaceId)
             for holder in result.mailboxAddressTakenFrom {
                 EventEmitter.shared.emitMailboxIdentityMoved(
                     workspace: holder.workspaceId, surface: holder.surfaceId, key: MetadataKey.mailboxAddress,
@@ -1543,22 +1545,19 @@ final class PanelMetadataStore: @unchecked Sendable {
         MailboxDeliveryPolicy.deliveryKey, MailboxDeliveryPolicy.doorbellKey,
     ]
 
-    /// Remove `address` from every panel but `claimant`. Under the queue.
-    /// The same panel filed under another workspace (a move in flight) is
-    /// not another holder.
-    private func takeMailboxAddressLocked(_ address: String, for claimant: UUID) -> [MailboxAddressHolder] {
+    /// Remove `address` from every panel of `workspaceId` but `claimant`.
+    /// Under the queue.
+    private func takeMailboxAddressLocked(_ address: String, for claimant: UUID, in workspaceId: UUID) -> [MailboxAddressHolder] {
         var taken: [MailboxAddressHolder] = []
-        for (workspaceId, panels) in metadata {
-            for (panelId, values) in panels where panelId != claimant {
-                guard values[MetadataKey.mailboxAddress] as? String == address else { continue }
-                var remaining = values
-                remaining.removeValue(forKey: MetadataKey.mailboxAddress)
-                notifyIdentityChange(workspaceId: workspaceId, from: values, to: remaining)
-                metadata[workspaceId]?[panelId] = remaining
-                sources[workspaceId]?[panelId]?.removeValue(forKey: MetadataKey.mailboxAddress)
-                taken.append(MailboxAddressHolder(workspaceId: workspaceId, surfaceId: panelId,
-                                                  title: values[MetadataKey.title] as? String))
-            }
+        for (panelId, values) in metadata[workspaceId] ?? [:] where panelId != claimant {
+            guard values[MetadataKey.mailboxAddress] as? String == address else { continue }
+            var remaining = values
+            remaining.removeValue(forKey: MetadataKey.mailboxAddress)
+            notifyIdentityChange(workspaceId: workspaceId, from: values, to: remaining)
+            metadata[workspaceId]?[panelId] = remaining
+            sources[workspaceId]?[panelId]?.removeValue(forKey: MetadataKey.mailboxAddress)
+            taken.append(MailboxAddressHolder(workspaceId: workspaceId, surfaceId: panelId,
+                                              title: values[MetadataKey.title] as? String))
         }
         if !taken.isEmpty { metadataStoreRevision &+= 1 }
         return taken.sorted { $0.surfaceId.uuidString < $1.surfaceId.uuidString }
@@ -1605,8 +1604,9 @@ final class PanelMetadataStore: @unchecked Sendable {
     }
 
     /// Put held mailbox identity back on its panel. A key the panel has set
-    /// since stays as it is, and an address another open panel holds now
-    /// stays with that panel: both are newer claims than the held one.
+    /// since stays as it is, and an address another open panel of its
+    /// workspace holds now stays with that panel: both are newer claims than
+    /// the held one.
     @discardableResult
     func giveBackMailboxIdentity(surfaceId: UUID, keys: [String: String],
                                  workspaceHint: UUID? = nil) -> (workspaceId: UUID?, given: [String: String]) {
@@ -1621,8 +1621,8 @@ final class PanelMetadataStore: @unchecked Sendable {
             for key in Self.mailboxIdentityKeys {
                 guard let value = keys[key], !value.isEmpty, updated[key] == nil else { continue }
                 if key == MetadataKey.mailboxAddress {
-                    let heldElsewhere = metadata.values.contains { panels in
-                        panels.contains { $0.key != surfaceId && $0.value[MetadataKey.mailboxAddress] as? String == value }
+                    let heldElsewhere = (metadata[workspaceId] ?? [:]).contains {
+                        $0.key != surfaceId && $0.value[MetadataKey.mailboxAddress] as? String == value
                     }
                     if heldElsewhere { continue }
                 }

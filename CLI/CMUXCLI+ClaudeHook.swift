@@ -263,6 +263,13 @@ extension CMUXCLI {
                     if let transcript = parsedInput.transcriptPath, !transcript.isEmpty {
                         pushParams["transcript_path"] = transcript
                     }
+                    // Which agent process this is, and how the session began
+                    // (`clear` is the running process with a new session), so
+                    // a cleared context is not taken for a new agent.
+                    if let agent = ClaudeHookMapping.interactiveAgentPID() { pushParams["agent_pid"] = Int(agent) }
+                    if let began = parsedInput.object?["source"] as? String, !began.isEmpty {
+                        pushParams["session_source"] = began
+                    }
                     do {
                         _ = try client.sendV2(method: "conversation.push", params: pushParams)
                         telemetry.breadcrumb("claude-hook.conversation.push.ok")

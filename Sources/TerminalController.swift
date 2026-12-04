@@ -5583,8 +5583,10 @@ class TerminalController {
             "captured_via": ref.capturedVia.rawValue,
             "state": ref.state.rawValue,
             "diagnostic_reason": v2OrNull(ref.diagnosticReason),
-            // C11-586: the file recovery stats first.
-            "transcript_path": v2OrNull(ref.transcriptPath)
+            // C11-586: the file recovery stats first, and the agent process
+            // that reported this conversation.
+            "transcript_path": v2OrNull(ref.transcriptPath),
+            "agent_run": v2OrNull(ref.agentRun)
         ]
     }
 

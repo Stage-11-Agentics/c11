@@ -112,7 +112,7 @@ fi
 push_app() {
   if [[ -n "${MIG_DRY:-}" ]]; then print -r -- "DRY push $1"; return 0; fi
   local src=$1 base=${1:t} rel=".c11-sandbox/mig-apps/$run_id"
-  COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_extract_tar "$1"' _ "$rel" || return 1
+  COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_stage_tar "$1" "$2"' _ "$rel" "$base" || return 1
   bash -c 'source scripts/sandbox-common.sh; sandbox_on_host' <<EOF
 set -eu
 $(bash -c 'source scripts/sandbox-common.sh; sandbox_host_prelude')

@@ -96,6 +96,9 @@ jobs:
       - name: Validate the build lock serializes builds
         run: ./tests/test_with_build_lock.sh
 
+      - name: Validate sandbox staging replaces an earlier copy
+        run: python3 tests/test_sandbox_stage_tar.py
+
       - name: Validate current GhosttyKit checksum pin
         run: ./tests/test_ci_ghosttykit_checksum_present.sh
 

@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Fixed
+
+- **A terminal no longer stays drawn in its old place after a close collapses the area beside it.** Closing a panel so that its area collapses could leave the terminal that should fill the space drawn where it used to be, with the rest of the area blank, until a workspace switch or a window resize. It now moves into the space at once. (C11-707)
+
 ## [2.0.4] - 2026-12-02
 
 Headline: **c11 2.0.4. A mail ring c11 held back no longer leaves an agent deaf to its mail, and the lifecycle journal works on a Mac that moved to 2.0 from c11h.**

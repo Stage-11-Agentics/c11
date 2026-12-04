@@ -3833,6 +3833,19 @@ final class TerminalSurface: Identifiable, ObservableObject {
     private static var nextPortalHostOrder: UInt64 = 0
     private var latestPortalHostOrder: UInt64 = 0
     private var latestPortalAreaId: UUID?
+    // Hosts SwiftUI still holds for this terminal. A host asks for the lease
+    // only from its own update and geometry callbacks, so when the holder is
+    // dismantled after a survivor's last geometry tick (an area collapsing
+    // through a host that never reached a window), nothing asks the survivor
+    // again and the terminal stays drawn at its old frame. Releasing the lease
+    // re-offers it to these hosts.
+    private struct PortalHostCandidate {
+        weak var host: AnyObject?
+        let order: UInt64
+        let reclaim: () -> Void
+    }
+    private var portalHostCandidates: [ObjectIdentifier: PortalHostCandidate] = [:]
+    private var portalHostReofferScheduled = false
 
     static func allocatePortalHostOrder() -> UInt64 {
         nextPortalHostOrder += 1
@@ -4233,10 +4246,65 @@ final class TerminalSurface: Identifiable, ObservableObject {
         guard let current = activePortalHostLease,
               current.hostId == hostId, current.order == order else { return false }
         activePortalHostLease = nil
+        portalHostCandidates.removeValue(forKey: hostId)
 #if DEBUG
         dlog("terminal.portal.host.release surface=\(id.uuidString.prefix(5)) reason=\(reason) host=\(hostId) order=\(order)")
 #endif
+        schedulePortalHostReoffer()
         return true
+    }
+
+    /// `reclaim` runs the host's own geometry callback, which claims the lease
+    /// and binds the terminal there. It should do nothing unless the host can
+    /// show the terminal now.
+    func registerPortalHostCandidate(_ host: AnyObject, order: UInt64, reclaim: @escaping () -> Void) {
+        guard portalLifecycleState == .live else { return }
+        let hostId = ObjectIdentifier(host)
+        if portalHostCandidates[hostId] == nil {
+            portalHostCandidates = portalHostCandidates.filter { $0.value.host != nil }
+        }
+        portalHostCandidates[hostId] = PortalHostCandidate(host: host, order: order, reclaim: reclaim)
+    }
+
+    /// The stored reclaim reads the host's current callback, so a host needs
+    /// registering only once per assignment, not on every SwiftUI update.
+    func isPortalHostCandidate(_ host: AnyObject, order: UInt64) -> Bool {
+        guard let candidate = portalHostCandidates[ObjectIdentifier(host)] else { return false }
+        return candidate.host === host && candidate.order == order
+    }
+
+    func unregisterPortalHostCandidate(hostId: ObjectIdentifier) {
+        portalHostCandidates.removeValue(forKey: hostId)
+    }
+
+    private func schedulePortalHostReoffer() {
+        guard !portalHostReofferScheduled else { return }
+        portalHostCandidates = portalHostCandidates.filter { $0.value.host != nil }
+        guard !portalHostCandidates.isEmpty else { return }
+        portalHostReofferScheduled = true
+        // On the next main turn, so SwiftUI finishes the transaction first: a
+        // successor host it is mounting claims through its own update, and a
+        // host it is dismantling has left the candidates.
+        DispatchQueue.main.async { [weak self] in
+            self?.reofferPortalHostLease()
+        }
+    }
+
+    private func reofferPortalHostLease() {
+        portalHostReofferScheduled = false
+        guard portalLifecycleState == .live, activePortalHostLease == nil else { return }
+        let candidates = portalHostCandidates.values
+            .filter { $0.host != nil }
+            .sorted { $0.order > $1.order }
+        for candidate in candidates {
+            candidate.reclaim()
+            if activePortalHostLease != nil {
+#if DEBUG
+                dlog("terminal.portal.host.reoffer surface=\(id.uuidString.prefix(5)) order=\(candidate.order) candidates=\(candidates.count)")
+#endif
+                return
+            }
+        }
     }
 
     private func recordTeardownRequest(reason: String) {
@@ -4263,6 +4331,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
         recordTeardownRequest(reason: reason)
         portalLifecycleState = .closing
         portalLifecycleGeneration &+= 1
+        portalHostCandidates.removeAll()
 #if DEBUG
         dlog(
             "surface.lifecycle.close.begin surface=\(id.uuidString.prefix(5)) " +
@@ -9531,7 +9600,8 @@ final class GhosttySurfaceScrollView: NSView {
 
     @discardableResult
     func releaseOwnedPortalHost(hostId: ObjectIdentifier, order: UInt64, reason: String) -> Bool {
-        surfaceView.terminalSurface?.releasePortalHostIfOwned(
+        surfaceView.terminalSurface?.unregisterPortalHostCandidate(hostId: hostId)
+        return surfaceView.terminalSurface?.releasePortalHostIfOwned(
             hostId: hostId,
             order: order,
             reason: reason
@@ -12685,6 +12755,15 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     for: host,
                     coordinator: coordinator
                 )
+            }
+            if !terminalSurface.isPortalHostCandidate(host, order: hostOrder) {
+                terminalSurface.registerPortalHostCandidate(host, order: hostOrder) { [weak host] in
+                    // Only a host that can show the terminal now takes a re-offered
+                    // lease; one still outside a window claims on its own later.
+                    guard let host, host.portalHostOrder == hostOrder, host.window != nil,
+                          host.bounds.width > 1, host.bounds.height > 1 else { return }
+                    host.onGeometryChanged?()
+                }
             }
 
             if host.window != nil, hostOwnsPortalNow {

@@ -111,13 +111,16 @@ fi
 # Copy a local .app into the guest at /tmp/migw-apps/<name>, through the Tart host.
 push_app() {
   if [[ -n "${MIG_DRY:-}" ]]; then print -r -- "DRY push $1"; return 0; fi
-  local src=$1 base=${1:t} rel=".c11-sandbox/mig-apps/$run_id"
-  COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_extract_tar "$1"' _ "$rel" || return 1
+  local src=$1 base=${1:t} rel=".c11-sandbox/mig-apps/$run_id" guest_clear
+  # A kept guest (--keep, --reuse) still holds the earlier copy, read-only folders and all.
+  guest_clear=$(bash -c 'source scripts/sandbox-common.sh; sandbox_clear_command /tmp/migw-apps "$1"' _ "$base") || return 1
+  COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_stage_tar "$1" "$2"' _ "$rel" "$base" || return 1
   bash -c 'source scripts/sandbox-common.sh; sandbox_on_host' <<EOF
 set -eu
 $(bash -c 'source scripts/sandbox-common.sh; sandbox_host_prelude')
 load_meta $(printf '%q' "$run_id")
 ip="\$(guest_ip "\$VM")"
+guest_ssh_run "\$ip" $(printf '%q' "$guest_clear") </dev/null
 COPYFILE_DISABLE=1 tar -C "\$HOME/$rel" -cf - $(printf '%q' "$base") | guest_receive_tar "\$ip" /tmp/migw-apps
 EOF
 }

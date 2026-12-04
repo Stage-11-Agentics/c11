@@ -284,7 +284,7 @@ struct WorkspaceSnapshotStore: Sendable {
         try assertPathUnderSnapshotRoots(url)
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try Self.readStoreFile(url)
         } catch {
             throw StoreError.readFailed(url.path, underlying: "\(error)")
         }
@@ -342,7 +342,7 @@ struct WorkspaceSnapshotStore: Sendable {
         }
         var out: [WorkspaceSnapshotSetIndex] = []
         for url in entries where url.pathExtension.lowercased() == "json" {
-            guard let data = try? Data(contentsOf: url),
+            guard let data = try? Self.readStoreFile(url),
                   let root = try? JSONSerialization.jsonObject(with: data, options: []),
                   let dict = root as? [String: Any],
                   let setId = dict["set_id"] as? String, !setId.isEmpty,
@@ -377,9 +377,16 @@ struct WorkspaceSnapshotStore: Sendable {
     /// Read and decode a snapshot from an absolute URL. Does not consult the
     /// id-based lookup — see `read(byId:)` for that.
     func read(from url: URL) throws -> WorkspaceSnapshotFile {
+        try read(from: url, storeFile: false)
+    }
+
+    /// A file c11 wrote to its own store is read as a private file: never
+    /// through a link, never one another account could have written
+    /// (C11-715). A path the operator names is read as given.
+    private func read(from url: URL, storeFile: Bool) throws -> WorkspaceSnapshotFile {
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try storeFile ? Self.readStoreFile(url) : Data(contentsOf: url)
         } catch {
             throw StoreError.readFailed(url.path, underlying: "\(error)")
         }
@@ -442,7 +449,11 @@ struct WorkspaceSnapshotStore: Sendable {
     /// Read a snapshot by id, checking `~/.c11-snapshots/` then the legacy
     /// directory. Throws `.notFound` if neither has it.
     func read(byId snapshotId: String) throws -> WorkspaceSnapshotFile {
-        try read(from: resolvePath(byId: snapshotId))
+        try read(from: resolvePath(byId: snapshotId), storeFile: true)
+    }
+
+    private static func readStoreFile(_ url: URL) throws -> Data {
+        try PrivateFileWriter.readPrivateFile(at: url, maxBytes: Int.max)
     }
 
     /// Refuses a read from a folder `storeFolderIsReadable` turns down.
@@ -607,7 +618,7 @@ struct WorkspaceSnapshotStore: Sendable {
     private func readSummary(from url: URL) throws -> SnapshotSummary {
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try Self.readStoreFile(url)
         } catch {
             throw StoreError.readFailed(url.path, underlying: "\(error)")
         }

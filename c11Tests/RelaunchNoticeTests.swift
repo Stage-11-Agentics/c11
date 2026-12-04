@@ -298,6 +298,22 @@ final class RelaunchNoticeTests: XCTestCase {
         return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
     }
 
+    /// A runtime folder that is not `~/.c11/runtime` is its own store root:
+    /// the folder above it is not c11's, and keeps its mode.
+    func testARuntimeFolderElsewhereLeavesTheFolderAboveItAlone() throws {
+        let parent = tempRoot.appendingPathComponent("parent", isDirectory: true)
+        XCTAssertEqual(mkdir(parent.path, mode_t(0o755)), 0)
+        XCTAssertEqual(chmod(parent.path, mode_t(0o755)), 0)
+        let runtime = parent.appendingPathComponent("runtime", isDirectory: true)
+        XCTAssertTrue(ShutdownSentinel.writeDirty(bundleId: "b", directory: runtime))
+        XCTAssertEqual(try mode(parent), 0o755, "c11 changed the folder above a runtime folder it was given")
+        XCTAssertEqual(try mode(runtime), 0o700)
+        XCTAssertEqual(ShutdownSentinel.storeRoot(for: runtime).path, runtime.path)
+        let home = tempRoot.appendingPathComponent("home", isDirectory: true)
+        XCTAssertEqual(ShutdownSentinel.storeRoot(for: try XCTUnwrap(ShutdownSentinel.defaultDirectory(home: home))).path,
+                       home.appendingPathComponent(C11Identity.runtimeDirectoryName).path)
+    }
+
     /// `~/.c11` linked to a folder of the user's: the markers are written
     /// there 0600 and read back, and the folder keeps its mode.
     func testRuntimeMarkersGoThroughTheUsersLinkAndLeaveItsFolderAlone() throws {

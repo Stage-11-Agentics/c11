@@ -1523,6 +1523,32 @@ final class HCRemoteArtifactTests: XCTestCase {
         HCRemoteArtifactStore(cacheRoot: tmp.appendingPathComponent("cache"), fetch: { served.fetch($0, $1) }, overrideBase: override)
     }
 
+    /// C11-715: a cache folder the user linked keeps its mode; one linked to
+    /// a folder others can write to is neither written nor read.
+    func testACacheBehindTheUsersLinkKeepsItsModeAndAnOpenOneIsRefused() throws {
+        let c11 = try artifact("c11", cliBytes)
+        let documents = tmp.appendingPathComponent("Documents", isDirectory: true)
+        XCTAssertEqual(mkdir(documents.path, mode_t(0o755)), 0)
+        XCTAssertEqual(chmod(documents.path, mode_t(0o755)), 0)
+        let linked = tmp.appendingPathComponent("linked-cache")
+        try FileManager.default.createSymbolicLink(atPath: linked.path, withDestinationPath: "Documents")
+        let served = Served(cliBytes, dir: tmp)
+        let cached = try HCRemoteArtifactStore(cacheRoot: linked, fetch: { served.fetch($0, $1) }, overrideBase: nil)
+            .resolve(c11).get()
+        XCTAssertEqual(try Data(contentsOf: cached), cliBytes)
+        let attributes = try FileManager.default.attributesOfItem(atPath: documents.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o755)
+
+        let shared = tmp.appendingPathComponent("shared", isDirectory: true)
+        XCTAssertEqual(mkdir(shared.path, mode_t(0o777)), 0)
+        XCTAssertEqual(chmod(shared.path, mode_t(0o777)), 0)
+        let open = tmp.appendingPathComponent("open-cache")
+        try FileManager.default.createSymbolicLink(atPath: open.path, withDestinationPath: shared.path)
+        let refused = HCRemoteArtifactStore(cacheRoot: open, fetch: { served.fetch($0, $1) }, overrideBase: nil).resolve(c11)
+        guard case .failure(.cacheFailed) = refused else { return XCTFail("\(refused)") }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path), [])
+    }
+
     /// C11H-392 (Astra 3 on #384): the store gives a download thirty minutes in
     /// all, and its session ends a transfer that receives nothing for a minute.
     func testADownloadGetsThirtyMinutesAndAMinuteOfSilence() throws {

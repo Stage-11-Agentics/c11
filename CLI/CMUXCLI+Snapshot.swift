@@ -314,10 +314,11 @@ extension CMUXCLI {
             return false
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let url = home
-            .appendingPathComponent(C11Identity.snapshotDirectoryName + "/sets")
-            .appendingPathComponent("\(trimmed).json")
-        return FileManager.default.fileExists(atPath: url.path)
+        let root = home.appendingPathComponent(C11Identity.snapshotDirectoryName, isDirectory: true)
+        let sets = root.appendingPathComponent("sets", isDirectory: true)
+        // The app reads sets only from a folder this rule allows (C11-715).
+        guard PrivateFileWriter.storeFolderIsReadable(sets, storeRoot: root) else { return false }
+        return FileManager.default.fileExists(atPath: sets.appendingPathComponent("\(trimmed).json").path)
     }
 
     /// Read a snapshot file at `pathOnDisk`, extract `snapshot_id`, and

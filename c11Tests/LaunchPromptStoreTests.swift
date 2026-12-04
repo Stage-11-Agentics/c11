@@ -200,6 +200,36 @@ final class LaunchPromptStoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [])
     }
 
+    /// Under the user's link, a runtime folder others can write to is refused.
+    func testARuntimeFolderOthersCanWriteUnderTheUsersLinkIsRefused() throws {
+        let (support, elsewhere) = try stateRootLinkedElsewhere(mode: 0o755)
+        let runtime = elsewhere.appendingPathComponent("runtime", isDirectory: true)
+        XCTAssertEqual(mkdir(runtime.path, mode_t(0o777)), 0)
+        XCTAssertEqual(chmod(runtime.path, mode_t(0o777)), 0)
+        let store = LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
+        XCTAssertThrowsError(try store.stage(prompt: "must not be written"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: runtime.path), [])
+        XCTAssertEqual(try permissions(runtime), 0o777)
+    }
+
+    /// On a volume that keeps no owners every file reads with the same mode,
+    /// so a prompt's mode does not stop its release there; elsewhere it does.
+    func testOnAVolumeThatKeepsNoOwnersAPromptIsReleasedWhateverItsMode() throws {
+        let ownerless = LaunchPromptStore(rootDirectory: root, volumeIgnoresOwnership: { _ in true })
+        let there = try ownerless.stage(prompt: "on a disk with no owners")
+        XCTAssertEqual(chmod(there.url.path, mode_t(0o700)), 0)
+        XCTAssertNoThrow(try ownerless.validate(there))
+        ownerless.discard(there)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: there.url.path))
+
+        let owned = LaunchPromptStore(rootDirectory: root)
+        let here = try owned.stage(prompt: "on a disk that keeps owners")
+        XCTAssertEqual(chmod(here.url.path, mode_t(0o700)), 0)
+        XCTAssertThrowsError(try owned.validate(here))
+        owned.discard(here)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: here.url.path))
+    }
+
     /// The migration's own link keeps c11's right to set launch-prompts 0700.
     func testTheAdoptedStateRootLinkStillHasItsLaunchPromptsFolderTightened() throws {
         let support = sandbox.appendingPathComponent("Application Support", isDirectory: true)

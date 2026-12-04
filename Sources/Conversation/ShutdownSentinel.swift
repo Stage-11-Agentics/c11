@@ -46,13 +46,23 @@ enum ShutdownSentinel {
     /// link only to a folder only they can write to, whose mode c11 leaves
     /// alone, and 0700 wherever c11 owns it.
     static func prepareDirectory(_ directory: URL) throws {
-        try PrivateFileWriter.ensurePrivateStoreDirectory(at: directory, storeRoot: directory.deletingLastPathComponent())
+        try PrivateFileWriter.ensurePrivateStoreDirectory(at: directory, storeRoot: storeRoot(for: directory))
+    }
+
+    /// `~/.c11` for a `.c11/runtime` folder, so a link at `~/.c11` is judged;
+    /// any other folder is its own store root, and nothing above it is
+    /// treated as c11's.
+    static func storeRoot(for directory: URL) -> URL {
+        let parent = directory.deletingLastPathComponent()
+        guard directory.lastPathComponent == "runtime",
+              parent.lastPathComponent == C11Identity.runtimeDirectoryName else { return directory }
+        return parent
     }
 
     /// Whether markers in `directory` may be trusted: by the same rule, so a
     /// marker in a folder another account can write never decides a restore.
     static func directoryIsReadable(_ directory: URL) -> Bool {
-        PrivateFileWriter.storeFolderIsReadable(directory, storeRoot: directory.deletingLastPathComponent())
+        PrivateFileWriter.storeFolderIsReadable(directory, storeRoot: storeRoot(for: directory))
     }
 
     /// Resolve the dirty sentinel URL for a given bundle id.
@@ -82,7 +92,7 @@ enum ShutdownSentinel {
         bundleId: String,
         directory: URL? = nil,
         fileManager: FileManager = .default,
-        readData: (URL) throws -> Data = { try Data(contentsOf: $0) }
+        readData: (URL) throws -> Data = { try PrivateFileWriter.readPrivateFile(at: $0, maxBytes: 4096) }
     ) -> PriorShutdown {
         guard let dir = directory ?? defaultDirectory(),
               let cleanURL = cleanURL(bundleId: bundleId, directory: dir),

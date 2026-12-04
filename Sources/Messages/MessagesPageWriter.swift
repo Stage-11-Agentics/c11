@@ -392,45 +392,14 @@ final class MessagesPageWriter {
     }
 
     private func writeAtomically(html: String, stateURL: URL) throws {
-        let fileManager = FileManager.default
         let directory = MessagesPageLayout.directoryURL(state: stateURL)
         let pageURL = MessagesPageLayout.pageURL(state: stateURL)
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
-        )
-        try fileManager.setAttributes(
-            [.posixPermissions: NSNumber(value: Int16(0o700))],
-            ofItemAtPath: directory.path
-        )
-
-        let temporaryURL = directory.appendingPathComponent(
-            ".messages-\(UUID().uuidString).tmp",
-            isDirectory: false
-        )
-        defer { try? fileManager.removeItem(at: temporaryURL) }
-
-        try Data(html.utf8).write(to: temporaryURL, options: [.atomic])
-        try fileManager.setAttributes(
-            [.posixPermissions: NSNumber(value: Int16(0o600))],
-            ofItemAtPath: temporaryURL.path
-        )
-
-        if fileManager.fileExists(atPath: pageURL.path) {
-            _ = try fileManager.replaceItemAt(
-                pageURL,
-                withItemAt: temporaryURL,
-                backupItemName: nil,
-                options: .usingNewMetadataOnly
-            )
-        } else {
-            try fileManager.moveItem(at: temporaryURL, to: pageURL)
-        }
-        try fileManager.setAttributes(
-            [.posixPermissions: NSNumber(value: Int16(0o600))],
-            ofItemAtPath: pageURL.path
-        )
+        // The store rule (C11-715): 0700 when it is c11's folder; through the
+        // user's link only to a folder only they can write to, whose mode c11
+        // leaves alone. The page is 0600 and replaced by a rename, never
+        // written through a link.
+        try PrivateFileWriter.ensurePrivateStoreDirectory(at: directory, storeRoot: directory)
+        try PrivateFileWriter.write(Data(html.utf8), to: pageURL)
         NotificationCenter.default.post(
             name: Self.pageDidWriteNotification,
             object: pageURL

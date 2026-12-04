@@ -99,7 +99,7 @@ enum RelaunchRecordStore {
     ) -> RelaunchRecord? {
         guard ShutdownSentinel.directoryIsReadable(url.deletingLastPathComponent()),
               fileManager.fileExists(atPath: url.path) else { return nil }
-        let data = try? Data(contentsOf: url)
+        let data = try? PrivateFileWriter.readPrivateFile(at: url, maxBytes: 1 << 20)
         try? fileManager.removeItem(at: url)
         guard let data,
               let record = try? JSONDecoder().decode(RelaunchRecord.self, from: data) else {

@@ -315,6 +315,26 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         XCTAssertEqual(try store.list().map(\.snapshotId), [snapshotId])
     }
 
+    /// A snapshot or set file in c11's own store that other accounts can
+    /// write is neither listed nor read.
+    func testAStoreFileOthersCanWriteIsNeitherListedNorRead() throws {
+        let store = makeStore()
+        let snapshotId = "01KQ0OPENFILE0000000000001"
+        let setId = "01KQ0OPENSET00000000000001"
+        let snapshot = try store.writeToDefaultDirectory(makeEnvelope(snapshotId: snapshotId))
+        let set = try store.writeSet(makeSet(setId))
+        XCTAssertEqual(try store.read(byId: snapshotId).snapshotId, snapshotId)
+        XCTAssertEqual(try store.listSets().map(\.setId), [setId])
+
+        XCTAssertEqual(chmod(snapshot.path, mode_t(0o666)), 0)
+        XCTAssertEqual(chmod(set.path, mode_t(0o666)), 0)
+
+        XCTAssertThrowsError(try store.read(byId: snapshotId))
+        XCTAssertEqual(try store.list().map(\.snapshotId), [])
+        XCTAssertThrowsError(try store.readSet(byId: setId))
+        XCTAssertEqual(try store.listSets().map(\.setId), [])
+    }
+
     // MARK: - C11H-364 L15: snapshots are private files in a private folder
 
     private func mode(_ url: URL) throws -> Int {

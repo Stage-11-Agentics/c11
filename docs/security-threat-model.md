@@ -1643,6 +1643,12 @@ address is never taken as a local markdown path. Snapshots and blueprints
 leave the viewer's page, file and show record out, so a plan never rebuilds
 it as an ordinary panel.
 
+**Reach.** A linked machine's show may load addresses on the operator's
+own networks (private, CGNAT and ULA ranges), because a linked machine
+showing its own development server is the main use of `c11 show`. c11
+carries nothing about what those loads return back to that machine, so the
+requests stay blind.
+
 **Blind.** c11 carries nothing about what a linked machine's viewer loads
 back to that machine:
 
@@ -1659,9 +1665,8 @@ back to that machine:
 - No caller on this Mac drives the viewer either: the v1 navigate, back,
   forward and reload commands refuse it, as every v2 browser method does.
 
-A page in the viewer can still learn what any web page can by its own
-means, such as which of its own resources the viewer requests; c11 adds no
-channel of its own.
+A page in the viewer is still untrusted web content (section 1); c11 adds
+no channel of its own for it to report back.
 
 **Point and say.** An operator's Option-click on a viewer (a real mouse-down
 the window server delivered to its web view, with Option and without Command

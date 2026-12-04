@@ -68,6 +68,45 @@ final class TerminalPortalHostLeaseTests: XCTestCase {
                        "The surviving host takes the lease back with no further geometry change")
     }
 
+    /// The offer goes to the newest host first and moves past one that cannot
+    /// take it (outside a window, or left behind in another area), so the
+    /// terminal lands on the newest host that can show it, and no older one.
+    func testReofferAsksNewestHostFirstAndSkipsOneThatCannotShowIt() async {
+        let surface = makeSurface()
+        defer { surface.teardownSurface() }
+        let bounds = CGRect(x: 0, y: 0, width: 460, height: 757)
+        let oldest = NSView(), middle = NSView(), newest = NSView(), holder = NSView()
+        let oldestOrder = TerminalSurface.allocatePortalHostOrder()
+        let middleOrder = TerminalSurface.allocatePortalHostOrder()
+        let newestOrder = TerminalSurface.allocatePortalHostOrder()
+        let holderOrder = TerminalSurface.allocatePortalHostOrder()
+        var asked: [String] = []
+        surface.registerPortalHostCandidate(oldest, order: oldestOrder) {
+            asked.append("oldest")
+            _ = surface.claimPortalHost(hostId: ObjectIdentifier(oldest), order: oldestOrder,
+                                        inWindow: true, bounds: bounds, reason: "test")
+        }
+        surface.registerPortalHostCandidate(middle, order: middleOrder) {
+            asked.append("middle")
+            _ = surface.claimPortalHost(hostId: ObjectIdentifier(middle), order: middleOrder,
+                                        inWindow: true, bounds: bounds, reason: "test")
+        }
+        surface.registerPortalHostCandidate(newest, order: newestOrder) {
+            asked.append("newest")
+        }
+        XCTAssertTrue(surface.isPortalHostCandidate(middle, order: middleOrder))
+        XCTAssertFalse(surface.isPortalHostCandidate(middle, order: newestOrder), "A new assignment registers again")
+
+        XCTAssertTrue(surface.claimPortalHost(hostId: ObjectIdentifier(holder), order: holderOrder,
+                                              inWindow: false, bounds: .zero, reason: "test"))
+        XCTAssertTrue(surface.releasePortalHostIfOwned(hostId: ObjectIdentifier(holder), order: holderOrder,
+                                                       reason: "dismantle"))
+        await nextMainTurn()
+
+        XCTAssertEqual(asked, ["newest", "middle"])
+        XCTAssertEqual(surface.debugPortalHostLease().hostId, String(describing: ObjectIdentifier(middle)))
+    }
+
     /// A replacement SwiftUI mounts in the same transaction claims through its
     /// own update first. The offer then finds the lease held and asks no older
     /// host, so the terminal never visits a stale host on its way.

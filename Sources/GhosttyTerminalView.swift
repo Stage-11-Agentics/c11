@@ -4266,12 +4266,21 @@ final class TerminalSurface: Identifiable, ObservableObject {
         portalHostCandidates[hostId] = PortalHostCandidate(host: host, order: order, reclaim: reclaim)
     }
 
+    /// The stored reclaim reads the host's current callback, so a host needs
+    /// registering only once per assignment, not on every SwiftUI update.
+    func isPortalHostCandidate(_ host: AnyObject, order: UInt64) -> Bool {
+        guard let candidate = portalHostCandidates[ObjectIdentifier(host)] else { return false }
+        return candidate.host === host && candidate.order == order
+    }
+
     func unregisterPortalHostCandidate(hostId: ObjectIdentifier) {
         portalHostCandidates.removeValue(forKey: hostId)
     }
 
     private func schedulePortalHostReoffer() {
-        guard !portalHostReofferScheduled, !portalHostCandidates.isEmpty else { return }
+        guard !portalHostReofferScheduled else { return }
+        portalHostCandidates = portalHostCandidates.filter { $0.value.host != nil }
+        guard !portalHostCandidates.isEmpty else { return }
         portalHostReofferScheduled = true
         // On the next main turn, so SwiftUI finishes the transaction first: a
         // successor host it is mounting claims through its own update, and a
@@ -12747,12 +12756,14 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     coordinator: coordinator
                 )
             }
-            terminalSurface.registerPortalHostCandidate(host, order: hostOrder) { [weak host] in
-                // Only a host that can show the terminal now takes a re-offered
-                // lease; one still outside a window claims on its own later.
-                guard let host, host.portalHostOrder == hostOrder, host.window != nil,
-                      host.bounds.width > 1, host.bounds.height > 1 else { return }
-                host.onGeometryChanged?()
+            if !terminalSurface.isPortalHostCandidate(host, order: hostOrder) {
+                terminalSurface.registerPortalHostCandidate(host, order: hostOrder) { [weak host] in
+                    // Only a host that can show the terminal now takes a re-offered
+                    // lease; one still outside a window claims on its own later.
+                    guard let host, host.portalHostOrder == hostOrder, host.window != nil,
+                          host.bounds.width > 1, host.bounds.height > 1 else { return }
+                    host.onGeometryChanged?()
+                }
             }
 
             if host.window != nil, hostOwnsPortalNow {

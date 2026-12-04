@@ -92,6 +92,7 @@ git diff "$(git describe --tags --abbrev=0 --match 'v*')..HEAD" -- \
   Sources/HC/HCBuildVerifier.swift \
   Sources/Relay/C11RelayPolicy.swift \
   Sources/Relay/C11RelayAuth.swift \
+  Sources/Relay/C11RelayHC.swift \
   Sources/Panels/BrowserPageGuards.swift \
   Sources/Panels/BrowserExternalOpenGate.swift \
   Sources/Panels/BrowserPopupWindowController.swift \
@@ -104,6 +105,7 @@ git diff "$(git describe --tags --abbrev=0 --match 'v*')..HEAD" -- \
   Sources/Show/ShowSchemeHandler.swift \
   Sources/Show/ShowViewerLoopbackBlocker.swift \
   Sources/Show/ShowPointAndSay.swift \
+  Sources/Show/ShowViewers.swift \
   Sources/SocketHandlers/ShowHandlers.swift \
   Sources/PrivateFileWriter.swift \
   Sources/LaunchPromptStore.swift \

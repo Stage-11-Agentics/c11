@@ -125,19 +125,28 @@ struct C11RelaySocketExecutor: C11RelayExecutor {
                         && Self.readRefusal(method: method, params: params, caller: caller, controller: controller) != nil:
                         // C11H-371: a read of anything outside the caller's workspace never runs.
                         return C11RelayPolicy.v2Reply(id: id, error: C11RelayPolicy.readScopeRefusal)
-                    case .v2(_, _, _, let line), .v1(_, let line):
-                        let context = SocketCommandContext(method: "connection", allowsFocus: false,
-                                                           callerPanelId: caller.panel, hcInventory: snapshot)
-                        context.relayMachine = caller.machine
-                        context.relayLink = caller.link
-                        context.relayReadScope = caller.readScope
-                        return SocketCommandContext.withContext(context) {
-                            controller.processCommandUsingSocketExecutionPolicy(line)
-                        }
+                    case .v2(_, _, _, let line):
+                        // C11-726: a linked machine reads its own page viewers by what it showed.
+                        return ShowRelayRedaction.apply(Self.run(line, caller: caller, snapshot: snapshot, controller: controller))
+                    case .v1(_, let line):
+                        return Self.run(line, caller: caller, snapshot: snapshot, controller: controller)
                     }
                 }
                 continuation.resume(returning: response)
             }
+        }
+    }
+
+    /// Runs `line` through the socket processor as the verified caller.
+    static func run(_ line: String, caller: C11RelayPolicy.VerifiedCaller, snapshot: HCInventorySnapshot,
+                    controller: TerminalController) -> String {
+        let context = SocketCommandContext(method: "connection", allowsFocus: false,
+                                           callerPanelId: caller.panel, hcInventory: snapshot)
+        context.relayMachine = caller.machine
+        context.relayLink = caller.link
+        context.relayReadScope = caller.readScope
+        return SocketCommandContext.withContext(context) {
+            controller.processCommandUsingSocketExecutionPolicy(line)
         }
     }
 

@@ -169,11 +169,12 @@ enum WorkspacePlanCapture {
                 let isFirstInPane = ids.count == 1
                 let kind = kind(for: panel)
                 let title = workspace.panelCustomTitles[panelId]
-                let metadata = strippingRedundantCanonicalFields(
+                var metadata = strippingRedundantCanonicalFields(
                     surfaceMetadata(for: panelId),
                     title: title,
                     description: nil
                 )
+                if showsLinkedMachine(panel) { metadata[ShowSpec.metadataKey] = nil }
                 let paneMetaForSurface = isFirstInPane && !paneLevelMetadata.isEmpty
                     ? paneLevelMetadata
                     : [String: PersistedJSONValue]()
@@ -256,13 +257,21 @@ enum WorkspacePlanCapture {
             return (requested?.isEmpty == false) ? requested : nil
         }
 
+        // C11-719: a linked machine's viewer is captured without its page,
+        // file or show record. A plan builds ordinary panels, so the page
+        // would reopen in the operator's own browser profile, or the show's
+        // address be read as a path on this Mac.
+        private func showsLinkedMachine(_ panel: any Panel) -> Bool {
+            (panel as? BrowserPanel)?.showViewer?.origin.isRemote == true || (panel as? MarkdownPanel)?.remoteShowKey != nil
+        }
+
         private func url(for panel: any Panel) -> String? {
-            guard let browser = panel as? BrowserPanel else { return nil }
+            guard let browser = panel as? BrowserPanel, !showsLinkedMachine(browser) else { return nil }
             return browser.currentURL?.absoluteString
         }
 
         private func filePath(for panel: any Panel) -> String? {
-            guard let markdown = panel as? MarkdownPanel else { return nil }
+            guard let markdown = panel as? MarkdownPanel, !showsLinkedMachine(markdown) else { return nil }
             return markdown.filePath
         }
 

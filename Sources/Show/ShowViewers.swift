@@ -145,6 +145,13 @@ final class ShowViewerSession {
         slot?.set(fetcher)
     }
 
+    /// C11-726: how a relayed read names a linked machine's page viewer: by
+    /// what that machine showed, never by what the page set or where it went.
+    var relayFace: ShowRelayFace? {
+        guard origin.isRemote, !isMarkdown else { return nil }
+        return ShowRelayFace(title: address.absoluteString, url: address.absoluteString)
+    }
+
     /// The value of the viewer's `show.source` metadata.
     var metadataValue: [String: Any] {
         var value = source.dictionary
@@ -225,6 +232,12 @@ struct ShowOpenRequest {
     var origin: ShowOrigin
     var fetcher: (any ShowFetcher)?
     var initialStat: ShowFileStat?
+    /// C11-719: the operator clicked a link in one of the caller's viewers;
+    /// the caller asked nothing, so it is no proof the caller is alive.
+    var byOperatorLink = false
+    /// C11-719: a viewer this open never replaces to make room: the file
+    /// whose link the operator clicked.
+    var sparing: UUID?
 }
 
 struct ShowOpenOutcome {
@@ -394,7 +407,7 @@ final class ShowViewerController {
         }
         let ws = located.workspace
         let callerTitle = Self.agentTitle(ws, panel: request.caller)
-        switch registry.decide(caller: request.caller, sourceKey: request.source.key) {
+        switch registry.decide(caller: request.caller, sourceKey: request.source.key, sparing: request.sparing) {
         case .refresh(let panel):
             if let session = sessions[panel] {
                 guard Self.takeReshow(request, into: session) else {
@@ -405,7 +418,7 @@ final class ShowViewerController {
                     return open(request)
                 }
                 session.callerTitle = callerTitle
-                session.noteShown()
+                if !request.byOperatorLink { session.noteShown() }
                 watchCaller(session)
                 let check = ShowLoadCheck()
                 Self.prepare(check, for: session)
@@ -418,19 +431,27 @@ final class ShowViewerController {
             registry.closed(panel: panel, byOperator: false)
             return open(request)
         case .open(let replacing, let reopening):
-            if let replacing { close(panels: [replacing]) }
             let session = ShowViewerSession(caller: request.caller, source: request.source, origin: request.origin,
                                             fetcher: request.fetcher, callerTitle: callerTitle)
-            session.noteShown()
+            // Refused before anything closes, so a refusal costs no viewer.
+            if session.origin.isRemote, !Self.recordFits(session) { return .failure(.refused(Reason.recordTooLarge)) }
+            if let replacing { close(panels: [replacing]) }
+            if !request.byOperatorLink { session.noteShown() }
             let check = ShowLoadCheck()
             Self.prepare(check, for: session)
             session.check = check
             guard let panel = place(session, in: ws) else { return .failure(.placement) }
             sessions[panel] = session
-            ShowViewerIndex.shared.insert(panel)
+            ShowViewerIndex.shared.insert(panel, relayFace: session.relayFace)
             registry.opened(panel: panel, caller: request.caller, sourceKey: request.source.key, at: Date())
             watchCaller(session)
-            writeMetadata(session)
+            // C11-719: a linked machine's viewer that cannot keep its show
+            // record would come back after a restart as an ordinary panel,
+            // outside its fence. It does not open.
+            guard writeMetadata(session) || !session.origin.isRemote else {
+                close(panels: [panel])
+                return .failure(.refused(Reason.recordTooLarge))
+            }
             startLoad(session)
             startPolling(session, initial: request.initialStat)
             return .success((ShowOpenOutcome(panel: panel, workspace: ws.id, kind: session.isMarkdown ? "markdown" : "browser",
@@ -460,6 +481,7 @@ final class ShowViewerController {
     /// A failed or timed-out load marks the viewer stale, so the next answered
     /// stat loads it again (a viewer restored before its machine's link was back).
     static func prepare(_ check: ShowLoadCheck, for session: ShowViewerSession) {
+        check.judgesEntryOnly = session.origin.isRemote && session.source.kind == .path
         check.onResult = { [weak session] result in
             MainActor.assumeIsolated {
                 if result.status == .failed || result.status == .timeout { session?.poller?.markStale() }
@@ -511,7 +533,7 @@ final class ShowViewerController {
         }
         session.callerTitle = Self.agentTitle(workspace, panel: session.caller)
         sessions[panel.id] = session
-        ShowViewerIndex.shared.insert(panel.id)
+        ShowViewerIndex.shared.insert(panel.id, relayFace: session.relayFace)
         registry.opened(panel: panel.id, caller: session.caller, sourceKey: session.source.key, at: openedAt ?? Date())
         if load != .hibernated {
             let check = ShowLoadCheck()
@@ -625,15 +647,34 @@ final class ShowViewerController {
         }
     }
 
-    private func writeMetadata(_ session: ShowViewerSession) {
-        guard let panel = session.panelID, let workspace = session.workspaceID else { return }
+    /// Whether the viewer's show record (`show.source`) is stored. The bar
+    /// line is a write of its own, cut to the description's limit, so a long
+    /// address never costs the viewer its record (C11-719).
+    @discardableResult
+    private func writeMetadata(_ session: ShowViewerSession) -> Bool {
+        guard let panel = session.panelID, let workspace = session.workspaceID else { return false }
         let gone = callerState(session) == .gone
         let description = Self.barLine(callerTitle: session.callerTitle, updatedAt: session.updatedAt, address: session.address,
                                        callerGone: gone)
+        let stored = (try? PanelMetadataStore.shared.setMetadata(workspaceId: workspace, surfaceId: panel,
+            partial: [ShowSpec.metadataKey: session.metadataValue], mode: .merge, source: .explicit)) != nil
         _ = try? PanelMetadataStore.shared.setMetadata(workspaceId: workspace, surfaceId: panel,
-            partial: [ShowSpec.metadataKey: session.metadataValue, MetadataKey.description: description],
+            partial: [MetadataKey.description: String(description.prefix(Self.barLineLimit))],
             mode: .merge, source: .explicit)
         if let ws = AppDelegate.shared?.workspaceContainingPanel(panelId: panel)?.workspace { ws.objectWillChange.send() }
+        return stored
+    }
+
+    /// The reserved `description` key's limit, in characters.
+    static let barLineLimit = 2048
+
+    /// C11-719: whether a viewer's show record fits, with room to spare, in
+    /// a panel's metadata as stored and as saved for a restart.
+    static func recordFits(_ session: ShowViewerSession) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: [ShowSpec.metadataKey: session.metadataValue]) else {
+            return false
+        }
+        return data.count <= PanelMetadataStore.payloadCapBytes / 2
     }
 
     static func barLine(callerTitle: String, updatedAt: Date, address: URL, callerGone: Bool = false) -> String {
@@ -670,6 +711,25 @@ final class ShowViewerController {
         static func insecureHTTP(_ host: String) -> String {
             String(format: String(localized: "show.load.insecureHTTP",
                 defaultValue: "plain HTTP to %@ needs the operator's consent in the viewer; use https or ask the operator"), host)
+        }
+        /// C11-719: the lines a linked machine's markdown viewer shows for a click it refuses.
+        static var linkOutsideShow: String {
+            String(localized: "show.link.outsideShow",
+                   defaultValue: "c11 did not open this link. A file shown from another machine opens only web links, each in a fenced viewer.")
+        }
+        static func linkRefused(_ reason: String) -> String {
+            String(format: String(localized: "show.link.refused", defaultValue: "c11 did not open this link: %@."), reason)
+        }
+        static var linkCallerGone: String {
+            String(localized: "show.link.callerGone",
+                   defaultValue: "c11 did not open this link: the agent that showed this file has closed.")
+        }
+        static var recordTooLarge: String {
+            String(localized: "show.open.recordTooLarge",
+                   defaultValue: "the show's details are too large for c11 to keep with its viewer")
+        }
+        static var linkNotOpened: String {
+            String(localized: "show.link.notOpened", defaultValue: "c11 could not open this link in a fenced viewer.")
         }
     }
 
@@ -792,7 +852,9 @@ final class ShowViewerController {
                 switch outcome {
                 case .success(let text):
                     markdown.applyExternalContent(text, forPath: key)
-                    ShowViewerController.shared.awaitMarkdownRender(session, text: text, check: check)
+                    // C11-726: a linked machine's file is judged on its fetch;
+                    // how this Mac renders it goes back to nobody.
+                    check?.finish(ShowLoadResult(status: .loaded))
                 case .failure(let error):
                     // Keep what the reader shows; the check (and live reload) hear the failure.
                     check?.finish(ShowLoadResult(status: .failed, reason: error.message))
@@ -922,6 +984,98 @@ final class ShowViewerController {
     }
 }
 
+extension ShowViewerController {
+    /// C11-719: the operator clicked web link `url` in `panel`, the markdown
+    /// viewer of a linked machine's show. It opens as that machine's show
+    /// would: the same preflight a shown URL passes (host names resolved off
+    /// main), then a fenced browser viewer beside the agent that showed the
+    /// file, focused while the operator is still on that file. It never reaches an
+    /// ordinary browser panel or another app. `refused` gets, on main, the
+    /// line to show when it does not open.
+    @discardableResult
+    func openOperatorLink(_ url: URL, fromMarkdownViewer panel: UUID,
+                          operatorStillHere: @escaping @MainActor () -> Bool = { false },
+                          refused: @escaping @MainActor (String) -> Void) -> Task<Void, Never> {
+        guard let session = sessions[panel], session.isMarkdown, session.origin.isRemote,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            refused(Reason.linkNotOpened)
+            return Task {}
+        }
+        let origin = session.origin, caller = session.caller, raw = url.absoluteString
+        return Task { @MainActor [weak self] in
+            let refusal = await Task.detached(priority: .userInitiated) {
+                ShowPreflight.urlRefusal(raw, origin: origin)
+            }.value
+            if let refusal { refused(Reason.linkRefused(refusal)); return }
+            guard let self else { return }
+            let request = ShowOpenRequest(caller: caller, source: .url(raw), origin: origin, fetcher: nil,
+                                          initialStat: nil, byOperatorLink: true, sparing: panel)
+            switch self.open(request) {
+            case .success(let (outcome, check)):
+                // No agent waits on this load: settle it, as a live reload does.
+                DispatchQueue.main.asyncAfter(deadline: .now() + ShowViewerController.backgroundLoadSeconds) { [weak check] in
+                    check?.finish(ShowLoadResult(status: .timeout))
+                }
+                // The preflight may take a moment: the new viewer takes focus
+                // only while the operator is still in the file they clicked
+                // in (its window key, focus inside it), so no keystroke lands
+                // in it unasked.
+                if operatorStillHere(),
+                   AppDelegate.shared?.workspaceContainingPanel(panelId: panel)?.workspace.focusedPanelId == panel,
+                   let ws = AppDelegate.shared?.workspaceContainingPanel(panelId: outcome.panel)?.workspace {
+                    ws.focusPanel(outcome.panel)
+                }
+            case .failure(.noCaller):
+                refused(Reason.linkCallerGone)
+            case .failure(.refused(let reason)):
+                refused(Reason.linkRefused(reason))
+            case .failure(.placement):
+                refused(Reason.linkNotOpened)
+            }
+        }
+    }
+}
+
+/// C11-719: what a click in the markdown viewer of a linked machine's show
+/// may do. Nothing it names leaves the show's fence: a web link opens in a
+/// fenced viewer of that machine, an anchor stays in the page, and every
+/// other target (another file, `mailto:`, any other scheme) is refused. The
+/// file's address is never read as a path on this Mac.
+enum ShowMarkdownLink: Equatable {
+    case inPage
+    case fencedViewer(URL)
+    case refused
+
+    static func decide(_ target: MarkdownLinkTarget) -> ShowMarkdownLink {
+        switch target {
+        case .anchor: return .inPage
+        case .web(let url): return .fencedViewer(url)
+        case .markdown, .mailto, .blocked: return .refused
+        }
+    }
+}
+
+/// C11-719: what keeps a viewer of a linked machine's show inside its fence
+/// beyond a click: its context menu hands nothing to the default browser or
+/// another app, and nothing dragged out of it lands in another web view.
+enum ShowFence {
+    /// A context menu item that hands the page's link or selection to the
+    /// default browser or another app.
+    static func handsOut(_ item: NSMenuItem) -> Bool {
+        let identifier = item.identifier?.rawValue ?? ""
+        if identifier == "WKMenuItemIdentifierSearchWeb" || identifier == "WKMenuItemIdentifierShareMenu" { return true }
+        let title = item.title.lowercased()
+        return title.hasPrefix("search with") || title == "share" || title.hasPrefix("share\u{2026}") || title.hasPrefix("share...")
+    }
+
+    /// Whether a drag's source is a viewer of a linked machine's show.
+    @MainActor static func isFenced(dragSource source: Any?) -> Bool {
+        if let web = source as? CmuxWebView { return web.refusesDefaultBrowser }
+        if let markdown = source as? MarkdownWKWebView { return markdown.showsLinkedMachine }
+        return false
+    }
+}
+
 enum ShowOpenError: Error, Equatable {
     case noCaller
     case placement
@@ -987,6 +1141,11 @@ final class ShowLoadCheck: @unchecked Sendable {
     @MainActor var onFinish: ((ShowLoadResult) -> Void)?
     @MainActor var onResult: ((ShowLoadResult) -> Void)?
     @MainActor var evaluatePage: ((@escaping (ShowLoadJudge.Page?) -> Void) -> Void)?
+    /// C11-726: a linked machine's file is judged on its own entry response:
+    /// it settles when WebKit commits the entry document, loaded after a good
+    /// response, failed otherwise. Nothing the page does once committed
+    /// (subresources, scripts, its load event) can move the answer.
+    @MainActor var judgesEntryOnly = false
 
     var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return result != nil }
 
@@ -1001,7 +1160,11 @@ final class ShowLoadCheck: @unchecked Sendable {
             return
         }
         switch event {
-        case .committed, .subframe:
+        case .committed(let url, _):
+            if judgesEntryOnly, ShowLoadJudge.countsAsLoad(url) {
+                finish(ShowLoadJudge.judge(failure: nil, entryStatus: currentEntryStatus, page: nil, refusedAssets: 0))
+            }
+        case .subframe:
             break
         case .response(let status):
             lock.lock(); if entryStatus == nil { entryStatus = status }; lock.unlock()
@@ -1010,6 +1173,10 @@ final class ShowLoadCheck: @unchecked Sendable {
         case .finished:
             if let session = ShowViewerController.shared.sessionOwning(self) {
                 ShowViewerController.shared.restoreScrollIfNeeded(session)
+            }
+            guard !judgesEntryOnly else {
+                finish(ShowLoadJudge.judge(failure: nil, entryStatus: currentEntryStatus, page: nil, refusedAssets: 0))
+                return
             }
             guard let evaluate = evaluatePage else {
                 finish(ShowLoadJudge.judge(failure: nil, entryStatus: currentEntryStatus, page: nil, refusedAssets: currentRefused))

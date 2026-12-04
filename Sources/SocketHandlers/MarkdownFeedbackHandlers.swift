@@ -541,7 +541,8 @@ extension TerminalController {
         guard let target = resolved.target else {
             return resolved.error ?? .err(code: "not_found", message: "Panel not found", data: nil)
         }
-        guard let boundPath = v2BrowserMainHop({ target.panel.filePath }) else {
+        // C11-719: a linked machine's show has no file on this Mac to check links against.
+        guard let boundPath = v2BrowserMainHop({ target.panel.remoteShowKey == nil ? target.panel.filePath : nil }) else {
             return v2BrowserMainHopTimeoutResult()
         }
         guard let sourcePath = boundPath else {
@@ -865,7 +866,8 @@ extension TerminalController {
             case ready(String)
         }
         guard let file = v2BrowserMainHop({ () -> FileCheck in
-            guard let path = target.panel.filePath else {
+            // C11-719: a linked machine's show is no file on this Mac.
+            guard target.panel.remoteShowKey == nil, let path = target.panel.filePath else {
                 return .unbound
             }
             var isDirectory: ObjCBool = false

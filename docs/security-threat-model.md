@@ -565,8 +565,8 @@ linked to a script) leaves the button enabled; the click opens nothing and
 beeps. A show viewer's `file:` page passes the same type rules and
 symlink resolution, with no `--dir` hold. The show's 8 MB cap is not
 applied: it guards the viewer's memory. Open Link in Default Browser applies the
-same checks to a show link. A linked machine's viewer hands out nothing:
-no page, and no link from its menu. The session refuses its paths itself,
+same checks to a show link. A linked machine's viewers, browser and
+markdown, hand out nothing: no page, and no link from a click or a menu. The session refuses its paths itself,
 and a show viewer's web view whose session is gone refuses every link.
 The viewer's own fence is described in "The `c11 show` viewer".
 
@@ -575,10 +575,10 @@ Evidence:
 ```
 Resources/Info.plist:206-220                           (NSAppTransportSecurity)
 Sources/Panels/BrowserPanel.swift                      (browser substrate; websiteDataStore(for:) per profile)
-Sources/Panels/BrowserPanel.swift:17-38                (openC11WebLink, shared terminal/markdown link router)
-Sources/Panels/BrowserPanel.swift:1757-1771            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
+Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
+Sources/Panels/BrowserPanel.swift:1758-1772            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
-Sources/PanelLinkActivation.swift:275                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
+Sources/PanelLinkActivation.swift:283                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
 Sources/PanelLinkActivation.swift                      (PanelLinkPress: held press, held plain click, click sequence)
 Sources/GhosttyTerminalView.swift                      (terminal link press, hold and replay; plain_click open and cancel)
 Sources/Panels/BrowserPageGuards.swift:13-31           (operator activation windows)
@@ -587,16 +587,16 @@ Sources/Panels/BrowserPageGuards.swift:116-129         (popup policy)
 Sources/Panels/BrowserPageGuards.swift:133-314         (JS dialog policy, rate limit and gate)
 Sources/Panels/BrowserPageGuards.swift:323-458         (c11-focus world, c11FocusState handler)
 Sources/Panels/BrowserPageGuards.swift:471             (script message handler lease)
-Sources/Panels/BrowserPanel.swift:2822                 (a replaced web view's waiting dialog answers its safe default)
-Sources/Panels/BrowserPanel.swift:3366                 (focus tracking installed in every browser configuration)
-Sources/Panels/BrowserPanel.swift:7959                 (download decision)
-Sources/Panels/BrowserPanel.swift:8026                 (JS dialogs through the gate)
-Sources/Panels/BrowserPanel.swift:8098                 (scripted popups need operator input)
-Sources/Panels/BrowserPanel.swift:52-67                (c11 ssh broker credential)
-Sources/Panels/BrowserPanel.swift:80-189               (c11 ssh routing; favicon route and redirect guard)
-Sources/Panels/BrowserPanel.swift:196                  (load gate: waits for broker endpoint and loopback list)
-Sources/Panels/BrowserPanel.swift:250-354              (c11 ssh loopback content rule list)
-Sources/Panels/BrowserPanel.swift:356-429              (refusing 127.0.0.1 listener while the broker is down)
+Sources/Panels/BrowserPanel.swift:2823                 (a replaced web view's waiting dialog answers its safe default)
+Sources/Panels/BrowserPanel.swift:3367                 (focus tracking installed in every browser configuration)
+Sources/Panels/BrowserPanel.swift:7974                 (download decision)
+Sources/Panels/BrowserPanel.swift:8041                 (JS dialogs through the gate)
+Sources/Panels/BrowserPanel.swift:8113                 (scripted popups need operator input)
+Sources/Panels/BrowserPanel.swift:53-68                (c11 ssh broker credential)
+Sources/Panels/BrowserPanel.swift:81-190               (c11 ssh routing; favicon route and redirect guard)
+Sources/Panels/BrowserPanel.swift:197                  (load gate: waits for broker endpoint and loopback list)
+Sources/Panels/BrowserPanel.swift:251-355              (c11 ssh loopback content rule list)
+Sources/Panels/BrowserPanel.swift:357-430              (refusing 127.0.0.1 listener while the broker is down)
 Sources/Panels/BrowserPanelView.swift:611              (broker-down banner)
 Sources/Workspace.swift:3745-4055                      (broker handshake: credential, constant-time compare)
 Sources/Workspace.swift:4615-4630                      (fresh credential per broker start)
@@ -704,7 +704,10 @@ fragment to 512 characters. What a message can cause:
   subject and body only; hosts, ports, fragments, other fields and control
   characters are refused, and the link opens through `NSWorkspace`.
   `file:` URLs, absolute paths, other schemes and non-markdown files are
-  refused. A document link never hands a local file to Launch Services.
+  refused. An href's scheme is read from its own text (RFC 3986), so no
+  parse of the rest can make a `file:` link look relative. A document link
+  never hands a local file to Launch Services. In a linked machine's show
+  none of this reads this Mac (see "The `c11 show` viewer").
 - `peek`: after a 280 ms hover on an anchor or relative link, native
   resolves the href as for `link`, reads the target markdown under the same
   scope with a 256 KiB cap, and returns the text for an inert preview that
@@ -835,13 +838,13 @@ Sources/MarkdownAssetPolicy.swift:58-74               (scope root: nearest .git 
 Sources/MarkdownAssetPolicy.swift:80                  (CSP)
 Sources/MarkdownAssetPolicy.swift:89-93               (retargeted image root, never wider)
 Sources/MarkdownAssetPolicy.swift:95-151              (scheme handler path and type policy)
-Sources/MarkdownAssetPolicy.swift:155-224             (link and mailto validation)
-Sources/MarkdownAssetPolicy.swift:234-355             (navigation scope, markdown-only, agentCLI exemption)
-Sources/Panels/MarkdownWebRenderer.swift:607-747       (c11md message validation and dispatch)
-Sources/Panels/MarkdownWebRenderer.swift:811-933       (link routing and peek reads)
-Sources/Panels/MarkdownWebRenderer.swift:938-949       (navigation and new-window denial)
-Sources/Panels/MarkdownWebRenderer.swift:7-55         (scheme handler; image root retargeted per document)
-Sources/Panels/MarkdownWebRenderer.swift:1016-1053     (configuration and c11md handler)
+Sources/MarkdownAssetPolicy.swift:155-234              (link and mailto validation)
+Sources/MarkdownAssetPolicy.swift:244-365              (navigation scope, markdown-only, agentCLI exemption)
+Sources/Panels/MarkdownWebRenderer.swift:622-762       (c11md message validation and dispatch)
+Sources/Panels/MarkdownWebRenderer.swift:826-989       (link routing and peek reads)
+Sources/Panels/MarkdownWebRenderer.swift:994-1005      (navigation and new-window denial)
+Sources/Panels/MarkdownWebRenderer.swift:7-58          (scheme handler; image root retargeted per document)
+Sources/Panels/MarkdownWebRenderer.swift:1080-1122     (configuration and c11md handler)
 Sources/MarkdownCorpusIndex.swift:100-118              (corpusNavigate validation)
 Sources/MarkdownCorpusIndex.swift:245-265              (corpus bounds and skipped directories)
 Sources/MarkdownCorpusIndex.swift:557-587              (git check-ignore on file events)
@@ -857,7 +860,7 @@ Sources/WorkspaceManager.swift:2354-2416               (workspace git probe, har
 Sources/Metadata/GitContextResolver.swift:198-266      (ProcessGitRunner via UntrustedRepositoryGit)
 Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:295-315   (markdown socket methods)
 Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:460-517   (markdown.navigate, agentCLI origin)
-Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:859-900   (markdown.open_external)
+Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:860-902   (markdown.open_external)
 Resources/markdown-viewer/viewer.js:28-33              (markdown-it config)
 Resources/markdown-viewer/viewer.js:200-203            (DOMPurify config)
 Resources/markdown-viewer/viewer.js:1041-1194          (Mermaid config, math labels and SVG cleaning)
@@ -916,7 +919,8 @@ program running within c11": macOS attributes a terminal program's
 camera or microphone request to c11. Web content in browser panels can
 use them too: the WKWebView UI delegate answers every media request
 with `.prompt`, so WebKit asks the operator per origin, and macOS gates
-actual capture for c11 as a whole.
+actual capture for c11 as a whole. A viewer of a linked machine's show is
+denied outright (see "The `c11 show` viewer").
 
 c11's first-party Swift code does **not** capture audio or video. If
 that ever changes, the threat model section here needs to be rewritten
@@ -927,7 +931,7 @@ Evidence:
 ```
 Resources/Info.plist:44-47                             (usage descriptions)
 c11.entitlements                                       (device.camera, device.audio-input)
-Sources/Panels/BrowserPanel.swift:8158-8166            (media capture request answered .prompt)
+Sources/Panels/BrowserPanel.swift:8178-8187            (media capture: .prompt, a linked machine's viewer .deny)
 Sources/Panels/BrowserPopupWindowController.swift:625-633 (the same for popups)
 ```
 
@@ -1539,7 +1543,7 @@ c11Tests/HCRemotePanelTests.swift                      (HCRemoteFileDropTests)
 
 ---
 
-## The `c11 show` viewer (2.0: C11H-228, C11H-247, C11H-353, C11H-377, C11H-386)
+## The `c11 show` viewer (2.0: C11H-228, C11H-247, C11H-353, C11H-377, C11H-386; C11-719, C11-726)
 
 `c11 show <path|url>` opens a display-only viewer beside the calling
 agent's panel: c11's markdown viewer for a markdown file, a browser viewer
@@ -1548,8 +1552,8 @@ whose only panel-creating method is `show.open`, with `show.close` to close
 what it showed. A relayed
 show carries no machine, placement or session parameter, and a path is always
 read on the caller's own machine. The agent can show, show again and close
-what it showed. It cannot evaluate script in a viewer, click in it or
-navigate it. A show that lands while c11 is away waits as a Feed row and
+what it showed. It cannot evaluate script in a viewer, click in it,
+navigate it or read what it loaded. A show that lands while c11 is away waits as a Feed row and
 opens only when the operator opens the panel that showed it (from Feed or a
 jump), never from an agent's request.
 
@@ -1606,11 +1610,63 @@ Mac:
   this Mac. If the listener cannot start, the viewer loads nothing. c11
   fetches no favicon for the viewer, since that fetch would bypass the
   listener.
-- The viewer hands nothing to the default browser (section 4).
+- The viewer hands nothing to the default browser (section 4), and nothing
+  leaves it for another app or panel. Open Link in New Panel passes the same
+  rule first. Its context menu has no Share, Search With Google or Services,
+  and force-click link previews are off. It takes no drop from outside its
+  own page, and no web view takes a link or image dragged out of it. Its file
+  chooser gets nothing, and camera and microphone requests are denied.
 
 A page in the viewer remains untrusted web content (section 1); the fence
 above is what keeps a linked machine's show off this Mac. A served page's
 own loads stay inside `c11-show:` under its CSP.
+
+**A linked machine's markdown** gets the same fence in c11's markdown
+viewer. The file is read through the link, and the show's address is never
+read as a path on this Mac: relative images, link peeks, corpus jumps and
+navigation resolve nothing, the corpus index does not run, and the page has
+no local base URL. A web link the operator clicks opens in a browser viewer
+of that machine, beside the agent that showed the file, only after the rule
+for a shown URL (host names resolved off the main thread), so it loads
+inside the fence above; it takes focus only while the operator is still in
+the file, and it never closes the file to make room under the agent's viewer
+cap. `mailto:` and every other scheme, links to other files and `c11://`
+panel links are refused with a notice; anchors stay in the page. Its menu
+has no Share, Search With Google or Services, force-click previews are off,
+and nothing dragged out of it lands in another web view. The markdown
+link-check and open-externally methods treat it as unbound.
+
+**Restarts and plans.** A linked machine's viewer always comes back fenced.
+Its show record is written apart from its description, and a show whose
+record could not be kept is refused before any viewer closes. A show
+address is never taken as a local markdown path. Snapshots and blueprints
+leave the viewer's page, file and show record out, so a plan never rebuilds
+it as an ordinary panel.
+
+**Reach.** A linked machine's show may load addresses on the operator's
+own networks (private, CGNAT and ULA ranges), because a linked machine
+showing its own development server is the main use of `c11 show`. c11
+carries nothing about what those loads return back to that machine, so the
+requests stay blind.
+
+**Blind.** c11 carries nothing about what a linked machine's viewer loads
+back to that machine:
+
+- `show.open` from a linked machine answers `opened` for a URL. For a file
+  it answers `loaded`, `failed` or `timeout`, settled when the file's entry
+  document commits (a markdown file: when it is fetched), so nothing the
+  page does afterwards moves the answer. No HTTP status, size, element
+  count, script error count, refused asset count or reason goes back.
+- Every relayed reply passes one filter that names a linked machine's page
+  viewer by what was shown: wherever a reply describes that viewer, its
+  title and URL are the shown address, never the page's own title or where
+  the viewer went since. A reply the filter cannot read is answered with an
+  error instead.
+- No caller on this Mac drives the viewer either: the v1 navigate, back,
+  forward and reload commands refuse it, as every v2 browser method does.
+
+A page in the viewer is still untrusted web content (section 1); c11 adds
+no channel of its own for it to report back.
 
 **Point and say.** An operator's Option-click on a viewer (a real mouse-down
 the window server delivered to its web view, with Option and without Command
@@ -1634,7 +1690,7 @@ Sources/Relay/C11RelayPolicy.swift:80-86               (show.open and show.close
 Sources/AppDelegate.swift:15753-15758                  (away shows open only on the operator's own open)
 Sources/Show/ShowRecords.swift:168-203                 (away shows: opened from Feed or a jump)
 Sources/Show/ShowViewers.swift:76-117                  (embedded-content mark, non-persistent store, guard, scheme handler, no hand-off)
-Sources/Show/ShowViewers.swift:1128-1156               (c11ShowFrame probe in the c11-show world)
+Sources/Show/ShowViewers.swift:1295-1323               (c11ShowFrame probe in the c11-show world)
 Sources/Show/ShowSchemeHandler.swift:5-58              (serve scope: entry file and --dir only)
 Sources/Show/ShowPolicy.swift:84-186                   (shown-URL rule, forbidden addresses, resolved names)
 Sources/Show/ShowPolicy.swift:234-285                  (asset extension allowlist, inside-root check)
@@ -1647,16 +1703,44 @@ Sources/Show/ShowPointAndSay.swift:5-26                (point and say: native Op
 Sources/Show/ShowPointAndSay.swift:55-90               (element read and embedded-content check scripts)
 Sources/Show/ShowPointAndSay.swift:348-349             (element read in .defaultClient world)
 Sources/Panels/BrowserPageGuards.swift:162-182         (a viewer shows no JS dialog)
-Sources/Panels/BrowserPanel.swift:1279                 (viewer insecure-HTTP list excludes localtest.me)
-Sources/Panels/BrowserPanel.swift:3303                 (viewer never downloads)
-Sources/Panels/BrowserPanel.swift:3335-3354            (viewer store, scheme handler, probe, script off, peer connections off)
-Sources/Panels/BrowserPanel.swift:3687-3693            (no popup window in a viewer)
-Sources/Panels/BrowserPanel.swift:3808-3815            (guard proxy pinned on a fenced viewer's store)
-Sources/Panels/BrowserPanel.swift:3841-3866            (own-address list installed before load)
-Sources/Panels/BrowserPanel.swift:4611-4612            (no favicon fetch for a fenced viewer)
-Sources/Panels/BrowserPanel.swift:5136-5147            (c11-show addresses never searched)
-Sources/Panels/BrowserPanel.swift:7768-7784            (navigation and redirect rule; script per main-frame document)
-Sources/Panels/BrowserPanel.swift:8064-8071            (popup rule)
+Sources/Panels/BrowserPanel.swift:1280                 (viewer insecure-HTTP list excludes localtest.me)
+Sources/Panels/BrowserPanel.swift:3304                 (viewer never downloads)
+Sources/Panels/BrowserPanel.swift:3336-3355            (viewer store, scheme handler, probe, script off, peer connections off)
+Sources/Panels/BrowserPanel.swift:3688-3694            (no popup window in a viewer)
+Sources/Panels/BrowserPanel.swift:3809-3816            (guard proxy pinned on a fenced viewer's store)
+Sources/Panels/BrowserPanel.swift:3842-3867            (own-address list installed before load)
+Sources/Panels/BrowserPanel.swift:4612-4613            (no favicon fetch for a fenced viewer)
+Sources/Panels/BrowserPanel.swift:5137-5148            (c11-show addresses never searched)
+Sources/Panels/BrowserPanel.swift:7783-7799            (navigation and redirect rule; script per main-frame document)
+Sources/Panels/BrowserPanel.swift:8079-8086            (popup rule)
+Sources/Show/ShowViewers.swift:996-1036                (operator link from a linked machine's markdown: rule, refusals, focus)
+Sources/Show/ShowViewers.swift:1061-1077               (menu items and drag sources a fence refuses)
+Sources/Show/ShowViewers.swift:451                     (a show whose record cannot be kept closes its viewer)
+Sources/Show/ShowViewers.swift:484                     (a linked machine's file is judged on its entry)
+Sources/Show/ShowViewers.swift:1163-1166               (entry judged at commit)
+Sources/Show/ShowViewers.swift:855-857                 (a linked machine's markdown judged on its fetch)
+Sources/Show/ShowModel.swift:55                        (the clicked file is never replaced at the cap)
+Sources/Panels/MarkdownWebRenderer.swift:837           (link routing of a linked machine's markdown)
+Sources/Panels/MarkdownWebRenderer.swift:897-912       (web link to a fenced viewer, every other target refused)
+Sources/Panels/MarkdownWebRenderer.swift:1075-1076     (no image root for a linked machine's markdown)
+Sources/Panels/MarkdownWebRenderer.swift:612           (no local base URL)
+Sources/Panels/MarkdownWebRenderer.swift:97-99         (no Services in its menu)
+Sources/Panels/MarkdownWebRenderer.swift:1097-1100     (no panel links, no force-click preview)
+Sources/Panels/MarkdownPanel.swift:221                 (a linked machine's markdown navigates nowhere)
+Sources/Panels/MarkdownPanel.swift:649                 (a show address is never a local path)
+Sources/Panels/CmuxWebView.swift:1030                  (no force-click preview in a fenced viewer)
+Sources/Panels/CmuxWebView.swift:1035-1042             (menu fence, no Services)
+Sources/Panels/CmuxWebView.swift:1467-1470             (no drop across the fence)
+Sources/Panels/BrowserPanel.swift:5639                 (Open Link in New Panel passes the viewer's rule)
+Sources/Panels/BrowserPanel.swift:8165-8167            (the file chooser gets nothing)
+Sources/Panels/BrowserPanel.swift:8186                 (camera and microphone denied)
+Sources/WorkspacePlanCapture.swift:177                 (plans drop the show record)
+Sources/WorkspacePlanCapture.swift:264-276             (plans drop a linked machine's page or file)
+Sources/SocketHandlers/ShowHandlers.swift:108-125      (show.open load reply)
+Sources/SocketHandlers/ShowHandlers.swift:201-245      (relayed-read filter)
+Sources/Relay/C11RelayHC.swift:130                     (every relayed v2 reply passes the filter)
+Sources/TerminalController.swift:8770-8774             (v1 browser verbs refuse a linked machine's viewer)
+Sources/MarkdownAssetPolicy.swift:182                  (link scheme read from its text)
 ```
 
 ---
@@ -1701,6 +1785,7 @@ git diff <last-tag>..HEAD -- \
   Sources/HC/HCBuildVerifier.swift \
   Sources/Relay/C11RelayPolicy.swift \
   Sources/Relay/C11RelayAuth.swift \
+  Sources/Relay/C11RelayHC.swift \
   Sources/Panels/BrowserPageGuards.swift \
   Sources/Panels/BrowserExternalOpenGate.swift \
   Sources/Panels/BrowserPopupWindowController.swift \
@@ -1713,6 +1798,7 @@ git diff <last-tag>..HEAD -- \
   Sources/Show/ShowSchemeHandler.swift \
   Sources/Show/ShowViewerLoopbackBlocker.swift \
   Sources/Show/ShowPointAndSay.swift \
+  Sources/Show/ShowViewers.swift \
   Sources/SocketHandlers/ShowHandlers.swift \
   Sources/PrivateFileWriter.swift \
   Sources/LaunchPromptStore.swift \
@@ -1732,8 +1818,9 @@ renderer library is upgraded. `EventLog.swift` owns the data-at-rest posture for
 the activity history. The paths after `PanelLinkActivation.swift` are the
 files that own the other boundaries this document describes: panel-link
 parsing and scheme claims, the socket's connection gate and hc ownership
-walk, the hc build check, the relay's policy and credentials, the
-browser's page guards, outside-open gate and pop-up routes, the OSC 52 and
+walk, the hc build check, the relay's policy, credentials and the
+executor that filters its replies, the browser's page guards, outside-open
+gate and pop-up routes, the OSC 52 and
 file-drop gates, the `c11 show` fence, the linked-store rule and launch
 prompts, the mail that reaches agents' terminals, and the session-resume
 wrappers in `Resources/bin/`. A busy folder is named by its boundary files

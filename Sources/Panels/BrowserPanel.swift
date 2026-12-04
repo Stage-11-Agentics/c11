@@ -18,14 +18,15 @@ import Security
 /// placement and source-workspace lookup. Never changes the selected workspace.
 @MainActor
 @discardableResult
-func openC11WebLink(_ url: URL, sourceWorkspaceId: UUID?, sourcePanelId: UUID?, optionHeld: Bool) -> Bool {
+func openC11WebLink(_ url: URL, sourceWorkspaceId: UUID?, sourcePanelId: UUID?, optionHeld: Bool,
+                    externalOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }) -> Bool {
     guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return false }
     let normalizedHost = BrowserInsecureHTTPSettings.normalizeHost(host)
     if optionHeld || !BrowserLinkOpenSettings.openTerminalLinksInCmuxBrowser()
         || BrowserLinkOpenSettings.shouldOpenExternally(url)
         || normalizedHost == nil
         || !BrowserLinkOpenSettings.hostMatchesWhitelist(normalizedHost ?? host) {
-        return NSWorkspace.shared.open(url)
+        return externalOpener(url)
     }
     guard let sourcePanelId, let sourceWorkspaceId,
           let workspace = AppDelegate.shared?.workspaceContainingPanel(
@@ -5633,6 +5634,12 @@ extension BrowserPanel {
 #endif
             return
         }
+        // C11-719: a linked machine's viewer opens nothing its guard refuses,
+        // here as for a plain click: no other app, no page on this Mac.
+        if let pageGuard = showViewer?.pageGuard, let refusal = pageGuard.refusal(for: url) {
+            pageGuardNoticePresenter.show(text: ShowViewerController.Reason.linkRefused(refusal), in: webView)
+            return
+        }
         // A page's app link never becomes a new panel's trusted initial load.
         if browserShouldOpenURLExternally(url) {
             requestExternalOpen(url, origin: BrowserExternalOpenOrigin(pageURL: webView.url), userClick: true, from: webView)
@@ -7046,6 +7053,14 @@ private extension BrowserPanel {
 
 #if DEBUG
 extension BrowserPanel {
+#if DEBUG
+    /// Test seam: the title and address a page would leave the panel with.
+    func setPageForTesting(title: String, url: URL) {
+        pageTitle = title
+        currentURL = url
+    }
+#endif
+
     func configureInsecureHTTPAlertHooksForTesting(
         alertFactory: @escaping () -> NSAlert,
         windowProvider: @escaping () -> NSWindow?
@@ -8146,6 +8161,11 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping ([URL]?) -> Void
     ) {
+        // C11-719: a linked machine's page is never handed a file from this Mac.
+        guard showPageGuard == nil else {
+            completionHandler(nil)
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
@@ -8162,7 +8182,8 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        decisionHandler(.prompt)
+        // C11-719: a linked machine's page never asks for this Mac's camera or microphone.
+        decisionHandler(showPageGuard == nil ? .prompt : .deny)
     }
 
     func webView(

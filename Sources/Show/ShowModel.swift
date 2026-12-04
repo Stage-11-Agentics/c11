@@ -48,11 +48,11 @@ struct ShowRegistry: Equatable {
     }
 
     /// What an explicit show from `caller` of `sourceKey` should do.
-    func decide(caller: UUID, sourceKey: String) -> Decision {
+    func decide(caller: UUID, sourceKey: String, sparing: UUID? = nil) -> Decision {
         let key = Self.key(caller: caller, sourceKey: sourceKey)
         if let viewer = live[key] { return .refresh(panel: viewer.panel) }
         let mine = viewers(of: caller)
-        let replacing = mine.count >= cap ? mine.first?.panel : nil
+        let replacing = mine.count >= cap ? mine.first(where: { $0.panel != sparing })?.panel : nil
         return .open(replacing: replacing, reopening: operatorClosed.contains(key))
     }
 

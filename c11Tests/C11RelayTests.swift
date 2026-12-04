@@ -4250,4 +4250,38 @@ final class C11RelayReadScopeTests: XCTestCase {
         XCTAssertTrue(C11RelayPolicy.unscopedReads.isDisjoint(with: C11RelayPolicy.scopedReads))
         XCTAssertEqual(C11RelayPolicy.v1Commands.subtracting(C11RelayPolicy.v1Writes), C11RelayPolicy.v1Reads.union(["ping"]))
     }
+
+    /// C11-726: a linked machine's show stays blind on this Mac. Wherever a
+    /// relayed read describes that machine's page viewer, it names what was
+    /// shown, never the title the page set or where the viewer went since.
+    func testARelayedReadNamesALinkedMachinesViewerOnlyByWhatItShowed() async throws {
+        let shown = "https://docs.example.invalid/shown"
+        let request = ShowOpenRequest(caller: panelA, source: .url(shown), origin: .remote(machine: "studio", container: nil),
+                                      fetcher: nil, initialStat: nil)
+        guard case .success(let (outcome, _)) = ShowViewerController.shared.open(request) else {
+            return XCTFail("the viewer did not open")
+        }
+        defer { ShowViewerController.shared.close(caller: panelA, source: nil) }
+        let viewer = try XCTUnwrap(wsA.panels[outcome.panel] as? BrowserPanel)
+        // What the page itself would set.
+        let mark = "PAGE-SET-7F3A", pageTitle = "Page title PAGE-SET-7F3A", pageURL = "http://192.0.2.1/PAGE-SET-7F3A"
+        viewer.setPageForTesting(title: pageTitle, url: try XCTUnwrap(URL(string: pageURL)))
+        let deadline = Date().addingTimeInterval(5)
+        while wsA.panelTitle(panelId: viewer.id) != pageTitle, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // This Mac's own agents still read the page as it is.
+        let own = await localLine(try line("panel.list", ["workspace_id": wsA.id.uuidString]))
+        XCTAssertTrue(own.contains(mark), "a local read no longer sees the page: \(own)")
+        for (method, params) in [("panel.list", [:]), ("system.tree", [:]), ("area.panels", [:]), ("panel.family", [:]),
+                                 ("panel.list", ["workspace_id": wsA.id.uuidString])] as [(String, [String: Any])] {
+            let (raw, object) = try await relayed(method, params)
+            XCTAssertEqual(object["ok"] as? Bool, true, "\(method): \(raw)")
+            XCTAssertFalse(raw.contains(mark), "\(method) reads back what the page set: \(raw)")
+            XCTAssertFalse(raw.contains("192.0.2.1"), "\(method) reads back where the viewer went: \(raw)")
+            if method == "panel.list" || method == "system.tree" {
+                XCTAssertTrue(raw.contains(viewer.id.uuidString), "\(method) no longer lists the viewer: \(raw)")
+            }
+        }
+    }
 }

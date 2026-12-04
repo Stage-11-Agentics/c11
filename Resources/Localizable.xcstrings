@@ -21591,6 +21591,288 @@
         }
       }
     },
+    "show.link.outsideShow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 did not open this link. A file shown from another machine opens only web links, each in a fenced viewer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はこのリンクを開きませんでした。別のマシンから表示されたファイルで開けるのは Web リンクのみで、それぞれ隔離されたビューアで開きます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11이 이 링크를 열지 않았습니다. 다른 머신에서 표시한 파일은 웹 링크만 열 수 있으며, 각각 격리된 뷰어에서 열립니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не открыл эту ссылку. Файл, показанный с другой машины, открывает только веб-ссылки, каждую в изолированном окне просмотра."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не відкрив це посилання. Файл, показаний з іншої машини, відкриває лише вебпосилання, кожне в ізольованому вʼювері."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 未打开此链接。从其他机器显示的文件只能打开网页链接，且每个都在隔离的查看器中打开。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 未開啟此連結。從其他機器顯示的檔案只能開啟網頁連結，且每個都在隔離的檢視器中開啟。"
+          }
+        }
+      }
+    },
+    "show.link.refused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 did not open this link: %@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はこのリンクを開きませんでした: %@。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11이 이 링크를 열지 않았습니다: %@."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не открыл эту ссылку: %@."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не відкрив це посилання: %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 未打开此链接：%@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 未開啟此連結：%@。"
+          }
+        }
+      }
+    },
+    "show.link.callerGone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 did not open this link: the agent that showed this file has closed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はこのリンクを開きませんでした: このファイルを表示したエージェントは終了しています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11이 이 링크를 열지 않았습니다: 이 파일을 표시한 에이전트가 종료되었습니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не открыл эту ссылку: агент, показавший этот файл, закрыт."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не відкрив це посилання: агент, який показав цей файл, закрито."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 未打开此链接：显示此文件的智能体已关闭。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 未開啟此連結：顯示此檔案的代理已關閉。"
+          }
+        }
+      }
+    },
+    "show.open.recordTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the show's details are too large for c11 to keep with its viewer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示の詳細が大きすぎるため、c11 はビューアと一緒に保持できません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "표시 정보가 너무 커서 c11이 뷰어와 함께 보관할 수 없습니다"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "сведения о показе слишком велики, чтобы c11 сохранил их вместе с окном просмотра"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "відомості про показ завеликі, щоб c11 зберіг їх разом із вʼювером"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此显示的详细信息过大，c11 无法随查看器保存"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此顯示的詳細資訊過大，c11 無法隨檢視器保存"
+          }
+        }
+      }
+    },
+    "show.relay.unreadable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not answer this read"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はこの読み取りに応答できませんでした"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11이 이 읽기 요청에 응답할 수 없었습니다"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не смог ответить на этот запрос чтения"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не зміг відповісти на цей запит читання"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法响应此读取请求"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法回應此讀取請求"
+          }
+        }
+      }
+    },
+    "show.link.notOpened": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not open this link in a fenced viewer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はこのリンクを隔離されたビューアで開けませんでした。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11이 이 링크를 격리된 뷰어에서 열 수 없었습니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не смог открыть эту ссылку в изолированном окне просмотра."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не зміг відкрити це посилання в ізольованому вʼювері."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法在隔离的查看器中打开此链接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法在隔離的檢視器中開啟此連結。"
+          }
+        }
+      }
+    },
     "show.load.insecureHTTP": {
       "extractionState": "manual",
       "localizations": {

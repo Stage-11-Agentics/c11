@@ -1026,6 +1026,19 @@ final class CmuxWebView: WKWebView {
     func attachShowViewer(_ session: ShowViewerSession) {
         showViewer = session
         displaysShowViewer = true
+        // C11-719: a force-click preview would fetch a link outside the fence.
+        if refusesDefaultBrowser { allowsLinkPreview = false }
+    }
+
+    /// C11-719: a linked machine's viewer hands no link or selection to the
+    /// default browser or another app from its context menu.
+    func fenceContextMenu(_ menu: NSMenu) {
+        guard refusesDefaultBrowser else { return }
+        // Services ("Open URL", "New Email With Selection") hand the selection to other apps.
+        menu.allowsContextMenuPlugIns = false
+        for item in Array(menu.items.reversed()) where ShowFence.handsOut(item) {
+            menu.removeItem(item)
+        }
     }
 
     /// C11H-395: a linked machine's viewer (C11H-353) hands no link to the
@@ -1447,18 +1460,30 @@ final class CmuxWebView: WKWebView {
         }
     }
 
+    /// C11-719: nothing crosses a linked machine's fence by drag. Its viewer
+    /// takes no drop from outside its own page (a file from Finder, a link
+    /// from another panel), and no web view takes a link or image dragged out
+    /// of a linked machine's viewer. A drag within one page is the page's own.
+    func refusesDrop(from source: Any?) -> Bool {
+        if let view = source as? NSView, view === self { return false }
+        return refusesDefaultBrowser || ShowFence.isFenced(dragSource: source)
+    }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard !Self.shouldRejectInternalPaneDrag(sender.draggingPasteboard.types) else { return [] }
+        guard !Self.shouldRejectInternalPaneDrag(sender.draggingPasteboard.types),
+              !refusesDrop(from: sender.draggingSource) else { return [] }
         return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard !Self.shouldRejectInternalPaneDrag(sender.draggingPasteboard.types) else { return [] }
+        guard !Self.shouldRejectInternalPaneDrag(sender.draggingPasteboard.types),
+              !refusesDrop(from: sender.draggingSource) else { return [] }
         return super.draggingUpdated(sender)
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard !Self.shouldRejectInternalPaneDrag(sender.draggingPasteboard.types) else { return false }
+        guard !Self.shouldRejectInternalPaneDrag(sender.draggingPasteboard.types),
+              !refusesDrop(from: sender.draggingSource) else { return false }
         return super.performDragOperation(sender)
     }
 
@@ -1474,6 +1499,7 @@ final class CmuxWebView: WKWebView {
                 menu.removeItem(item)
             }
         }
+        fenceContextMenu(menu)
         var openLinkInsertionIndex: Int?
         var hasDefaultBrowserOpenLinkItem = false
 

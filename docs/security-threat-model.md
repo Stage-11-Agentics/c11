@@ -2,10 +2,11 @@
 
 This document is the canonical, indexable surface for c11's security
 posture: the trust boundaries, hardened-runtime exceptions, URL handler,
-WKWebView surface, AppleScript / Apple Events, camera and microphone
-access, JIT and unsigned-executable-memory entitlements, and the socket
-control protocol. It is a *snapshot of current posture*, not an
-aspiration. Each section ends with a code-fenced `Evidence:` list of file
+WKWebView surface, Markdown renderer, AppleScript / Apple Events, camera
+and microphone access, JIT and unsigned-executable-memory entitlements,
+the socket control protocol, c11's private stores, the terminal clipboard
+and file drops, and the `c11 show` viewer. It is a *snapshot of current
+posture*, not an aspiration. Each section ends with a code-fenced `Evidence:` list of file
 paths (and line ranges where useful) so a reviewer touching that area
 can confirm what's true today.
 
@@ -38,9 +39,10 @@ this taxonomy:
 
 - **Web content in WKWebView (untrusted).** Any page loaded into a c11
   browser panel. Cannot reach the c11 socket (no JS bridge from web
-  content to socket). Can request camera / microphone / location via
-  the standard WKWebView UI delegate prompts the operator approves
-  per-origin.
+  content to socket). Can request camera and microphone through
+  WebKit's own prompt (the UI delegate answers `.prompt`), which the
+  operator approves per origin. c11 declares no location usage string,
+  location entitlement or geolocation delegate.
 
 - **External local processes (gated).** Other processes on the same
   machine (not descended from c11) attempting to talk to the c11
@@ -54,7 +56,8 @@ Evidence:
 ```
 Sources/SocketControlSettings.swift                   (mode definitions)
 Sources/TerminalController.swift:2456-2483            (c11Only gate: ancestry, then hc terminal ownership)
-Sources/HC/HCProcessAdmission.swift:276               (ownership walk against c11's own hc core)
+Sources/HC/HCProcessAdmission.swift:279-304           (admission check against c11's own hc core)
+Sources/HC/HCProcessAdmission.swift:447-490           (the ownership walk)
 ```
 
 ---
@@ -62,21 +65,23 @@ Sources/HC/HCProcessAdmission.swift:276               (ownership walk against c1
 ## 2. Hardened-runtime entitlements
 
 The app declares six hardened-runtime exceptions in
-`c11.entitlements`. Each is required by a specific subsystem; removing
-any of them breaks first-launch or feature-class behavior. Diffs to
-this file are a high-risk signal — see section 9.
+`c11.entitlements`. Camera, microphone and Apple Events serve browser
+panels and programs run in c11 terminals. The other three came from
+upstream cmux as fixes for menu lag in notarized builds (section 7).
+Diffs to this file are a high-risk signal — see section 9.
 
 | Entitlement                                                    | Why it's there                                                                       |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `com.apple.security.cs.disable-library-validation`             | Required by Sparkle (loads update-helper bundle), WebKit, and the embedded Ghostty Zig dylib. |
-| `com.apple.security.cs.allow-unsigned-executable-memory`       | Required by WebKit's JS JIT and Ghostty's renderer.                                   |
-| `com.apple.security.cs.allow-jit`                              | WebKit JS JIT (paired with `allow-unsigned-executable-memory`).                       |
-| `com.apple.security.device.camera`                             | WKWebView delegates to the OS prompt; camera consumed by web content only.            |
-| `com.apple.security.device.audio-input`                        | Same as above for microphone.                                                         |
-| `com.apple.security.automation.apple-events`                   | Required because c11 ships an AppleScript scripting dictionary (see section 5).       |
+| `com.apple.security.cs.disable-library-validation`             | Inherited from upstream cmux, added to stop menu lag from library validation in notarized builds. Ghostty links statically (`libghostty.a`), not as a dylib. |
+| `com.apple.security.cs.allow-unsigned-executable-memory`       | Added upstream in cmux 0.48.0 to fix context-menu lag in notarized builds. No c11 or Ghostty source maps executable memory. |
+| `com.apple.security.cs.allow-jit`                              | Same 0.48.0 change (paired with `allow-unsigned-executable-memory`).                   |
+| `com.apple.security.device.camera`                             | Browser panels (WebKit's per-origin prompt) and programs run in c11 terminals, whose requests macOS attributes to c11 (`NSCameraUsageDescription`). |
+| `com.apple.security.device.audio-input`                        | Same as above for microphone (`NSMicrophoneUsageDescription`).                         |
+| `com.apple.security.automation.apple-events`                   | Lets programs run in c11 terminals send Apple Events to other apps after the macOS Automation prompt (`NSAppleEventsUsageDescription`). Receiving scripts through `c11.sdef` (section 5) does not need it. |
 
-c11 does **not** hold any of these entitlements as a "convenience"; each
-is load-bearing for a specific feature class. If a future commit appears
+Camera, microphone and Apple Events are load-bearing for the uses
+above. The three inherited exceptions are kept as shipped; whether c11
+still needs each is unproven (section 7). If a future commit appears
 to need a new entitlement, treat that as a structural change worth
 reviewing here, not a routine addition.
 
@@ -107,7 +112,7 @@ canonical parser as in-app links: at most 128 UTF-8 bytes; only
 port, escaping, query, fragment or extra path segment. Malformed,
 oversized and unavailable targets produce a bounded notice and are
 consumed, never passed to another application or treated as paths.
-`c11h://` is a hidden alias for the same two forms (`PanelLinkFormat.swift:14`):
+`c11h://` is a hidden alias for the same two forms (`Sources/PanelLinkFormat.swift:14`):
 the parser, the outside confirmation and every in-app gate treat it exactly as
 `c11://`, and no c11 build registers it with Launch Services (see below), so it
 grants nothing `c11://` does not.
@@ -192,7 +197,10 @@ The build generates its Info.plist with that identity/configuration policy;
 Debug products omit only `c11`, preserving their existing web schemes. The
 nightly rebrand and, since 1.7.9 (C11-556), proof-signed QA apps
 (`scripts/sign_artifact.py`, purpose `proof`) also remove only `c11`. c11 does not set Launch Services
-preferences or appoint itself as the default handler. The same generator removes
+preferences or appoint itself as the default handler. Each launch
+re-registers its own bundle (`LSRegisterURL`,
+`Sources/AppDelegate.swift:15223-15253`), which registers only the
+schemes that bundle's Info.plist declares. The same generator removes
 `c11h` from every c11 build in every configuration
 (`scripts/prepare-info-plist.py:14-31`).
 
@@ -218,8 +226,8 @@ Evidence:
 
 ```
 Resources/Info.plist                                   (CFBundleURLTypes)
-Sources/AppDelegate.swift:2799-2872                    (Get URL handler, routeExternalGetURL, application(_:open:))
-Sources/AppDelegate.swift                              (exact live target resolution)
+Sources/AppDelegate.swift:2790-2872                    (Get URL handler and its install, routeExternalGetURL, application(_:open:))
+Sources/AppDelegate.swift:15560-15580                  (exact live target resolution)
 Sources/PanelLinkFormat.swift:14-23                    (accepted schemes: c11, and the hidden c11h alias)
 Sources/PanelLinkActivation.swift                      (strict parser and outside confirmation)
 scripts/prepare-info-plist.py                         (production identity and Release configuration only)
@@ -243,9 +251,9 @@ renders HTML. The relevant ATS posture:
   embedded browser to allow non-https sites the operator points at.
   This relaxation is scoped to web content; it does not relax the
   app's own networking.
-- One `NSExceptionDomains` entry: `c11-loopback.localtest.me` allows
-  `http://` for the loopback subdomain c11 uses to render local
-  developer servers.
+- One `NSExceptionDomains` entry: `c11-loopback.localtest.me` and its
+  subdomains allow `http://`. It is the alias a `c11 ssh` workspace's
+  browser uses for the remote machine's loopback (its developer servers).
 
 The browser exposes no page-reachable bridge to the c11 socket. Markdown
 uses a separate, allowlisted `c11md` script-message channel described below;
@@ -259,8 +267,10 @@ viewer. Page scripts can reach none of the last three. New handlers must be
 recorded here when introduced. The ATS relaxation applies to markdown too,
 so its CSP and native navigation policy enforce the offline boundary.
 
-Terminal and markdown link clicks share one router (`openC11WebLink`,
-1.1). It accepts only `http` / `https` URLs with a host. It opens a c11
+Terminal and markdown clicks on web links share one router
+(`openC11WebLink`, 1.1). It accepts only `http` / `https` URLs with a
+host; other terminal links (a file path, `ssh:`, `mailto:`) go straight to
+`NSWorkspace`. It opens a c11
 browser panel when the operator's link settings and host allowlist say
 so, and otherwise hands the URL to `NSWorkspace`; Option-click forces the
 external browser. It never changes the selected workspace.
@@ -273,10 +283,11 @@ selected workspace, so it is gated on native operator input:
 
 - Web views (browser panels and the markdown renderer) get a document-start
   listener in the isolated `c11.panel-links` content world. Page scripts and
-  socket browser automation run in the page world and cannot call its
-  `c11PanelLink` handler or replace the prototypes it reads. The listener
-  reports only the clicked anchor's `href` and the event's trust bits. Native
-  code then requires all of: a trusted event, the main frame, no socket
+  socket browser automation run in the page world (c11's own helper scripts
+  retry in WebKit's default client world when the page world fails) and
+  cannot call its `c11PanelLink` handler or replace the prototypes it
+  reads. The listener reports only the clicked anchor's `href` and the
+  event's trust bits. Native code then requires all of: a trusted event, the main frame, no socket
   command in flight, a key and visible window, the same document, a plain
   left click or Return with no modifiers and no `target` other than `_self`,
   and a matching native mouse-up (within 2 points) or Return recorded by the
@@ -314,9 +325,11 @@ selected workspace, so it is gated on native operator input:
   held back from Ghostty as under capture, and the open is decided at the
   real mouse-up by the same policy (native event, key window, visible view)
   and logged (`plain_click`). It waits Ghostty's `click-repeat-interval`
-  (0.5 s by default) and is dropped, logged `plain_click`/`cancelled`, when a
-  key comes after the release, focus leaves the view, another button is
-  pressed, the window moves or the view is torn down. A drag of 3 pt or more,
+  (by default the system double-click interval, 0.5 s on a stock Mac) and is
+  dropped, logged `plain_click`/`cancelled`, when a key comes after the
+  release, focus leaves the view, another button is pressed, a new press
+  does not continue its click, or the view leaves its window or is torn
+  down. A drag of 3 pt or more,
   a release off the link, or a press that continues Ghostty's click sequence
   replays the press to Ghostty, so selection is unchanged. After a Shift press
   or a captured press, the next press inside its interval and cell distance
@@ -343,7 +356,8 @@ selected workspace, so it is gated on native operator input:
 
 Mailbox drawer links (1.7.7, C11-524). Mail bodies are written by agents
 and are untrusted text. The drawer makes links only of `[Title](url)` and bare
-URLs whose scheme is `c11`, `http` or `https`; every other scheme and all other
+URLs whose scheme is `c11` (or its `c11h` alias), `http` or `https`; every
+other scheme and all other
 markup stay verbatim text. A `c11:` link goes through the same parser and
 `AppDelegate.openPanelLink` as a markdown-panel link, on a native SwiftUI click
 in the operator's drawer (no page script, no socket path); `http(s)` opens in
@@ -392,9 +406,10 @@ Local-file and profile isolation (1.6):
 Browser-triggered modals (the `http://` navigation warning, JavaScript
 `alert`/`confirm`/`prompt`) are raised by page content or by
 socket-driven navigation, neither of which implies a human is present.
-They are presented only as sheets, via `browserPresentModalAlert`, and
-never with `NSAlert.runModal()` — a nested main-thread run loop is a
-denial-of-service against the whole app, not a security control. When
+They are presented only as sheets on the window `browserModalHostWindow`
+picks (through `browserPresentModalAlert`, or directly for the panel's own
+insecure-HTTP prompt), and never with `NSAlert.runModal()` — a nested
+main-thread run loop is a denial-of-service against the whole app, not a security control. When
 no window exists to host the sheet, the decision resolves with its
 **safe default rather than prompting**: for the insecure-HTTP prompt
 that is Cancel, so the navigation is denied and the host is *not*
@@ -430,8 +445,8 @@ popups, decides:
   reach its `c11FocusState` handler, which accepts only messages from that
   world and its own web view and records only whether a field holds focus;
   WebKit's `frameInfo`, not the message, names the frame. A configuration's
-  script message handlers are removed when the last web view made from it
-  closes.
+  script message handlers are removed once it and every web view made from
+  it are freed; closing a panel alone removes nothing (C11H-390).
 
 A socket caller may instead consent explicitly (0.65.1, C11-207):
 `browser open|goto --allow-insecure-http` (socket field
@@ -446,14 +461,14 @@ validate against (`localhost`, `127.0.0.1`, `::1`, `*.localtest.me`)
 were allowed by default before this change. Page content cannot set the
 flag; only the socket caller can.
 
-Browsers in a `c11 ssh` workspace (2.0, #370). Such a panel sends its traffic
+Browsers in a `c11 ssh` workspace (2.0). Such a panel sends its traffic
 through the workspace's loopback proxy broker, which accepts only clients that
 present its credential (SOCKS5 username and password, or HTTP CONNECT Basic),
 drawn fresh from the system random generator at each broker start and compared
 in constant time. WebKit sends literal loopback hosts around any proxy, so a
 content rule list blocks every load (documents, subresources, fetch/XHR,
 WebSockets) whose host is `localhost`, a `.localhost` name, 127.0.0.0/8,
-0.0.0.0, `::1` or an IPv4-mapped loopback address. c11's own
+0.0.0.0, `::`, `::1` or an IPv4-mapped loopback address. c11's own
 `c11-loopback.localtest.me` rewrite, which the proxy carries to the remote's
 loopback, is unaffected, and panels outside those workspaces never get the
 list. A load waits until both the broker endpoint and the list are in place.
@@ -471,11 +486,12 @@ or unknown `--profile` fails instead of falling back to the default
 profile. `browser cookies clear` honors host, domain, path and secure
 scope and needs an explicit `all: true` to clear a whole profile.
 `browser state load` restores every cookie row in the state file under that
-cookie's own domain, and writes local and session storage only after navigation
-settles on the expected origin; a wrong-origin redirect returns
-`navigation_failed`. State files are written with mode `0600`, and load refuses
-files not owned by the current user, writable by group or others, or carrying
-an allow ACL.
+cookie's own domain. When the file names a page, it writes local and session
+storage only after navigation settles on that page's origin, and a
+wrong-origin redirect returns `navigation_failed`; when it names none, it
+writes into the page already shown. State files are written with mode
+`0600`. Load reads only a regular file of at most 64 MiB, never through a
+symlink at its name.
 
 Context-menu downloads (Download Image, Download Linked File; 1.5.1,
 C11-487) of http(s) URLs go through `WKWebView.startDownload(using:)`, so
@@ -484,9 +500,10 @@ again on each redirect. c11 never copies the profile's cookie jar into a
 request of its own. `data:` and `file:` downloads do not send cookies.
 
 Every socket-driven browser wait, eval and script injection runs off the
-main thread (1.0, C11-311 B006). `browser addinitscript|addscript|addstyle`
-still install `WKUserScript`s through the panel's `userContentController`;
-they are socket-caller features, not a page-reachable bridge, and no
+main thread (1.0, C11-311 B006). `browser addinitscript|addstyle` install
+`WKUserScript`s through the panel's `userContentController`, and
+`browser addscript` runs its script once in the current page; all three
+are socket-caller features, not a page-reachable bridge, and no
 `WKScriptMessageHandler` was added.
 
 The messages page (`c11 messages view`, 1.0) is a local HTML file
@@ -552,10 +569,10 @@ Sources/Panels/BrowserPageGuards.swift:133-314         (JS dialog policy, rate l
 Sources/Panels/BrowserPageGuards.swift:323-458         (c11-focus world, c11FocusState handler)
 Sources/Panels/BrowserPageGuards.swift:471             (script message handler lease)
 Sources/Panels/BrowserPanel.swift:2822                 (a replaced web view's waiting dialog answers its safe default)
-Sources/Panels/BrowserPanel.swift:3363                 (focus tracking installed in every browser configuration)
-Sources/Panels/BrowserPanel.swift:7949                 (download decision)
-Sources/Panels/BrowserPanel.swift:8016                 (JS dialogs through the gate)
-Sources/Panels/BrowserPanel.swift:8088                 (scripted popups need operator input)
+Sources/Panels/BrowserPanel.swift:3366                 (focus tracking installed in every browser configuration)
+Sources/Panels/BrowserPanel.swift:7959                 (download decision)
+Sources/Panels/BrowserPanel.swift:8026                 (JS dialogs through the gate)
+Sources/Panels/BrowserPanel.swift:8098                 (scripted popups need operator input)
 Sources/Panels/BrowserPanel.swift:52-67                (c11 ssh broker credential)
 Sources/Panels/BrowserPanel.swift:80-189               (c11 ssh routing; favicon route and redirect guard)
 Sources/Panels/BrowserPanel.swift:196                  (load gate: waits for broker endpoint and loopback list)
@@ -567,7 +584,9 @@ Sources/Workspace.swift:4615-4630                      (fresh credential per bro
 Sources/AppDelegate.swift                              (openPanelLink: the only link-driven workspace selection)
 Sources/Panels/MarkdownWebRenderer.swift               (installs the panel-link listener for the markdown entry page)
 Resources/markdown-viewer/viewer.js                    (sanitizer ALLOWED_URI_REGEXP admits c11:)
-Sources/SocketHandlers/BrowserQueryHandlers.swift      (cookies, state load, profiles, init scripts and styles)
+Sources/SocketHandlers/BrowserQueryHandlers.swift      (cookies, state load, init scripts and styles)
+Sources/SocketHandlers/BrowserHandlers.swift           (browser profiles list, clear and delete; --profile resolution)
+Sources/Messages/MessagesPageWeb.swift                 (conversation web: DOM and SVG text nodes, panel links)
 Sources/PrivateFileWriter.swift                        (private state file read/write)
 Sources/Messages/MessagesPage.swift                    (messages page renderer, CSP, JSON escaping)
 Sources/Panels/BrowserPanelView.swift                  (panel host)
@@ -604,15 +623,16 @@ base URLs are denied. Document text enters `c11md.load` as a JSON argument,
 never interpolated JavaScript or a page URL. markdown-it runs with raw HTML
 off. Every rendered block passes DOMPurify, which forbids script, style,
 frame, object, embed, form and media elements and limits URLs to `http(s)`,
-`mailto`, `file`, `c11md-asset` and relative references. KaTeX runs with
+`mailto`, `file`, `c11`, `c11md-asset` and relative references. KaTeX runs with
 `trust: false`. Mermaid runs at `securityLevel: 'strict'`. The viewer
 refuses any diagram carrying an `init` or `initialize` directive in any form
 Mermaid's own grammar accepts, anywhere in the source, and any frontmatter
 line other than a blank, a comment, `title:` or `displayMode:` (1.5.1,
 C11-498), so a diagram cannot change the renderer's configuration. Its SVG is sanitized again without links,
 images, event attributes or external `url()`. HTML labels stay off, and
-`foreignObject` is removed, except in a diagram whose labels contain `$$`
-math (1.3: C11-456). There KaTeX renders each formula to MathML (`trust:
+`foreignObject` is removed, except in a flowchart or state diagram whose
+labels contain `$$` math (1.3: C11-456). There KaTeX renders each formula
+to MathML (`trust:
 false`, `output: 'mathml'`) before Mermaid measures it, labels become HTML,
 and each `foreignObject` body is sanitized separately against a fixed
 allowlist of text and MathML elements and presentation attributes
@@ -669,8 +689,9 @@ fragment to 512 characters. What a message can cause:
 - `peek`: after a 280 ms hover on an anchor or relative link, native
   resolves the href as for `link`, reads the target markdown under the same
   scope with a 256 KiB cap, and returns the text for an inert preview that
-  loads no images or assets. This is the only file content a page message
-  can make native read, and it stays in the page.
+  loads no images or assets. Besides the in-scope markdown that `link` and
+  `corpusNavigate` load as the new document, this is the only file content
+  a page message can make native read, and it stays in the page.
 - `corpusNavigate`: navigates the panel only to a document in native's
   latest corpus snapshot, only to one of its known heading slugs, and, for
   a backlink, only when the snapshot records a link from that document to
@@ -680,13 +701,15 @@ fragment to 512 characters. What a message can cause:
   reader state and the persisted outline choice. Content-state messages
   remain transient; durable presentation fields use the session snapshot.
 
-No message reaches the socket, a shell, an evaluator or a disk write.
+No message runs a socket command, a shell or an evaluator, or writes a
+file the page chooses; `state` reaches socket clients only through
+`markdown.visible`.
 Native does not verify a user gesture for `link`, `peek` or `copy`; those
 rest on the page running only bundled script, which the CSP and sanitizers
 above enforce.
 
 Corpus index (⌘K palette, Referenced by, ticket cards). Every markdown
-panel with a file, visible or hidden and including panels restored at
+panel with a local file, visible or hidden and including panels restored at
 launch, indexes its scope root on a utility queue. In a git checkout it
 lists files with `/usr/bin/git ls-files --cached --others
 --exclude-standard`; otherwise it walks the directory without following
@@ -722,8 +745,8 @@ owned by another account falls back to the directory walk. Each call is
 killed at a timeout, so a FIFO in place of `.gitignore` or the index
 cannot wedge the indexer. For an ordinary repository the output is
 unchanged. `MarkdownCorpusIndexTests` proves that a repository configured
-with both programs runs neither, including on git that predates
-`GIT_NO_LAZY_FETCH`. A git-aware shell prompt has the same exposure on
+with both programs runs neither, including with `GIT_NO_LAZY_FETCH` off
+as on git that predates it. A git-aware shell prompt has the same exposure on
 `cd`.
 
 Repository blueprint files under `.c11/blueprints` and `.cmux/blueprints`
@@ -830,7 +853,7 @@ c11Tests/MarkdownPresentationTests.swift              (field-local restore fallb
 
 ## 5. AppleScript and Apple Events
 
-c11 enables the AppleScript bridge:
+c11 declares an AppleScript bridge:
 
 - `NSAppleScriptEnabled = true` in `Info.plist`.
 - Scripting dictionary at `Resources/c11.sdef`.
@@ -840,10 +863,10 @@ c11 enables the AppleScript bridge:
 
 What this means in practice:
 
-- Any process the operator has granted `automation.apple-events`
-  permission to can invoke the verbs declared in `c11.sdef`. The
-  operator's first-time AppleScript invocation triggers the macOS
-  consent dialog.
+- Every verb and object lookup in `c11.sdef` first checks Ghostty's
+  `macos-applescript` setting. c11's Ghostty does not define that
+  setting, so the check fails: every verb is refused with
+  `errAEEventNotPermitted`, and lookups return nothing.
 - The Services menu sends folder paths (`NSFilenamesPboardType` /
   `public.plain-text`) to `openTab` / `openWindow`, which in turn
   call `externalOpenDirectories(from:)`.
@@ -855,10 +878,12 @@ Evidence:
 
 ```
 Resources/Info.plist:106-150                           (NSAppleScriptEnabled, OSAScriptingDefinition, NSServices)
-Resources/c11.sdef                                     (scripting dictionary; 1.0 changes description text only)
-Sources/AppDelegate.swift:8247                         (openWindow service entry)
-Sources/AppDelegate.swift:8255                         (openTab service entry)
-Sources/AppDelegate.swift:8268                         (openFromServicePasteboard)
+Resources/c11.sdef                                     (scripting dictionary; 1.0 renames tab terms to workspace, old names kept as hidden synonyms)
+Sources/AppleScriptSupport.swift:83-96                 (isAppleScriptEnabled, validateScript)
+Sources/GhosttyTerminalView.swift:1964-1970            (appleScriptAutomationEnabled reads macos-applescript)
+Sources/AppDelegate.swift:8262                         (openWindow service entry)
+Sources/AppDelegate.swift:8270                         (openTab service entry)
+Sources/AppDelegate.swift:8283                         (openFromServicePasteboard)
 ```
 
 ---
@@ -866,10 +891,12 @@ Sources/AppDelegate.swift:8268                         (openFromServicePasteboar
 ## 6. Camera and microphone
 
 c11 declares `NSCameraUsageDescription` and
-`NSMicrophoneUsageDescription` in `Info.plist`. The camera and
-microphone are consumed exclusively by web content — the WKWebView UI
-delegate routes per-origin permission prompts through the OS dialog,
-the operator approves per-origin, and the OS gates actual capture.
+`NSMicrophoneUsageDescription` in `Info.plist`, both worded for "a
+program running within c11": macOS attributes a terminal program's
+camera or microphone request to c11. Web content in browser panels can
+use them too: the WKWebView UI delegate answers every media request
+with `.prompt`, so WebKit asks the operator per origin, and macOS gates
+actual capture for c11 as a whole.
 
 c11's first-party Swift code does **not** capture audio or video. If
 that ever changes, the threat model section here needs to be rewritten
@@ -880,6 +907,8 @@ Evidence:
 ```
 Resources/Info.plist:44-47                             (usage descriptions)
 c11.entitlements                                       (device.camera, device.audio-input)
+Sources/Panels/BrowserPanel.swift:8158-8166            (media capture request answered .prompt)
+Sources/Panels/BrowserPopupWindowController.swift:625-633 (the same for popups)
 ```
 
 ---
@@ -887,26 +916,30 @@ c11.entitlements                                       (device.camera, device.au
 ## 7. JIT, unsigned executable memory, disable-library-validation
 
 These three entitlements are the most-commonly-flagged items by
-hardened-runtime auditors. They are all required:
+hardened-runtime auditors. All three came from upstream cmux as fixes
+for menu lag in notarized builds:
 
-- **`allow-jit` + `allow-unsigned-executable-memory`** — WebKit's
-  JavaScript JIT writes executable pages on the fly. Without these,
-  every web surface degrades to interpreted JS and many sites break.
-- **`disable-library-validation`** — Sparkle (the auto-update
-  framework) loads its update-helper bundle and the user-installed
-  appcast. WebKit and the Ghostty Zig dylib also load through paths
-  that would otherwise fail validation.
+- **`disable-library-validation`**: library validation checked every
+  library as it loaded and slowed the menu bar. Ghostty is not loaded at
+  runtime: `GhosttyKit` is a static library (`libghostty.a`) linked into
+  the app binary. Sparkle's appcast is an XML feed, not code.
+- **`allow-jit` + `allow-unsigned-executable-memory`**: added in cmux
+  0.48.0 for context-menu lag. WebKit runs page JavaScript in its own
+  WebContent process, and no c11 or Ghostty source maps executable
+  memory.
 
-Removing any of these breaks first-launch. They are not aspirational
-exceptions — every release that ships needs them.
+c11 keeps all three as shipped. Whether each is still needed is
+unproven; removing one is a change to test in a signed, notarized
+build, not a routine edit.
 
 Evidence:
 
 ```
 c11.entitlements                                       (the three exceptions)
 Sources/Update/UpdateController.swift                  (Sparkle wiring; relevant when reviewing the update path)
-Sources/Update/UpdateDriver.swift                      (Sparkle delegate / driver glue)
-ghostty/                                               (Zig submodule loaded as dylib at runtime)
+Sources/Update/UpdateDriver.swift                      (SPUUserDriver, the custom update UI)
+Sources/Update/UpdateDelegate.swift                    (SPUUpdaterDelegate)
+GhosttyKit.xcframework                                 (Ghostty from ghostty/, a static library linked into the app)
 ```
 
 ---
@@ -932,11 +965,11 @@ entry another account owns is left alone. Control modes are defined by
 | `off`        | Nobody — listener disabled.                       | n/a          |
 | `c11Only`    | Processes whose ancestry includes the c11 app or a terminal c11's own hc core holds. | `0o600`      |
 | `automation` | Any local process with the same uid.              | `0o600`      |
-| `password`   | Any local process that authenticates.             | `0o600`      |
+| `password`   | Any same-uid local process that authenticates.    | `0o600`      |
 | `allowAll`   | Anyone with filesystem access to the socket file. | `0o666`      |
 
 A `C11_SOCKET_PATH` override is honored only for a path c11 owns: one under
-`Application Support/c11/`, or one named `c11.sock`, `c11-…` or `c11.…` in
+`Application Support/c11/`, or one named `c11.sock`, `c11-….sock` or `c11.….sock` in
 the per-user folder or `/tmp`. Any other path is never bound. The
 breadcrumbs that name the last bound socket (in `Application Support/c11/`,
 the per-user folder, and `/tmp/c11-last-socket-path` for older readers) are
@@ -950,15 +983,15 @@ process's parents (`TerminalController.parentPid(of:)`,
 admitted. Terminals that hc holds are not descendants of c11, so a process
 outside c11's chain is admitted only when its own chain, with the operator's
 uid at every step, reaches the root process of a terminal that c11's own hc
-core records; until that is proven, each command is refused
-(`hc_inventory_pending`, `hc_caller_not_owned`). A peer whose pid cannot be
-read is admitted only when it runs as the operator's uid. As of v0.58.0,
+core records (that recorded root, such as `login`, may run root-effective
+when its real uid is the operator's); until that is proven, each command is
+refused (`hc_inventory_pending`, `hc_caller_not_owned`). As of v0.58.0,
 command *dispatch* lives in per-domain handlers
 under `Sources/SocketHandlers/`; the connection ACL and ancestry gate
-remain in `TerminalController`. Also as of v0.58.0, panel-scoped
-write commands reject empty or absent panel refs outright — a write
-can no longer be silently routed to the operator-focused panel by a
-malformed ref.
+remain in `TerminalController`. Also as of v0.58.0, the panel metadata
+writes (title, description, metadata, agent) reject an empty or absent
+panel ref outright, so a malformed ref can no longer route such a write
+to the operator-focused panel.
 
 Password mode reads its secret from (in order):
 1. `C11_SOCKET_PASSWORD` environment variable
@@ -975,14 +1008,16 @@ login itself because it bypasses the ordinary dispatcher (1.1, C11-347).
 `SocketPasswordModeTests` drive these paths against a stub password
 source, never the machine's real one.
 
-Both modes other than `allowAll` use `0o600` socket permissions; only
+Every mode other than `allowAll` uses `0o600` socket permissions; only
 `allowAll` widens to `0o666`.
 
-The focus-policy negative tests at
-`c11Tests/TerminalControllerSocketSecurityTests.swift` exercise the
-gate from the test side — they're the regression boundary for the
-ancestor-PID and mode-check paths. New socket modes or changes to the
-gate require updates to those tests as well as this doc.
+The regression boundary for the gate is three sets of tests:
+`c11Tests/TerminalControllerSocketSecurityTests.swift` (socket
+permissions per mode and the focus policy),
+`c11Tests/HCProcessAdmissionTests.swift` (the ownership walk against
+c11's own hc core) and `SocketPasswordModeTests` (password mode). New
+socket modes or changes to the gate require updates to those tests as
+well as this doc.
 
 Local persistent artifacts written by the socket/telemetry layer: the
 panel-metadata snapshots, the mailbox tree, and (new in v0.58.0) the
@@ -990,13 +1025,25 @@ events NDJSON log under `~/Library/Application Support/c11/` — an
 append-only record of panel lifecycle, canonical-metadata changes,
 liveness transitions, and mailbox deliveries. All are plaintext,
 uid-scoped files in the same trust class: readable by any process
-running as the operator. No transcript or scrollback content is
-written to any of them.
+running as the operator. The session snapshot that
+carries the panel metadata (`c11/session-<bundle id>.json`) also carries
+the scrollback of terminals hc does not keep
+(`Sources/SessionPersistence.swift:574-597`), and the events log carries
+sent text (below). Since 2.0.3 (C11H-439) only the release app and
+its staging and nightly channels keep the mailbox tree there. A debug or
+tagged build keeps its own under
+`~/Library/Application Support/c11-dev/<bundle id>/`, and a test process
+uses a temporary folder removed when it exits. Each terminal names its
+app's mailbox folder to the CLI in `C11_MAILBOX_STATE_DIR`. A workspace's
+mailbox folder is removed when the workspace closes for good holding no
+file.
 
 Since 1.0 the events log is no longer content-free. Every successful
-`send`, `send-key`, `paste` and mailbox send writes a `panel.input_sent`
-event carrying the caller, the target and the sent text (the first
-256 KiB), mailbox `accepted` events carry the message body, and a flag
+`send`, `send-key` and `paste`, and each resume command c11 types itself,
+writes a `panel.input_sent` event carrying the caller, the target and the
+sent text (the first 256 KiB). Every message the mailbox accepts writes
+a `mailbox.accepted` event carrying the body (also the first 256 KiB),
+and a flag
 answered through `c11 feed answer` records the answer on `flag.lowered`.
 The text is plaintext, so the history is owner-only and bounded:
 
@@ -1019,8 +1066,10 @@ The text is plaintext, so the history is owner-only and bounded:
 - **The live file.** The file a running c11 is writing is never deleted.
   It rolls into the numbered generations at 8 MiB and once it has been
   written for a day, so a long session's text ages out while the session
-  runs. A launch that reuses a dead launch's pid rolls that launch's file
-  aside instead of appending to it, so its age still counts.
+  runs. Each launch writes its own file, named by a random
+  launch id, not the pid (`Sources/Events/EventLogLayout.swift:117-143`);
+  a file a launch finds at its own path is rolled aside instead of
+  appended to, so its age still counts.
 - **Text off.** With Keep message and input text off, new records carry
   byte counts only. Existing history is not rewritten; it ages out.
 
@@ -1051,13 +1100,17 @@ anonymous telemetry:
 - **Keep history for** selects 7, 14 or 30 days (default 14).
 
 The full recording switch is a defaults key only
-(`c11.activityHistory.enabled`). Any build also deletes another debug
-or tag build's event files fourteen days after their last write. The
+(`c11.activityHistory.enabled`). Any build also deletes the
+event files of every other build except production and nightly (debug,
+staging, each tag) fourteen days after their last write
+(`Sources/Events/EventLog.swift:937-947`). The
 `.activity-history.lock` file is created `0600` like the event files.
 
 `c11 usage` and `c11 report` (1.1, C11-349) are offline CLI commands. They
-read the retained event logs plus `~/.claude/projects/**/*.jsonl` and
-`~/.codex/sessions/**/*.jsonl` in the CLI process, with no socket, no
+read the retained event logs, the lifecycle journal databases (opened
+read-only), the model cost catalog (`c11/model-costs.json`), and
+`~/.claude/projects/**/*.jsonl` and `~/.codex/sessions/**/*.jsonl` in the
+CLI process, with no socket, no
 network and no writes, and print to stdout. Their output can contain
 workspace titles and model IDs.
 
@@ -1066,8 +1119,16 @@ Other local artifacts added in 1.0, all owner-only:
 - The lifecycle journal (`c11/journal/<bundle id>/`: SQLite database and
   an offline spool, directory `0700`, files `0600`). It stores lifecycle
   phases and attribution, never prompt, answer or transcript bodies.
-- Staged launch prompts (`c11/runtime/launch-prompts/`, files `0600`,
-  created `O_EXCL | O_NOFOLLOW`, removed when the panel closes).
+  Its path admits no symlink other than macOS's root-owned `/var` and
+  `/tmp`, with one exception since 2.0.4 (C11-711): the state-root link
+  first-launch migration from c11h makes to the sibling folder it adopted,
+  when the link and that folder are the operator's. That link is resolved
+  once and every path is built from the real folder.
+- Staged launch prompts (`c11/runtime/launch-prompts/<pid>-<uuid>/`,
+  folders `0700`, files `0600`, created `O_EXCL | O_NOFOLLOW`, removed when
+  the panel closes). Nothing sweeps them, so a prompt whose panel is still
+  open when c11 quits or crashes stays on disk
+  (`Sources/LaunchPromptStore.swift:4-7`, `:160-171`).
 - The messages page (section 4).
 
 Private storage modes (2.0, C11H-364):
@@ -1077,9 +1138,12 @@ Private storage modes (2.0, C11H-364):
   channels. c11 writes shared `/tmp` names only through helpers that never
   write through an entry another account owns.
 - At launch, c11 sets its store folders `~/.c11-snapshots`, `~/.cmuxterm` and
-  `~/.c11` to `0700` when each exists, is a folder the operator owns and is
-  not a symlink. Files inside are left as they are, since the folder closes
-  them, and store files c11 writes there are `0600`.
+  `~/.c11` to `0700` when each exists and is a folder the operator owns. A
+  symlink there is followed only when it is the link c11's first-launch
+  move from c11h made (since 2.0.4, C11-711), and is otherwise left alone
+  (see "Linked store folders"). Files inside are left as they are, since
+  a folder c11 tightens closes them, and store files c11 writes are
+  `0600`.
 - A `c11 state save --out` copy (socket `session.save`), which holds
   scrollback, is written `0600`, with missing folders created `0700`. A
   non-empty folder at the destination is refused, never deleted.
@@ -1093,28 +1157,34 @@ Changes to what reaches the socket and agents in 1.0:
 - `c11 rpc <method> [json]` is a CLI convenience that sends one raw
   v2 request. It goes through the same connection gate and reaches no
   method the socket did not already expose.
-- Mail bodies reach agents' context: a busy agent's hooks
-  (`mailbox recv --drain --hook-format … --ack`) inject queued messages as
-  `additionalContext` or a Stop-hook reason, and an idle agent receives
-  mail as a typed turn. This is an agent-to-agent channel inside the
-  semi-trusted tier (section 1): any socket client allowed by the
-  current mode can put text in front of an agent. Pushes are withheld
-  while the operator has a draft in the target panel.
-- `c11 send` refuses to type into an operator draft or a Claude
-  question or plan chooser unless `--allow-unguarded` is passed;
+- Mail bodies reach agents' context: a busy Claude's Stop hook
+  (`c11 claude-hook stop`; `mailbox recv --drain --hook-format … --ack` is
+  the same drain for a hook the operator adds) injects queued messages as
+  `additionalContext` (a Stop-hook reason in the Codex and Grok formats),
+  and an idle agent receives mail as a turn: the typed doorbell line, or
+  its harness's own queue where the wrapper registered a native route.
+  This is an agent-to-agent channel inside the semi-trusted tier
+  (section 1): any socket client allowed by the current mode can put text
+  in front of an agent. The typed doorbell is withheld while the operator
+  has a draft in the target panel; a native route never reads or edits the
+  composer and is not held by a draft
+  (`Sources/Mailbox/MailboxDoorbell.swift:256-257`).
+- `c11 send` reads the panel's prompt state first and refuses to type
+  into an operator draft or a Claude question or plan chooser it finds
+  there unless `--allow-unguarded` is passed;
   `input-state` reports the prompt state and draft length, never draft
   text.
 - Socket callers can no longer change the operator's selected workspace
-  (`workspace_switch_blocked`), only explicit window-focus requests
-  raise the app, a caller cannot close a workspace owned by another
-  window, and near-miss routing keys (`surfaceId`) return
+  (`workspace_switch_blocked`), a caller cannot close a workspace owned
+  by another window, and near-miss routing keys (`surfaceId`) return
   `invalid_params` instead of falling back to the focused target.
 - The socket listens before session restore and returns `not_ready` for
   graph requests until every initial window is installed.
-- The bundled `codex` wrapper passes its hook definitions and trust
-  hashes as per-process `-c` flags, and OpenCode skill install no
-  longer writes persistent plugin files; c11 still makes no persistent
-  writes to tenant config.
+- The bundled `codex` wrapper passes only per-process `-c` flags, its
+  `notify` handler and the launch note, and sets no hooks or hook trust
+  (`Resources/bin/codex:256-285`); OpenCode skill install no longer
+  writes persistent plugin files; c11 still makes no persistent writes
+  to tenant config.
 - `C11_SESSION_HISTORY_RESTORE_FILE` restores one archived session at
   startup and rejects any path, including a symlink, that resolves
   outside that snapshot's own `session-history/` directory.
@@ -1135,25 +1205,30 @@ Changes to what reaches the socket and agents in 1.7.9:
 - Explicit targets fail closed on every v2 method (C11-576). After
   session-ready, a routing key (`window_id`, `workspace_id`, `pane_id`,
   `surface_id`, `tab_id`, `panel_id`, or a hidden alias) whose value is
-  neither a UUID nor a handle this process minted (a short ref from an
-  earlier launch, an index, a name) returns `not_found` before any handler
-  runs, on the main, worker and stream paths; an unknown UUID fails in its
-  handler's own lookup. A request can no longer land on the selected
-  workspace or focused panel by naming something that is gone. An absent
+  neither a UUID nor a handle this process minted (a short ref this launch
+  never minted, an index, a name) returns `not_found` before any handler
+  runs, on the main, worker and stream paths; an unknown UUID is left to
+  its handler's own lookup. Window, workspace and area numbers restart at
+  each launch, so an old short ref can name whatever holds that number now;
+  only panel numbers and UUIDs survive a restart. An absent
   key keeps its default. Creation and move destination keys keep their own
   lookups, `debug.*` methods are exempt, and v1 telemetry is unchanged.
 - Relaunch record and notice (C11-568). At quit c11 writes
   `~/.c11/runtime/relaunch.<bundle id>.json`, set to `0600`, holding the
-  run's short refs with their UUIDs and a background-job count per agent
-  panel; autosave keeps a refs-only copy. The next launch reads it and
-  deletes it. It holds no text. Each resumed agent panel then gets one
+  run's short refs with their UUIDs and, per agent panel, a background-job
+  count and a descendant-process count; autosave keeps a refs-only copy.
+  The next launch reads it and deletes it. It holds no text. Each resumed
+  agent panel then gets one
   `c11.relaunch` envelope from `c11` through the ordinary outbox, which
   carries no more authority than any other mail, and the events log gains
   `app.relaunched` with the previous run's refs and UUIDs.
 - Grok native mail (C11-477). The bundled `grok` wrapper starts an
   interactive Grok with Grok's own `--leader` on a per-process socket,
-  `c11-grok-leader-<pid>.sock`, in the per-user `TMPDIR` (or `/tmp` when
-  that path is longer than 64 bytes), plus a `c11 grok-mailbox` sidecar.
+  `c11-grok-leader-<pid>.sock`, in the per-user `TMPDIR`, plus a
+  `c11 grok-mailbox` sidecar. When `TMPDIR` is longer than 64 bytes,
+  missing, unwritable or `/tmp`, the socket goes in c11's per-user folder,
+  `$(getconf DARWIN_USER_TEMP_DIR)c11`, and in shared `/tmp` only where
+  that folder is unavailable (`Resources/bin/grok:238-258`).
   The socket's mode is Grok's: any process that can open it can prompt that
   Grok session, the exposure Grok's own leader mode carries. The sidecar
   sends only the fixed mail invitation to the bound session, never answers
@@ -1161,13 +1236,52 @@ Changes to what reaches the socket and agents in 1.7.9:
   shows that Grok process holding exactly the bound session. The wrapper
   writes no Grok configuration, signals a leader only after `lsof` shows
   its PID holds that socket, and skips leader mode under `--sandbox`,
-  `GROK_SANDBOX` or `C11_GROK_NATIVE_MAIL_DISABLED=1`.
+  `GROK_SANDBOX`, `C11_GROK_NATIVE_MAIL_DISABLED=1` or the operator's own
+  `--leader`, `--no-leader` or `--leader-socket`.
+
+Changes to what reaches agents' terminals in 2.0.2 to 2.0.4:
+
+- Mail is on by default (2.0.3, C11H-445). A panel that set no
+  `mailbox.delivery` takes typed mail (`stdin`) when its live agent kind
+  has a typed composer reader or a native mail route (Claude Code, Codex,
+  Grok, OpenCode, Pi, omp). The kind is what detection sees in the
+  panel's foreground, else its declared `terminal_type`. A value the panel
+  set wins, and `mailbox.delivery=off` or `mailbox.doorbell=off` opts out.
+  The default only makes a panel eligible: every ring check still applies
+  (the agent holds the terminal's foreground, no operator draft, holds,
+  flags, the rate cap), and the doorbell still types only its fixed
+  invitation line. `get-metadata` and `fleet` report the effective value
+  and whether the panel set it.
+- c11 may clear its own doorbell line (2.0.4, C11-710). A write cut after
+  its text went out pauses the panel's input until Retry input or
+  `c11 retry-input`. When the doorbell's own check before its Return cut
+  it, c11 may lift that pause and press Control-U to clear the line; it
+  never sends the withheld Return. It does so only in a Claude Code or
+  Codex composer, at most three times in a row, and only while a fresh
+  screen shows exactly that line, the panel, terminal and foreground agent
+  are unchanged, and the operator has pressed no key, clicked nothing and
+  left no unsent text-box text since the ring. Otherwise the pause stands.
+  A pause from an agent's send, a Feed answer, a launch line or the
+  operator's input is never lifted this way. The mail stays unread and
+  rings again at the agent's next idle period.
+- Refused input is logged by shape (2.0.3, C11H-443). While a terminal
+  reconnects, the first eight refused native writes per input port log
+  one line each (`com.stage11.c11`, category `hc.input`) with the write's
+  byte class: a terminal report's kind and length, or a key sequence's
+  shape. Typed text logs as `text`, with neither its content nor its
+  length.
+- A core an in-place update replaced (2.0.2, C11H-441). A core of this
+  session (the operator's uid, c11's own socket and state files) whose
+  helper file the update removed cannot be hashed, so c11 treats it as
+  another build: it sends that core only `server.status` and
+  `server.restart`, opens no terminal channel through it, and restarts it
+  into this build's verified helper.
 
 The connection reader buffers a request until its newline with no size
-cap, as it did before 1.0. A client already past the connection gate
-can grow app memory by never sending a newline; that is a
-denial-of-service by an already-trusted caller, not a privilege
-boundary.
+cap, as it did before 1.0. Any client that can open the socket (in every
+mode but `allowAll`, a process running as the operator) can grow app
+memory by never sending a newline; that is a denial-of-service, not a
+privilege boundary.
 
 Evidence:
 
@@ -1182,7 +1296,7 @@ Sources/SocketControlSettings.swift:596-606            (last-socket-path breadcr
 Sources/SocketControlSettings.swift:612-638            (legacy /tmp alias names)
 Sources/SocketControlSettings.swift:653-664            (override honored only for c11's own paths)
 Sources/C11Identity.swift:73-92                        (non-release sockets in the per-user folder)
-Sources/C11Identity.swift:139-161                      (isOwnSocketFileName, isOwnSocketPath)
+Sources/C11Identity.swift:149-172                      (isOwnSocketFileName, isOwnSocketPath)
 Sources/C11UserRuntime.swift:5-14                      (per-user folder rules)
 Sources/C11UserRuntime.swift:52-64                     (folder location, 0700, owned, not a symlink)
 Sources/C11UserRuntime.swift:100-139                   (breadcrumb write and read)
@@ -1191,12 +1305,12 @@ Sources/TerminalController.swift:441                   (accessMode = .c11Only de
 Sources/TerminalController.swift:1274                  (ancestry walk, parentPid(of:))
 Sources/TerminalController.swift:2136                  (authResponseIfNeeded, per-connection login)
 Sources/TerminalController.swift:2456-2483             (c11Only connection check and hc ownership admission)
-Sources/HC/HCProcessAdmission.swift:276                (ownership walk against c11's own hc core)
+Sources/HC/HCProcessAdmission.swift:447-490            (ownership walk against c11's own hc core)
 Sources/TerminalController.swift:2492                  (serveClientCommandLines; watch-stream login check)
 Sources/TerminalController.swift:2627                  (serveCommandLines, newline framing)
-Sources/PrivateFileWriter.swift:57-88                  (store folders tightened to 0700 at launch)
-Sources/PrivateFileWriter.swift:150-162                (state save --out copy: 0600, non-empty folder refused)
-Sources/AppDelegate.swift:3184-3195                    (launch-time store folder tightening)
+Sources/PrivateFileWriter.swift:59-102                 (store folders tightened to 0700 at launch)
+Sources/PrivateFileWriter.swift:382-400                (state save --out copy: 0600, non-empty folder refused)
+Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/AppDelegate.swift:3907-3916                    (state save --out copy)
 Sources/Events/EventEmitter.swift:5-21                 (activity history policy keys and defaults)
 Sources/Events/EventEmitter.swift                      (panel.input_sent payload, 256 KiB text cap)
@@ -1204,14 +1318,129 @@ Sources/Events/EventLog.swift                          (per-instance log, 0600/0
 CLI/ActivityAnalysisCommand.swift                      (offline usage and report reader)
 Sources/Journal/JournalStorageLayout.swift             (journal location and permissions)
 Sources/LaunchPromptStore.swift                        (staged launch prompts)
+Sources/Events/EventLogLayout.swift:117-143            (per-launch file names, random launch id)
+Sources/SessionPersistence.swift:574-597               (session snapshot scrollback)
 Sources/SocketHandlers/                                (per-domain command dispatch, v0.58.0)
 Sources/Metadata/SocketPanelRefValidator.swift         (unresolvedTarget: routing-key classification, 1.7.9)
-Sources/TerminalController.swift                       (v2RejectUnresolvableTargetHandles at the three v2 entry points)
+Sources/TerminalController.swift:3728-3756             (v2RejectUnresolvableTargetHandles; stream entry :2556)
+Sources/SocketHandlers/SocketDispatch.swift:88         (worker v2 entry; main v2 entry :1188)
 Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store and c11.relaunch envelope)
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)
 CLI/ClaudeMailboxCommand.swift                         (c11 grok-mailbox sidecar)
+Sources/Mailbox/MailboxPanelResolver.swift:308-382     (MailboxDeliveryPolicy: mail on by default)
+Sources/Workspace.swift:10790-10828                    (late-agent inbox rescan)
+Sources/Mailbox/MailboxDoorbell.swift:874-1107         (MailboxDoorbellRecovery: clearing c11's own line)
+Sources/Workspace.swift:10128-10235                    (recovery: lift, Control-U, look, re-pause)
+Sources/HC/HCDisconnectedInput.swift:498-536           (paused bar held back; 16 s backstop)
+Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
+Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
+Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)
+Sources/Mailbox/MailboxLayout.swift:420-576            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
+Sources/Journal/JournalStorageLayout.swift:44-83       (adoption link resolved; other links refused)
 c11Tests/TerminalControllerSocketSecurityTests.swift   (focus-policy negative tests)
+c11Tests/HCProcessAdmissionTests.swift                 (hc ownership walk tests)
 c11Tests/SocketControlSafetyTests.swift                (SocketPasswordModeTests, C11-347)
+```
+
+---
+
+## Linked store folders (C11-715)
+
+c11 keeps private stores in folders of its own: `~/.c11` (Claude hook
+state, and the shutdown markers, relaunch record and no-resume marker in
+its `runtime` folder), `~/.c11-snapshots` (snapshots, snapshot sets and
+the CLI's restore staging), `~/.cmuxterm` (the tmux-compat store and the
+Claude teams `tmux` shim), and the `messages` and `remote-artifacts`
+folders in `Application Support/c11`. The operator may make any of them,
+or a folder inside one, a symlink. One rule decides every folder and link
+from a store's root down (`PrivateFileWriter.ensurePrivateStoreDirectory`):
+
+- Until the walk passes a link of the operator's, a real folder is c11's:
+  it must be the operator's, and a write sets it `0700`.
+- The link c11's first-launch move from c11h makes at `~/.c11` or
+  `~/.c11-snapshots` (`C11Identity.Legacy.adoptedStoreRoot`) is c11's
+  too. The link must be the operator's and name exactly its sibling,
+  `.c11h` or `.c11h-snapshots`, which must be a real folder the operator
+  owns. c11 sets that folder `0700`, at launch and on a write.
+- Any other link must be the operator's, and every link met while
+  resolving its path, one name at a time, must be the operator's or
+  root's. It must lead to a folder the operator owns with no group or
+  other write bit and no allow ACL, and each folder below it on the way
+  must pass the same check. c11 writes there but never changes the mode
+  of that folder or of any folder already in it. Folders it creates there
+  are `0700`.
+- Anything else is refused: c11 leaves it as it is and writes no file.
+  That covers another account's link or folder, a folder other accounts
+  can write to, a link that leads nowhere, and a file where a folder
+  belongs.
+
+Store files are written `0600` through a temporary file opened
+`O_EXCL | O_NOFOLLOW` with an empty ACL and renamed into place, so a link
+at a file's name is replaced, never followed. The `tmux` shim is written
+the same way at `0700`, and the hook-state lock opens with `O_NOFOLLOW`
+after the same folder check. The artifact cache writes each hash-checked
+copy under a new name, sets it `0600` and renames it into place.
+
+Reads walk the same rule without creating or changing anything
+(`storeFolderIsReadable`). Store files are read as private files: regular
+files, never through a link at their name, the operator's, with no group
+or other write bit and no allow ACL. Cached artifacts must match their
+pinned hash instead. Under a refused folder c11 lists and restores no
+snapshot or set, treats the last shutdown as unclean, and neither reads
+nor clears the relaunch record, the no-resume marker, the tmux-compat
+store or a cached artifact. Claude hook state is read only after the
+folder check a write makes. When the no-resume marker cannot be written,
+a restart without resume passes `--c11-restart-no-resume` to the
+relaunched app instead.
+
+Staged launch prompts (`Application Support/c11/runtime/launch-prompts`)
+follow the same rule through their own walk from the state root: the
+migration's link at `Application Support/c11` is c11's, any other link
+must pass the checks above, and `launch-prompts` is a real folder. Under
+the operator's link c11 never sets its mode and uses it only when it is
+already `0700` with no allow ACL.
+
+On a volume that keeps no owners (FAT, exFAT, or one set to ignore
+ownership), owner, mode and ACL mean nothing. There c11 judges none of
+them on a folder it reaches through the operator's link or on a store
+file in it, and sets the mode of no such folder. Links on the way are
+still checked, and files are still never read through a link at their
+name. Launch prompts there are held to no exact mode but keep their
+owner, link-count and inode checks.
+
+Evidence:
+
+```
+Sources/PrivateFileWriter.swift:59-102                 (store roots; launch tightening follows only the migration's link)
+Sources/PrivateFileWriter.swift:129-197                (store walk: writes and reads)
+Sources/PrivateFileWriter.swift:199-248                (one step: c11's folder, migration link, user's link, refusal)
+Sources/PrivateFileWriter.swift:250-295                (linked folder: owner, no group/other write, no allow ACL)
+Sources/PrivateFileWriter.swift:297-334                (links on the way: operator's or root's, one name at a time)
+Sources/PrivateFileWriter.swift:352-366                (volumes that keep no owners)
+Sources/PrivateFileWriter.swift:439-519                (0600 file: O_EXCL | O_NOFOLLOW temporary file, rename)
+Sources/PrivateFileWriter.swift:521-567                (private file read)
+Sources/C11Identity.swift:444-490                      (the migration's own links)
+Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
+Sources/WorkspaceSnapshotStore.swift:69-84             (snapshot store: write and read walks)
+Sources/WorkspaceSnapshotStore.swift:275-332           (sets read, probed and listed behind the read walk)
+Sources/WorkspaceSnapshotStore.swift:430-465           (read by id behind the read walk, as a private file)
+Sources/WorkspaceSnapshotStore.swift:536-540           (listing behind the read walk)
+CLI/CMUXCLI+Snapshot.swift:316-321                     (CLI set probe)
+CLI/CMUXCLI+Snapshot.swift:404-414                     (CLI restore staging)
+CLI/CLIClaudeHookSession.swift:213-273                 (hook state: folder check, private read, O_NOFOLLOW lock)
+CLI/CMUXCLI+TmuxCompat.swift:576-595                   (tmux-compat store)
+CLI/CMUXCLI+ClaudeTeams.swift:182-209                  (Claude teams tmux shim, 0700)
+Sources/Conversation/ShutdownSentinel.swift:44-66      (marker folder, ~/.c11 as its store root)
+Sources/Conversation/ShutdownSentinel.swift:102-104    (refused folder reads as unclean)
+Sources/Relaunch/RelaunchNotice.swift:74-104           (relaunch record)
+Sources/AppDelegate.swift:3965-3975                    (no-resume marker, else the relaunch argument)
+Sources/AppDelegate.swift:3991-4006                    (--c11-restart-no-resume)
+Sources/AppDelegate.swift:4139-4168                    (marker read only from an allowed folder)
+Sources/LaunchPromptStore.swift:192-228                (launch-prompts folder under a link: 0700 required, never set)
+Sources/LaunchPromptStore.swift:265-325                (launch prompts' walk from the state root)
+Sources/Messages/MessagesPageWriter.swift:394-403      (messages folder by the store rule, 0600 page)
+Sources/HC/HCRemoteArtifacts.swift:147-154             (refused cache neither read nor cleared)
+Sources/HC/HCRemoteArtifacts.swift:187-213             (cache folder by the store rule, 0600 copy, rename)
 ```
 
 ---
@@ -1223,9 +1452,10 @@ ask for the clipboard with OSC 52. c11 has no clipboard prompt, so it reads
 Ghostty's settings this way:
 
 - `clipboard-read = allow` answers a read from the pasteboard's text. Each
-  answered read reads the pasteboard, so a program can raise macOS's paste
-  alert whenever the operator has set it to ask. An image-only clipboard
-  answers empty, never with a temp file's path.
+  answered read reads the pasteboard, so when macOS's paste privacy setting
+  for c11 (Paste from Other Apps) is Ask, each read can raise macOS's paste
+  alert. An image-only clipboard answers empty, never with a temp file's
+  path.
   Ghostty's default `ask`, or a value c11 cannot read, refuses it: the
   program gets an empty reply, and the pasteboard is never read. `deny`
   sends no reply at all, as in Ghostty.
@@ -1236,12 +1466,13 @@ Ghostty's settings this way:
   hc terminals paste through their own encoder. A prompt would hold a
   socket-sent paste until the operator clicked.
 
-Each refusal logs one line (`com.stage11.c11`, category `clipboard`: the
-event, the panel and the setting, never the contents).
+Each refusal c11 makes logs one line (`com.stage11.c11`, category
+`clipboard`: the event, the panel and the setting, never the contents).
+A `deny` is Ghostty's own refusal, and only Ghostty logs it.
 
 ```
 Sources/GhosttyClipboardGate.swift                     (the decisions)
-Sources/GhosttyTerminalView.swift                      (read, confirm and write callbacks)
+Sources/GhosttyTerminalView.swift:1236-1308            (read, confirm and write callbacks)
 c11Tests/GhosttyClipboardGateTests.swift               (fake pasteboard, canary)
 ```
 
@@ -1290,8 +1521,9 @@ c11Tests/HCRemotePanelTests.swift                      (HCRemoteFileDropTests)
 
 ## The `c11 show` viewer (2.0: C11H-228, C11H-247, C11H-353, C11H-377, C11H-386)
 
-`c11 show <path|url>` opens a display-only browser viewer beside the calling
-agent's panel. An agent on a linked machine reaches it through the relay,
+`c11 show <path|url>` opens a display-only viewer beside the calling
+agent's panel: c11's markdown viewer for a markdown file, a browser viewer
+for anything else. An agent on a linked machine reaches it through the relay,
 whose only panel-creating methods are `show.open` and `show.close`. A relayed
 show carries no machine, placement or session parameter, and a path is always
 read on the caller's own machine. The agent can show, show again and close
@@ -1300,7 +1532,7 @@ navigate it. A show that lands while c11 is away waits as a Feed row and
 opens only when the operator opens the panel that showed it (from Feed or a
 jump), never from an agent's request.
 
-Every viewer, wherever its show came from:
+Every browser viewer, wherever its show came from:
 
 - uses its own non-persistent `WKWebsiteDataStore`, so a shown page never
   rides the operator's cookies or storage;
@@ -1321,8 +1553,9 @@ A `c11-show:` address typed or picked in any other panel is refused with a
 notice and is never searched. A show from this Mac has no further fence,
 because its agent can already run anything here.
 
-**The fence for a linked machine's show.** A viewer of anything shown from a
-linked machine is fenced so that nothing it loads reaches this Mac:
+**The fence for a linked machine's show.** A browser viewer of anything
+shown from a linked machine is fenced so that nothing it loads reaches this
+Mac:
 
 - Page script runs only in a document c11 serves itself under `c11-show:`.
   Any other main-frame document (a URL shown from there, or a page the viewer
@@ -1343,7 +1576,7 @@ linked machine is fenced so that nothing it loads reaches this Mac:
   loopback, link-local and this Mac's own interface addresses before any
   connection is made. It is rebuilt when an interface changes, and the viewer
   loads nothing until it is in place.
-- Every connection from the viewer's data store goes through a SOCKS5
+- Every other connection from the viewer's data store goes through a SOCKS5
   listener inside c11, bound to 127.0.0.1 and requiring a per-process secret
   as its password. It resolves each name once, refuses the connection when
   any answer is forbidden, and dials the exact address it checked, so a name
@@ -1376,11 +1609,11 @@ tier (section 1).
 
 ```
 Sources/Relay/C11RelayPolicy.swift:80-86               (show.open and show.close, forbidden placement keys)
-Sources/AppDelegate.swift:15738-15743                  (away shows open only on the operator's own open)
+Sources/AppDelegate.swift:15753-15758                  (away shows open only on the operator's own open)
 Sources/Show/ShowRecords.swift:168-203                 (away shows: opened from Feed or a jump)
 Sources/Show/ShowViewers.swift:76-117                  (embedded-content mark, non-persistent store, guard, scheme handler, no hand-off)
 Sources/Show/ShowViewers.swift:1128-1156               (c11ShowFrame probe in the c11-show world)
-Sources/Show/ShowSchemeHandler.swift:5-105             (serve scope: entry file and --dir only)
+Sources/Show/ShowSchemeHandler.swift:5-58              (serve scope: entry file and --dir only)
 Sources/Show/ShowPolicy.swift:84-186                   (shown-URL rule, forbidden addresses, resolved names)
 Sources/Show/ShowPolicy.swift:234-285                  (asset extension allowlist, inside-root check)
 Sources/Show/ShowPolicy.swift:337-447                  (ShowPageGuard: script rule, CSP, navigation rule)
@@ -1393,15 +1626,15 @@ Sources/Show/ShowPointAndSay.swift:55-90               (element read and embedde
 Sources/Show/ShowPointAndSay.swift:348-349             (element read in .defaultClient world)
 Sources/Panels/BrowserPageGuards.swift:162-182         (a viewer shows no JS dialog)
 Sources/Panels/BrowserPanel.swift:1279                 (viewer insecure-HTTP list excludes localtest.me)
-Sources/Panels/BrowserPanel.swift:3300                 (viewer never downloads)
-Sources/Panels/BrowserPanel.swift:3332-3351            (viewer store, scheme handler, probe, script off, peer connections off)
-Sources/Panels/BrowserPanel.swift:3684-3690            (no popup window in a viewer)
-Sources/Panels/BrowserPanel.swift:3805-3812            (guard proxy pinned on a fenced viewer's store)
-Sources/Panels/BrowserPanel.swift:3838-3863            (own-address list installed before load)
-Sources/Panels/BrowserPanel.swift:4604-4605            (no favicon fetch for a fenced viewer)
-Sources/Panels/BrowserPanel.swift:5126-5135            (c11-show addresses never searched)
-Sources/Panels/BrowserPanel.swift:7758-7774            (navigation and redirect rule; script per main-frame document)
-Sources/Panels/BrowserPanel.swift:8054-8061            (popup rule)
+Sources/Panels/BrowserPanel.swift:3303                 (viewer never downloads)
+Sources/Panels/BrowserPanel.swift:3335-3354            (viewer store, scheme handler, probe, script off, peer connections off)
+Sources/Panels/BrowserPanel.swift:3687-3693            (no popup window in a viewer)
+Sources/Panels/BrowserPanel.swift:3808-3815            (guard proxy pinned on a fenced viewer's store)
+Sources/Panels/BrowserPanel.swift:3841-3866            (own-address list installed before load)
+Sources/Panels/BrowserPanel.swift:4611-4612            (no favicon fetch for a fenced viewer)
+Sources/Panels/BrowserPanel.swift:5136-5147            (c11-show addresses never searched)
+Sources/Panels/BrowserPanel.swift:7768-7784            (navigation and redirect rule; script per main-frame document)
+Sources/Panels/BrowserPanel.swift:8064-8071            (popup rule)
 ```
 
 ---
@@ -1441,10 +1674,12 @@ git diff <last-tag>..HEAD -- \
   Sources/PanelLinkActivation.swift
 ```
 
-`PanelLinkActivation.swift` owns the only link-driven workspace switch and
-the second script handler. The markdown paths cover the second WebKit surface and its only script
-bridge; `vendor/MANIFEST.json` moves when a sanitizer or renderer
-library is upgraded. `EventLog.swift` owns the data-at-rest posture for
+`PanelLinkActivation.swift` owns the second script handler and a web
+page's route into the link-driven workspace switch,
+`AppDelegate.openPanelLink`. The markdown paths cover the second WebKit
+surface and its only script bridge; inside them,
+`Resources/markdown-viewer/vendor/MANIFEST.json` moves when a sanitizer or
+renderer library is upgraded. `EventLog.swift` owns the data-at-rest posture for
 the activity history. `skills/release/SKILL.md` carries its own copy of
 this list and must match it.
 
@@ -1452,7 +1687,7 @@ Within `AppDelegate.swift`, the area around `application(_:open:)`
 (currently `Sources/AppDelegate.swift:2845`, with the Get URL handler and
 `routeExternalGetURL` just above it at `:2799-2833`) is the URL-handler
 choke point and warrants extra scrutiny when touched. Any new
-`WKWebViewConfiguration` or `WKContentController` configuration is a
+`WKWebViewConfiguration` or `WKUserContentController` configuration is a
 trigger because the JS-bridge surface is the chief untrusted-input
 vector into the app.
 

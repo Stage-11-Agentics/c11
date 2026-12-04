@@ -591,6 +591,20 @@ final class BrowserPageGuardTests: XCTestCase {
         XCTAssertEqual(opened.items, [Self.newWindowTarget])
     }
 
+    /// A page with no host (a `file:` page) is named in a sentence of its own:
+    /// "from this page", never "from This page" or "from ." (C11-725).
+    func testANoticeForAPageWithNoHostReadsAsASentence() {
+        for host in [nil, ""] as [String?] {
+            XCTAssertEqual(BrowserPopupPolicy.notice(host: host), "Blocked a pop-up window from this page.")
+            XCTAssertEqual(BrowserDownloadPolicy.notice(for: .refuseNoActivation, host: host),
+                           "Blocked a download from this page that did not follow a click on it.")
+        }
+        XCTAssertEqual(BrowserPopupPolicy.notice(host: "c11-fixture.example"),
+                       "Blocked a pop-up window from c11-fixture.example.")
+        XCTAssertEqual(BrowserDownloadPolicy.notice(for: .refuseNoActivation, host: "c11-fixture.example"),
+                       "Blocked a download from c11-fixture.example that did not follow a click on this page.")
+    }
+
     /// A page off screen opens nothing, even right after the operator's input.
     @MainActor
     func testAPageOffScreenOpensNoPanel() throws {

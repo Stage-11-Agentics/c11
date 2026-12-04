@@ -57,11 +57,21 @@ enum BrowserDownloadPolicy {
         case .refuseViewer:
             return String(localized: "browser.download.blocked.viewer", defaultValue: "Downloads are off in a shown page.")
         case .refuseNoActivation:
-            let who = host ?? String(localized: "browser.externalOpen.thisPage", defaultValue: "This page")
+            guard let host = browserNoticeHost(host) else {
+                return String(localized: "browser.download.blocked.noGesture.thisPage",
+                              defaultValue: "Blocked a download from this page that did not follow a click on it.")
+            }
             return String(format: String(localized: "browser.download.blocked.noGesture",
-                                         defaultValue: "Blocked a download from %@ that did not follow a click on this page."), who)
+                                         defaultValue: "Blocked a download from %@ that did not follow a click on this page."), host)
         }
     }
+}
+
+/// The host a page guard's notice names. A page with none (a `file:` page)
+/// gets its own whole sentence instead.
+private func browserNoticeHost(_ host: String?) -> String? {
+    guard let host, !host.isEmpty else { return nil }
+    return host
 }
 
 /// The downloads a delegate has in flight, so closing their panel stops them
@@ -123,8 +133,10 @@ enum BrowserPopupPolicy {
     }
 
     static func notice(host: String?) -> String {
-        let who = host ?? String(localized: "browser.externalOpen.thisPage", defaultValue: "This page")
-        return String(format: String(localized: "browser.popup.blocked", defaultValue: "Blocked a pop-up window from %@."), who)
+        guard let host = browserNoticeHost(host) else {
+            return String(localized: "browser.popup.blocked.thisPage", defaultValue: "Blocked a pop-up window from this page.")
+        }
+        return String(format: String(localized: "browser.popup.blocked", defaultValue: "Blocked a pop-up window from %@."), host)
     }
 }
 

@@ -84,11 +84,43 @@ git diff "$(git describe --tags --abbrev=0 --match 'v*')..HEAD" -- \
   Sources/SocketHandlers/MarkdownFeedbackHandlers.swift \
   Resources/markdown-viewer/ \
   Sources/Events/EventLog.swift \
-  Sources/PanelLinkActivation.swift
+  Sources/PanelLinkActivation.swift \
+  Sources/PanelLinkFormat.swift \
+  scripts/prepare-info-plist.py \
+  Sources/TerminalController.swift \
+  Sources/HC/HCProcessAdmission.swift \
+  Sources/HC/HCBuildVerifier.swift \
+  Sources/Relay/C11RelayPolicy.swift \
+  Sources/Relay/C11RelayAuth.swift \
+  Sources/Panels/BrowserPageGuards.swift \
+  Sources/Panels/BrowserExternalOpenGate.swift \
+  Sources/Panels/BrowserPopupWindowController.swift \
+  Sources/Panels/CmuxWebView.swift \
+  Sources/GhosttyClipboardGate.swift \
+  Sources/HC/HCMachineTarget.swift \
+  Sources/Show/ShowPolicy.swift \
+  Sources/Show/ShowSpec.swift \
+  Sources/Show/ShowGuardProxy.swift \
+  Sources/Show/ShowSchemeHandler.swift \
+  Sources/Show/ShowViewerLoopbackBlocker.swift \
+  Sources/Show/ShowPointAndSay.swift \
+  Sources/SocketHandlers/ShowHandlers.swift \
+  Sources/PrivateFileWriter.swift \
+  Sources/LaunchPromptStore.swift \
+  Sources/Journal/JournalStorageLayout.swift \
+  Sources/Mailbox/MailboxDoorbell.swift \
+  Sources/Mailbox/MailboxPanelResolver.swift \
+  Sources/Mailbox/MailboxLayout.swift \
+  Resources/bin/
 ```
 
-The URL handler around `Sources/AppDelegate.swift:2301` (`application(_:open:)`)
-and any new `WKWebViewConfiguration` / `WKContentController` configuration
+The list names the files that own a boundary the threat model describes;
+a busy folder is named by its boundary files only, so the signal fires when
+a boundary moved, not on every release. `docs/security-threat-model.md`
+section 9 carries the same list; change both together.
+
+The URL handler around `Sources/AppDelegate.swift:2845` (`application(_:open:)`)
+and any new `WKWebViewConfiguration` / `WKUserContentController` configuration
 are the highest-attention sub-targets — they are the chief untrusted-input
 vectors into the app. If a signal fires, update
 `docs/security-threat-model.md` to match the new posture and surface

@@ -1272,17 +1272,18 @@ class TerminalController {
     ///
     /// macOS refuses socket options on a socket whose peer has already closed
     /// (`setsockopt` fails with `EINVAL`), so a caller that was gone by the
-    /// time c11 accepted cannot be made safe to answer and is dropped here. If
-    /// it left a command behind, that is a refusal like any other and gets its
-    /// log line. A caller that closes after this point is still connected for
+    /// time c11 accepted cannot be made safe to answer and is dropped here, in
+    /// every socket mode. In `c11Only`, one that left a command behind was
+    /// refused by the caller rule and gets that refusal's log line. A caller that closes after this point is still connected for
     /// `configureAcceptedClientSocket` and may be gone for `acceptedPeer`; the
     /// caller rule in `serveAcceptedClient` refuses that one.
-    nonisolated static func prepareAcceptedSocket(_ socket: Int32) -> AcceptedPeer? {
+    nonisolated static func prepareAcceptedSocket(_ socket: Int32, c11Only: @autoclosure () -> Bool) -> AcceptedPeer? {
         guard configureAcceptedClientSocket(socket) else {
             var byte: UInt8 = 0
-            if recv(socket, &byte, 1, MSG_PEEK | MSG_DONTWAIT) > 0 {
+            // The mode is asked only here, so nothing waits ahead of the peer read.
+            if c11Only(), recv(socket, &byte, 1, MSG_PEEK | MSG_DONTWAIT) > 0 {
                 // Logs the refusal; there is nobody to send it to.
-                _ = HCAdmissionCheck(decision: .notOwned, inventory: nil, stop: .callerClosedBeforeAccept)
+                _ = HCAdmissionCheck(decision: .notOwned, inventory: nil, stop: .callerUnidentified)
                     .rejectionResponse(command: "", pid: nil)
             }
             return nil
@@ -1305,34 +1306,52 @@ class TerminalController {
     /// Check if `pid` is a descendant of this process by walking the process tree.
     /// `root` stands in for this process in a test.
     func isDescendant(_ pid: pid_t, of root: pid_t? = nil) -> Bool {
-        let root = root ?? myPid
+        Self.descends(pid, from: root ?? myPid, lookup: Self.processLink)
+    }
+
+    /// One process as the ancestry walk sees it.
+    struct ProcessLink: Equatable {
+        var parent: pid_t
+        var startMicroseconds: Int64
+    }
+
+    /// Whether `pid` descends from `root`, following parent pids. A parent
+    /// always starts before its child, so a "parent" that started later is a
+    /// process that took a dead parent's pid, and the walk stops there.
+    nonisolated static func descends(_ pid: pid_t, from root: pid_t, lookup: (pid_t) -> ProcessLink?) -> Bool {
         var current = pid
+        var link = lookup(pid)
         // Walk up to 128 levels to avoid infinite loops from kernel bugs
         for _ in 0..<128 {
             if current == root {
                 return true
             }
-            if current <= 1 {
+            guard current > 1, let child = link, child.parent != current, child.parent >= 0 else {
                 return false
             }
-            let parent = parentPid(of: current)
-            if parent == current || parent < 0 {
+            if child.parent == root {
+                return true
+            }
+            guard let parent = lookup(child.parent), parent.startMicroseconds <= child.startMicroseconds else {
                 return false
             }
-            current = parent
+            current = child.parent
+            link = parent
         }
         return false
     }
 
-    /// Get the parent PID of a process using sysctl.
-    private func parentPid(of pid: pid_t) -> pid_t {
+    /// A process's parent pid and start time, from sysctl.
+    private nonisolated static func processLink(of pid: pid_t) -> ProcessLink? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.size
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else {
-            return -1
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else {
+            return nil
         }
-        return info.kp_eproc.e_ppid
+        let start = info.kp_proc.p_starttime
+        return ProcessLink(parent: info.kp_eproc.e_ppid,
+                           startMicroseconds: Int64(start.tv_sec) * 1_000_000 + Int64(start.tv_usec))
     }
 
     private nonisolated func socketListenerEventData(
@@ -2399,7 +2418,10 @@ class TerminalController {
                 // earliest look c11 gets, and the only one that can name a peer
                 // that closes soon after. It also pins native subscribers, so a
                 // later request cannot borrow a reused peer PID.
-                guard let peer = Self.prepareAcceptedSocket(clientSocket) else {
+                guard let peer = Self.prepareAcceptedSocket(
+                    clientSocket,
+                    c11Only: self.systemCapabilitiesRuntimeSnapshot().accessMode == SocketControlMode.c11Only.rawValue
+                ) else {
                     close(clientSocket)
                     return
                 }
@@ -2550,7 +2572,7 @@ class TerminalController {
             admission: {
                 let c11Only = self.accessMode == .c11Only
                 if c11Only, accepted.pid == nil {
-                    return HCAdmissionCheck(decision: .notOwned, inventory: nil, stop: .callerClosedBeforeAccept)
+                    return HCAdmissionCheck(decision: .notOwned, inventory: nil, stop: .callerUnidentified)
                 }
                 return ownership(peer, c11Only && !directDescendant)
             },
@@ -2584,12 +2606,16 @@ class TerminalController {
         Self.serveCommandLines(
             socket: socket,
             bounds: bounds,
-            refusalBeforeLargeLine: {
+            admissionOfLargeLine: {
                 // The same two checks a command gets, with no command to run.
                 if self.accessMode.requiresPasswordAuth, !authenticated {
-                    return self.passwordAuthRequiredResponse(for: "")
+                    return .refuse(self.passwordAuthRequiredResponse(for: ""))
                 }
-                return admission?().rejectionResponse(command: "", pid: callerPID)
+                guard let check = admission?(), check.decision != .admitted else { return .admit }
+                // The response is built, and its log line written, only for
+                // the answer the connection finally gets.
+                let response = { check.rejectionResponse(command: "", pid: callerPID) ?? "" }
+                return check.decision == .pending ? .notYet(response) : .refuse(response())
             },
             shouldContinue: shouldContinue,
             respond: { command in
@@ -2719,19 +2745,19 @@ class TerminalController {
         shouldContinue: () -> Bool,
         respond: (String) -> String
     ) {
-        serveCommandLinesImpl(socket: socket, bounds: bounds, refusalBeforeLargeLine: nil,
+        serveCommandLinesImpl(socket: socket, bounds: bounds, admissionOfLargeLine: nil,
                               shouldContinue: shouldContinue, stream: nil, respond: respond)
     }
 
     nonisolated static func serveCommandLines(
         socket: Int32,
         bounds: SocketReaderBounds = .shipped,
-        refusalBeforeLargeLine: (() -> String?)? = nil,
+        admissionOfLargeLine: (() -> LargeLineAdmission)? = nil,
         shouldContinue: () -> Bool,
         respond: (String) -> String,
         stream: @escaping (String, Int32, () -> Bool) -> Bool
     ) {
-        serveCommandLinesImpl(socket: socket, bounds: bounds, refusalBeforeLargeLine: refusalBeforeLargeLine,
+        serveCommandLinesImpl(socket: socket, bounds: bounds, admissionOfLargeLine: admissionOfLargeLine,
                               shouldContinue: shouldContinue, stream: stream, respond: respond)
     }
 
@@ -2745,13 +2771,28 @@ class TerminalController {
         /// would be admitted right now (the `c11Only` caller rule, the password
         /// login). One that would not is refused and closed at this size.
         var unadmittedBytes: Int
+        /// How long a connection at `unadmittedBytes` is held, unread, while
+        /// its answer is "not yet" (the terminal inventory is still loading).
+        var pendingWait: TimeInterval = 2
 
-        /// The largest commands c11's own clients send are a JSON workspace
-        /// blueprint, which the CLI refuses above 16 MiB, and text piped to
-        /// `c11 send`; both travel as one line. 64 MiB leaves four times that.
-        /// The login and every command a caller sends before it is admitted are
-        /// a few hundred bytes.
+        /// Both are checked after each 4 KiB read, so c11 holds up to one read
+        /// more. The largest commands c11's own clients send, each as one
+        /// line, are a JSON workspace blueprint (the CLI and the app both stop
+        /// at 16 MiB, and its `/` characters double when escaped) and one
+        /// terminal input (1 MiB, also escaped); 64 MiB is above both. The
+        /// login and every command a caller sends before it is admitted are a
+        /// few hundred bytes. `pendingWait` is as long as the CLI retries a
+        /// "not yet" on a short command.
         static let shipped = SocketReaderBounds(lineBytes: 64 << 20, unadmittedBytes: 1 << 20)
+    }
+
+    /// The answer to "would this connection be admitted right now?" for a line
+    /// that has reached `unadmittedBytes`. `notYet` carries the reply to send
+    /// if the answer has not changed when the wait ends.
+    enum LargeLineAdmission {
+        case admit
+        case notYet(() -> String)
+        case refuse(String)
     }
 
     private nonisolated static let readerLogger = Logger(subsystem: "com.stage11.c11", category: "socket.reader")
@@ -2759,7 +2800,7 @@ class TerminalController {
     private nonisolated static func serveCommandLinesImpl(
         socket: Int32,
         bounds: SocketReaderBounds,
-        refusalBeforeLargeLine: (() -> String?)?,
+        admissionOfLargeLine: (() -> LargeLineAdmission)?,
         shouldContinue: () -> Bool,
         stream: ((String, Int32, () -> Bool) -> Bool)?,
         respond: (String) -> String
@@ -2798,7 +2839,22 @@ class TerminalController {
 
                 // Only an unfinished line is left. Bound it before reading on.
                 if pending.count > bounds.unadmittedBytes, !lineAdmitted {
-                    if let refusal = refusalBeforeLargeLine?() {
+                    // "Not yet" is not a refusal: a c11 terminal gets it while
+                    // the inventory loads. Nothing more is read meanwhile, so
+                    // the sender waits and c11 holds no more of its line.
+                    var answer = admissionOfLargeLine?() ?? .admit
+                    let waitUntil = ProcessInfo.processInfo.systemUptime + bounds.pendingWait
+                    while case .notYet = answer, shouldContinue(), ProcessInfo.processInfo.systemUptime < waitUntil {
+                        Thread.sleep(forTimeInterval: 0.025)
+                        answer = admissionOfLargeLine?() ?? .admit
+                    }
+                    let refusal: String?
+                    switch answer {
+                    case .admit: refusal = nil
+                    case .notYet(let response): refusal = response()
+                    case .refuse(let response): refusal = response
+                    }
+                    if let refusal {
                         // No command text enters this log.
                         readerLogger.notice("reader refused unadmitted connection: held=\(pending.count) limit=\(bounds.unadmittedBytes)")
                         _ = writeSocketResponse(refusal, to: socket)

@@ -31,6 +31,10 @@ The socket is gated. The mode is set in Settings or via `C11_SOCKET_MODE`:
 
 Mode parsing is punctuation- and case-insensitive: `c11-only` / `c11_only` normalize to `c11Only`, `allow-all` / `allow_all` to `allowAll`. Legacy values `full` (→ `allowAll`) and `notifications` (→ `automation`), and the pre-rename `cmux-only` alias, are still accepted for compatibility. For stable/nightly builds an env override additionally requires `C11_ALLOW_SOCKET_OVERRIDE=1`.
 
+**Stay connected until the reply arrives.** In `c11Only`, c11 identifies a caller when it accepts the connection, and the kernel can name a caller only while it is still connected. A client that writes a request and closes without reading the reply gets nothing run. Read the reply, or shut down only the sending side, or call the `c11` CLI, which does this.
+
+**Request size.** One request line may be up to 64 MiB; a longer one is answered `ERROR: request_too_large` and the connection is closed. A connection the gate refuses, or one that has not logged in yet in `password` mode, is closed once it has sent 1 MiB of an unfinished line.
+
 ## Protocol — newline-delimited JSON
 
 One JSON request per line; one JSON response per line (any newlines inside a response are escaped to `\n` so each response stays on a single line).
@@ -57,7 +61,7 @@ One JSON request per line; one JSON response per line (any newlines inside a res
 {"id": "req-1", "ok": false, "error": {"code": "invalid_request", "message": "Missing method"}}
 ```
 
-Protocol-level error codes: `invalid_utf8`, `parse_error`, `invalid_request`, `invalid_dispatch`, `encode_error`. Individual methods return their own domain-specific codes in the same `error` envelope.
+Protocol-level error codes: `invalid_utf8`, `parse_error`, `invalid_request`, `invalid_dispatch`, `encode_error`. Before dispatch, the access gate may answer `hc_inventory_pending` (c11's terminal list is still loading; retry on the same connection) or `hc_caller_not_owned` (the caller is not inside c11). Individual methods return their own domain-specific codes in the same `error` envelope.
 
 **Example round-trip**
 

@@ -1361,7 +1361,7 @@ final class SocketCallerRuleTests: XCTestCase {
         defer { close(socket) }
         var byte: UInt8 = 0
         XCTAssertEqual(recv(socket, &byte, 1, MSG_PEEK | MSG_DONTWAIT), 1, "its command is waiting in the socket")
-        XCTAssertNil(TerminalController.prepareAcceptedSocket(socket), "the listener drops it before any worker reads that command")
+        XCTAssertNil(TerminalController.prepareAcceptedSocket(socket, c11Only: true), "the listener drops it before any worker reads that command")
     }
 
     func testACallerThatClosesBeforeC11ReadsWhoItIsRunsNothingInC11Only() throws {
@@ -1434,6 +1434,24 @@ final class SocketCallerRuleTests: XCTestCase {
         XCTAssertEqual(try terminal.output(), "OK ran\nchild=0\n")
     }
 
+    func testAncestryStopsAtAParentThatStartedAfterItsChild() {
+        typealias Link = TerminalController.ProcessLink
+        // 300 is a child of 200, which is a child of 100.
+        var table: [pid_t: Link] = [
+            100: Link(parent: 1, startMicroseconds: 5),
+            200: Link(parent: 100, startMicroseconds: 10),
+            300: Link(parent: 200, startMicroseconds: 20),
+        ]
+        XCTAssertTrue(TerminalController.descends(300, from: 100, lookup: { table[$0] }))
+        XCTAssertTrue(TerminalController.descends(100, from: 100, lookup: { table[$0] }))
+        XCTAssertFalse(TerminalController.descends(100, from: 300, lookup: { table[$0] }))
+        XCTAssertFalse(TerminalController.descends(999, from: 100, lookup: { table[$0] }), "a process nobody can read")
+
+        // 200 died and another process took its number: it started after 300 did.
+        table[200] = Link(parent: 100, startMicroseconds: 30)
+        XCTAssertFalse(TerminalController.descends(300, from: 100, lookup: { table[$0] }))
+    }
+
     func testAnUnrelatedSameUserProcessIsRefused() throws {
         // The core holds a terminal, and the caller is not in it or under c11.
         let c11 = try spawn(Self.idles, "")
@@ -1496,7 +1514,7 @@ final class SocketCallerRuleTests: XCTestCase {
         let socket = accept(listener, nil, nil)
         guard socket >= 0 else { throw posixError("accept") }
         guard let beforeReadingPeer else {
-            guard let peer = TerminalController.prepareAcceptedSocket(socket) else { throw posixError("prepare") }
+            guard let peer = TerminalController.prepareAcceptedSocket(socket, c11Only: true) else { throw posixError("prepare") }
             return (socket, peer)
         }
         guard TerminalController.configureAcceptedClientSocket(socket) else { throw posixError("configure") }
@@ -1657,10 +1675,40 @@ final class SocketReaderBoundTests: XCTestCase {
         XCTAssertEqual(after.executed.map(\.utf8.count), [junk.count])
     }
 
-    func testTheShippedBoundsCarryACommandLargerThanAnyC11Sends() throws {
-        // The largest command c11's own clients send is a JSON blueprint the
-        // CLI refuses above 16 MiB. One past that arrives whole.
-        let line = Data(repeating: 0x65, count: (16 << 20) + 1024)
+    func testALargeCommandWaitsWhileItsAnswerIsNotYet() throws {
+        // The inventory is still loading for the first three asks. A command
+        // past the small bound is held, not refused, and then runs whole.
+        var asks = 0
+        let admitted = admitted
+        let line = Data(repeating: 0x66, count: 64 << 10)
+        let session = try converse(sending: [line + Data([0x0A])], admission: .pending, asking: {
+            asks += 1
+            return asks <= 3 ? .pending : admitted
+        }, bounds: small)
+        XCTAssertEqual(session.executed.map(\.utf8.count), [line.count])
+        XCTAssertEqual(session.responses, ["OK ran"])
+        XCTAssertGreaterThan(asks, 3)
+    }
+
+    func testALargeCommandIsRefusedOnceNotYetOutlastsTheWait() throws {
+        var bounds = small
+        bounds.pendingWait = 0.2
+        var asks = 0
+        let session = try converse(sending: [Data(repeating: 0x67, count: 512 << 10)], admission: .pending, asking: {
+            asks += 1
+            return .pending
+        }, bounds: bounds)
+        XCTAssertEqual(session.executed, [])
+        XCTAssertEqual(session.responses.count, 1)
+        XCTAssertTrue(session.responses[0].hasPrefix("ERROR: hc_inventory_pending"), session.responses[0])
+        XCTAssertLessThan(session.written, 256 << 10, "c11 read no more of the line while it waited")
+        XCTAssertGreaterThan(asks, 1, "the answer was asked again before the wait ended")
+    }
+
+    func testTheShippedBoundsCarryTheLargestCommandC11Sends() throws {
+        // The largest command c11's own clients send is a JSON blueprint,
+        // which stops at 16 MiB and can double when its text is escaped.
+        let line = Data(repeating: 0x65, count: (32 << 20) + 1024)
         let session = try converse(sending: [line + Data([0x0A])], admission: admitted, bounds: .shipped)
         XCTAssertEqual(session.executed.map(\.utf8.count), [line.count])
         XCTAssertEqual(session.responses, ["OK ran"])
@@ -1676,6 +1724,7 @@ final class SocketReaderBoundTests: XCTestCase {
         sending chunks: [Data],
         mode: SocketControlMode = .automation,
         admission: HCAdmissionCheck,
+        asking: (() -> HCAdmissionCheck)? = nil,
         bounds: TerminalController.SocketReaderBounds
     ) throws -> (responses: [String], executed: [String], written: Int) {
         var fds: [Int32] = [-1, -1]
@@ -1718,7 +1767,7 @@ final class SocketReaderBoundTests: XCTestCase {
         controller.serveClientCommandLines(
             socket: server,
             callerTTYDevice: nil,
-            admission: { admission },
+            admission: asking ?? { admission },
             bounds: bounds,
             shouldContinue: { true },
             execute: { command in

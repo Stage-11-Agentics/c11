@@ -2550,6 +2550,64 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
         XCTAssertNotEqual(localStatus, ShowSpec.openedStatus)
     }
 
+    func testALinkedMachinesFileAnswersOnlyWithTheStatusItEarned() {
+        let everything = ShowLoadResult(status: .failed, reason: "HTTP 404", httpStatus: 404, scriptErrors: 2,
+                                        refusedAssets: 3, textLength: 10, elements: 5)
+        func reply(_ origin: ShowOrigin, _ source: ShowSourceSpec) -> [String: Any] {
+            let check = ShowLoadCheck()
+            check.finish(everything)
+            return TerminalController.showLoadReply(origin: origin, source: source, check: check, waitSeconds: 1)
+        }
+        let file = reply(studio, .path("/home/agent/site/index.html"))
+        XCTAssertEqual(file as? [String: String], ["status": "failed"], "a linked machine's file reads back load facts: \(file)")
+        XCTAssertEqual(reply(studio, .url("https://docs.example.invalid/")) as? [String: String],
+                       ["status": ShowSpec.openedStatus])
+        let local = reply(.local, .path("/tmp/site/index.html"))
+        XCTAssertEqual(local["http_status"] as? Int, 404, "this Mac's own show lost its load facts: \(local)")
+        XCTAssertEqual(local["reason"] as? String, "HTTP 404")
+    }
+
+    func testALinkedMachinesFileIsJudgedAtCommitNotByItsPage() {
+        func check(origin: ShowOrigin, source: ShowSourceSpec) -> ShowLoadCheck {
+            let session = ShowViewerSession(caller: caller, source: source, origin: origin, fetcher: nil, callerTitle: "agent")
+            let check = ShowLoadCheck()
+            ShowViewerController.prepare(check, for: session)
+            return check
+        }
+        let entry = "c11-show://studio/home/agent/site/index.html"
+        let good = check(origin: studio, source: .path("/home/agent/site/index.html"))
+        good.request(isEntry: true, status: 200)
+        good.navigation(.committed(url: entry, freshLoad: true))
+        XCTAssertTrue(good.isFinished, "a linked machine's file waits on its page")
+        good.request(isEntry: false, status: 404)
+        good.navigation(.failed("a script broke the page"))
+        good.navigation(.finished(url: entry))
+        let settled = good.wait(seconds: 0.01)
+        XCTAssertEqual(settled.status, .loaded, "the page moved the answer")
+        XCTAssertNil(settled.reason)
+
+        let missing = check(origin: studio, source: .path("/home/agent/site/gone.html"))
+        missing.request(isEntry: true, status: 404)
+        missing.navigation(.committed(url: entry, freshLoad: true))
+        XCTAssertEqual(missing.wait(seconds: 0.01).status, .failed)
+
+        // A URL from a linked machine and this Mac's own file keep the full check.
+        for other in [check(origin: studio, source: .url("https://docs.example.invalid/")),
+                      check(origin: .local, source: .path("/tmp/site/index.html"))] {
+            other.request(isEntry: true, status: 200)
+            other.navigation(.committed(url: entry, freshLoad: true))
+            XCTAssertFalse(other.isFinished, "a show that reports its page settled before its page loaded")
+        }
+    }
+
+    func testALinkedMachinesMarkdownIsJudgedOnItsFetch() async throws {
+        let request = ShowOpenRequest(caller: caller, source: .path("/home/agent/judged.md"), origin: studio,
+                                      fetcher: FakeMarkdownMachine(Self.shownText), initialStat: nil)
+        guard case .success(let (_, check)) = ShowViewerController.shared.open(request) else { return XCTFail("not opened") }
+        let result = await Task.detached { check.wait(seconds: 5) }.value
+        XCTAssertEqual(result, ShowLoadResult(status: .loaded), "a linked machine's markdown was judged on this Mac's render")
+    }
+
     func testV1VerbsDoNotDriveALinkedMachinesViewer() throws {
         let controller = TerminalController.makeForTesting()
         controller.setActiveWorkspaceManager(manager)

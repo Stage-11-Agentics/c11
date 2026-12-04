@@ -89,18 +89,7 @@ extension TerminalController {
                     Task.detached { await ShowRecordDrain.mark(store: store, machine: machine, panel: caller, id: recordID, state: .opened) }
                 }
             }
-            // C11-726: a linked machine learns that its show opened and
-            // nothing about what loaded. Its viewer may reach the operator's
-            // networks; a status, size or count would carry that back.
-            let load: [String: Any]
-            if origin.isRemote {
-                DispatchQueue.main.asyncAfter(deadline: .now() + ShowViewerController.backgroundLoadSeconds) { [weak check] in
-                    check?.finish(ShowLoadResult(status: .timeout))
-                }
-                load = ["status": ShowSpec.openedStatus]
-            } else {
-                load = check.wait(seconds: waitSeconds).dictionary
-            }
+            let load = Self.showLoadReply(origin: origin, source: source, check: check, waitSeconds: waitSeconds)
             var payload: [String: Any] = [
                 "viewer_panel_id": outcome.panel.uuidString,
                 "viewer_panel_ref": outcome.ref ?? NSNull(),
@@ -114,6 +103,25 @@ extension TerminalController {
             if let replaced = outcome.replaced { payload["replaced_panel_id"] = replaced.uuidString }
             return .ok(payload)
         }
+    }
+
+    /// C11-726: what `show.open` says about the viewer's load. This Mac's own
+    /// agents get the whole check. A linked machine gets a bare status:
+    /// `opened` for a URL, whose viewer may reach the operator's networks, and
+    /// for a file the status its entry document earned (settled at commit, so
+    /// nothing the page does moves it). No size, count, HTTP status or reason
+    /// goes back.
+    nonisolated static func showLoadReply(origin: ShowOrigin, source: ShowSourceSpec, check: ShowLoadCheck,
+                                          waitSeconds: Double) -> [String: Any] {
+        guard origin.isRemote else { return check.wait(seconds: waitSeconds).dictionary }
+        guard source.kind == .path else {
+            // Nobody waits on a URL's check, so it settles on its own.
+            DispatchQueue.main.asyncAfter(deadline: .now() + ShowViewerController.backgroundLoadSeconds) { [weak check] in
+                check?.finish(ShowLoadResult(status: .timeout))
+            }
+            return ["status": ShowSpec.openedStatus]
+        }
+        return ["status": check.wait(seconds: waitSeconds).status.rawValue]
     }
 
     nonisolated static var showMainTimeoutMessage: String {

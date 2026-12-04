@@ -1871,14 +1871,14 @@ The result (`--json` prints it):
 | `viewer_kind` | `browser` or `markdown`. |
 | `action` | `opened`, `refreshed` or `reopened`; `replaced_panel_id` when an older viewer made room. |
 | `address` | `c11-show://<machine>/<home-relative path>` (`/_/<absolute path>` outside home); a URL shows as itself. |
-| `load.status` | `loaded`, `failed`, `blank` or `timeout`; `opened` for a show from a linked machine, which learns that its viewer opened and nothing about the load (no other `load` field). |
+| `load.status` | `loaded`, `failed`, `blank` or `timeout`. A show from a linked machine gets this field alone: `opened` for a URL (its viewer opened; nothing about the load), and `loaded`, `failed` or `timeout` for a file, judged on the file itself. |
 | `load.reason`, `load.http_status` | Why it failed. |
 | `load.script_errors`, `load.refused_assets` | Counts; nonzero prints a warning line. |
 | `load.text_length`, `load.elements` | What `blank` is judged on. |
 
-Text output is `OK <action> <address> → panel:<ref> (<status>)`, then `warning: <n> script errors` and `warning: <n> assets refused (…)` when nonzero. `loaded` and `opened` exit 0.
+Text output is `OK <action> <address> → panel:<ref> (<status>)`, then `warning: <n> script errors` and `warning: <n> assets refused (…)` when nonzero.
 
-Exit codes: 0 when `load.status` is `loaded`, and when a linked machine recorded the show while c11 is away. 1 for everything else, with one line on stderr: `show_load_failed: <reason>`, `show_blank: …`, `show_load_timeout: not loaded within <n> s`, or a refusal `<code>: <message>`.
+Exit codes: 0 when `load.status` is `loaded` or `opened`, and when a linked machine recorded the show while c11 is away. 1 for everything else, with one line on stderr: `show_load_failed: <reason>`, `show_blank: …`, `show_load_timeout: not loaded within <n> s`, or a refusal `<code>: <message>`.
 
 | Code | Means |
 |---|---|

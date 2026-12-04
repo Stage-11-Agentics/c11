@@ -481,6 +481,7 @@ final class ShowViewerController {
     /// A failed or timed-out load marks the viewer stale, so the next answered
     /// stat loads it again (a viewer restored before its machine's link was back).
     static func prepare(_ check: ShowLoadCheck, for session: ShowViewerSession) {
+        check.judgesEntryOnly = session.origin.isRemote && session.source.kind == .path
         check.onResult = { [weak session] result in
             MainActor.assumeIsolated {
                 if result.status == .failed || result.status == .timeout { session?.poller?.markStale() }
@@ -851,7 +852,9 @@ final class ShowViewerController {
                 switch outcome {
                 case .success(let text):
                     markdown.applyExternalContent(text, forPath: key)
-                    ShowViewerController.shared.awaitMarkdownRender(session, text: text, check: check)
+                    // C11-726: a linked machine's file is judged on its fetch;
+                    // how this Mac renders it goes back to nobody.
+                    check?.finish(ShowLoadResult(status: .loaded))
                 case .failure(let error):
                     // Keep what the reader shows; the check (and live reload) hear the failure.
                     check?.finish(ShowLoadResult(status: .failed, reason: error.message))
@@ -1138,6 +1141,11 @@ final class ShowLoadCheck: @unchecked Sendable {
     @MainActor var onFinish: ((ShowLoadResult) -> Void)?
     @MainActor var onResult: ((ShowLoadResult) -> Void)?
     @MainActor var evaluatePage: ((@escaping (ShowLoadJudge.Page?) -> Void) -> Void)?
+    /// C11-726: a linked machine's file is judged on its own entry response:
+    /// it settles when WebKit commits the entry document, loaded after a good
+    /// response, failed otherwise. Nothing the page does once committed
+    /// (subresources, scripts, its load event) can move the answer.
+    @MainActor var judgesEntryOnly = false
 
     var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return result != nil }
 
@@ -1152,7 +1160,11 @@ final class ShowLoadCheck: @unchecked Sendable {
             return
         }
         switch event {
-        case .committed, .subframe:
+        case .committed(let url, _):
+            if judgesEntryOnly, ShowLoadJudge.countsAsLoad(url) {
+                finish(ShowLoadJudge.judge(failure: nil, entryStatus: currentEntryStatus, page: nil, refusedAssets: 0))
+            }
+        case .subframe:
             break
         case .response(let status):
             lock.lock(); if entryStatus == nil { entryStatus = status }; lock.unlock()
@@ -1161,6 +1173,10 @@ final class ShowLoadCheck: @unchecked Sendable {
         case .finished:
             if let session = ShowViewerController.shared.sessionOwning(self) {
                 ShowViewerController.shared.restoreScrollIfNeeded(session)
+            }
+            guard !judgesEntryOnly else {
+                finish(ShowLoadJudge.judge(failure: nil, entryStatus: currentEntryStatus, page: nil, refusedAssets: 0))
+                return
             }
             guard let evaluate = evaluatePage else {
                 finish(ShowLoadJudge.judge(failure: nil, entryStatus: currentEntryStatus, page: nil, refusedAssets: currentRefused))

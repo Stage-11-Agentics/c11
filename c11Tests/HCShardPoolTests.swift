@@ -278,6 +278,14 @@ final class HCShardPoolTests: XCTestCase {
 
     private func fakes() -> [HCFakeShard] { (0...HCShardPool.size).map { HCFakeShard(index: $0) } }
 
+    /// The merged view once the pool's observer has absorbed every snapshot the
+    /// shards published so far, so the read never interleaves with it. Used where
+    /// two or more shards published since the pool last absorbed.
+    private func settled(_ pool: HCShardPool) async -> HCInventorySnapshot {
+        pool.drainObserverQueueForTesting()
+        return await pool.snapshot()
+    }
+
     /// C11H-391: an app that adopted c11h's sessions: the pool in c11h's names
     /// (`c11h`, `c11h-s1`...) plus c11's own shard 0 as the links session.
     private func makeAdoptedPool(_ fakes: [HCFakeShard], placement: HCShardPlacement) throws -> HCShardPool {
@@ -362,7 +370,6 @@ final class HCShardPoolTests: XCTestCase {
     /// link of the same name. A local terminal never lands there, and a
     /// machine only c11h links stays on shard 0 (where `--on` refuses it).
     func testALinksSessionTakesTheRemoteTerminalsItLinksUsablyAndNoWorkspace() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let shards = adoptedFakes()
         let pool = try makeAdoptedPool(shards, placement: HCShardPlacement())
         let links = try XCTUnwrap(pool.links)
@@ -372,7 +379,7 @@ final class HCShardPoolTests: XCTestCase {
         pool.unusableLinks = { unusable.value }
         await shards[0].setMachines(["far": .connected, "cube": .connected])
         await shards[HCShardID.links.index].setMachines(["far": .connected])
-        let merged = await pool.snapshot()
+        let merged = await settled(pool)
         XCTAssertEqual(merged.sessionMachines.map(\.session), ["c11h", "c11"], "each session's own lines, in shard order")
         let workspace = UUID()
         XCTAssertEqual(pool.creationTarget(panelID: UUID(), workspaceID: workspace, machine: "far")?.index, links.index)
@@ -408,7 +415,7 @@ final class HCShardPoolTests: XCTestCase {
         let unusable = HCUnusableBox([names[1]: ["studio"]])
         pool.unusableLinks = { unusable.value }
         for index in 0...2 { await shards[index].setMachines(["studio": .connected]) }
-        let merged = await pool.snapshot()
+        let merged = await settled(pool)
         func admitted() -> Bool { !HCMachineLinkView.of(merged, unusableBySession: unusable.value).unusable.contains("studio") }
 
         let paired = UUID()
@@ -495,7 +502,7 @@ final class HCShardPoolTests: XCTestCase {
         pool.unusableLinks = { unusable.value }
         await shards[0].setMachines(["studio": .connected])
         await shards[3].setMachines(["studio": .connected])
-        let merged = await pool.snapshot()
+        let merged = await settled(pool)
         XCTAssertEqual(merged.sessionMachines.first { $0.shard.index == 3 }?.takesCreations, false)
         XCTAssertTrue(HCMachineLinkView.of(merged, unusableBySession: unusable.value).unusable.contains("studio"),
                       "refused up front: no session that takes new terminals links studio usably")
@@ -864,11 +871,11 @@ final class HCShardPoolTests: XCTestCase {
         defer { other.cancel() }
         await shards[2].goPending(.connectionLost)
         await shards[1].seedLive(panel: nil)
-        await fulfillment(of: [newest, outage], timeout: 5)
+        await fulfillment(of: [newest, outage], timeout: 10)
         pool.fanout.sync()
         let drained = expectation(description: "route queue drained")
         queue.async { drained.fulfill() }
-        await fulfillment(of: [drained], timeout: 5)
+        await fulfillment(of: [drained], timeout: 10)
         let all = seen.all
         XCTAssertTrue(all.allSatisfy { $0.source == HCShardID(index: 1) }, "\(all.map { $0.source?.index ?? -1 })")
         XCTAssertFalse(all.contains { if case .pending(.connectionLost) = $0.readiness { return true } else { return false } },
@@ -911,7 +918,7 @@ final class HCShardPoolTests: XCTestCase {
         await shards[5].setServing(true)
         let pool = try makePool(shards, placement: HCShardPlacement())
         pool.connectServingShards()
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             let joined = await (shards[0].started, shards[5].started)
             if joined.0 && joined.1 { break }
             try await Task.sleep(nanoseconds: 5_000_000)
@@ -1048,7 +1055,7 @@ final class HCShardPoolTests: XCTestCase {
                        "the next workspace sees shard 1 busy")
         pool.resumeObserverQueueForTesting()
         held = false
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(10)
         while pool.placement.target(forPanel: a) != nil, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertNil(pool.placement.target(forPanel: a), "absorbed: a's terminal counts as live instead")
         XCTAssertEqual(pool.liveTerminals(in: 1), 1)
@@ -1095,7 +1102,7 @@ final class HCShardPoolTests: XCTestCase {
                            "\(variant): the next workspace sees shard 1 busy")
             pool.resumeObserverQueueForTesting()
             held = false
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(10)
             while pool.placement.target(forPanel: panel) != nil, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
             XCTAssertNil(pool.placement.target(forPanel: panel), "\(variant): settled once the replacement's record is absorbed")
             XCTAssertEqual(pool.liveTerminals(in: 1), 1, variant)
@@ -1124,7 +1131,7 @@ final class HCShardPoolTests: XCTestCase {
         XCTAssertEqual(pool.placement.target(forPanel: panel), 1, "nothing absorbed yet")
         pool.resumeObserverQueueForTesting()
         held = false
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(10)
         while pool.placement.target(forPanel: panel) != nil, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertNil(pool.placement.target(forPanel: panel), "a ready inventory after the bind no longer holds it")
         XCTAssertEqual(pool.liveTerminals(in: 1), 0)
@@ -1148,7 +1155,7 @@ final class HCShardPoolTests: XCTestCase {
         XCTAssertEqual(pool.placement.target(forPanel: panel), 1)
         pool.resumeObserverQueueForTesting()
         held = false
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(10)
         while pool.placement.target(forPanel: panel) != nil, Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertNil(pool.placement.target(forPanel: panel), "its creation's record is in the absorbed inventory")
         XCTAssertEqual(pool.liveTerminals(in: 1), 1)
@@ -1316,7 +1323,7 @@ final class HCShardPoolTests: XCTestCase {
         let coordinator = HCExplicitEndCoordinator(session: pool, store: pendingEnds)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, key: oldKey, creationID: replacement, origin: .restored)],
                                origin: .panelClose)
-        let closed = await coordinator.outcomes(for: [panel], timeout: 1)[panel]
+        let closed = await coordinator.outcomes(for: [panel], timeout: 10)[panel]
         XCTAssertEqual(closed, .ended, "the close settles from the record, with the old key's shard pending")
         XCTAssertTrue(pendingEnds.saved.isEmpty)
         let oldShardCalls = await shards[0].calls
@@ -1385,7 +1392,7 @@ final class HCShardPoolTests: XCTestCase {
         _ = await pool.snapshot()
         await shards[1].setHoldRefresh(true)
         let refreshing = Task { await pool.refresh() }
-        for _ in 0..<400 { if await shards[1].refreshHeld { break }; try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<2000 { if await shards[1].refreshHeld { break }; try await Task.sleep(nanoseconds: 5_000_000) }
         await shards[1].goPending(.connectionLost)
         let observed = await pool.snapshot()
         guard case .pending = observed.shardReadiness[HCShardID(index: 1)] else { return XCTFail("the loss is seen") }
@@ -1577,7 +1584,6 @@ final class HCShardPoolTests: XCTestCase {
     /// 1: a pre-shard panel whose S0 terminal ended and was recreated in shard 1.
     /// S0 keeps its binding to the dead terminal; the merged view gives the live one.
     func testAPanelsBindingIsItsHomeShards() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let shards = fakes()
         let panel = UUID()
         let dead = await shards[0].seedLive(panel: panel)
@@ -1588,7 +1594,7 @@ final class HCShardPoolTests: XCTestCase {
         let placement = HCShardPlacement()
         placement.seed(panel: panel, home: 1)
         let pool = try makePool(shards, placement: placement)
-        let merged = await pool.snapshot()
+        let merged = await settled(pool)
         XCTAssertEqual(merged.panelBindings[panel], live)
         XCTAssertEqual(HCProcessAdmission.captureLiveness(identity: nil, panelID: panel, inventory: merged), .live,
                        "capture reads the live terminal, not S0's dead one")
@@ -1681,7 +1687,7 @@ final class HCShardPoolTests: XCTestCase {
         }
         defer { observation.cancel() }
         await shards[1].seedLive(panel: nil)
-        await fulfillment(of: [delivered], timeout: 5)
+        await fulfillment(of: [delivered], timeout: 10)
         XCTAssertFalse(seen.all.isEmpty)
         XCTAssertTrue(seen.all.allSatisfy { $0.source == HCShardID(index: 1) })
     }

@@ -132,6 +132,24 @@ final class MarkdownAssetPolicyTests: XCTestCase {
         }
     }
 
+    func testAFileLinkIsRefusedHoweverItsRestParses() {
+        let doc = "/tmp/docs/plan.md"
+        for href in ["file:///tmp/docs/other.md#a#b", "FILE:///tmp/docs/other.md#a#b", "file:/tmp/docs/other.md#a b",
+                     "file:///tmp/docs/other.md#%", "file://localhost/tmp/docs/other.md#[x]", "c11-show://studio/other.md#a#b",
+                     "x-other+app.v1:other.md"] {
+            XCTAssertTrue(MarkdownLinkTarget.hasScheme(href), href)
+            XCTAssertEqual(MarkdownLinkTarget.resolve(href, documentPath: doc), .blocked, href)
+        }
+        // A relative link keeps working, whatever its fragment holds.
+        for href in ["other.md", "other.md#a#b", "./other.md#a b", "sub/other.md#x:y", "other.md?v=1:2"] {
+            XCTAssertFalse(MarkdownLinkTarget.hasScheme(href), href)
+            guard case .markdown(let url) = MarkdownLinkTarget.resolve(href, documentPath: doc) else {
+                return XCTFail("\(href) no longer opens")
+            }
+            XCTAssertTrue(url.path.hasPrefix("/tmp/docs/"), href)
+        }
+    }
+
     func testLinkPolicyAllowsOnlyValidatedMailtoURLs() {
         let doc = "/tmp/docs/plan.md"
         let href = "mailto:reader@example.invalid?subject=Plan&body=Please%20review"

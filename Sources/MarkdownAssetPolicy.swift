@@ -170,10 +170,20 @@ enum MarkdownLinkTarget: Equatable {
         if ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
            let host = url.host, !host.isEmpty, url.user == nil, url.password == nil { return .web(url) }
         // Only relative markdown links. Never delegate arbitrary files to Launch Services.
-        guard URLComponents(string: href)?.scheme == nil, !href.hasPrefix("/"),
+        guard !hasScheme(href), URLComponents(string: href)?.scheme == nil, !href.hasPrefix("/"),
               URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath.removingPercentEncoding?.rangeOfCharacter(from: .controlCharacters) == nil,
               url.isFileURL, ["md", "markdown", "mdown"].contains(url.pathExtension.lowercased()) else { return .blocked }
         return .markdown(url)
+    }
+
+    /// Whether `href` starts with a scheme (RFC 3986: a letter, then
+    /// letters, digits, `+`, `-` or `.`, then `:`), read from the text itself
+    /// so the answer never depends on how a URL parser treats the rest.
+    static func hasScheme(_ href: String) -> Bool {
+        guard let colon = href.firstIndex(of: ":") else { return false }
+        let name = href[..<colon].unicodeScalars
+        guard let first = name.first, first.isASCII, CharacterSet.letters.contains(first) else { return false }
+        return name.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "+-.".unicodeScalars.contains($0)) }
     }
 
     private static func validatedMailto(_ source: URLComponents) -> Self {

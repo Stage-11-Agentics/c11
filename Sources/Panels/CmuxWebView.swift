@@ -1026,12 +1026,16 @@ final class CmuxWebView: WKWebView {
     func attachShowViewer(_ session: ShowViewerSession) {
         showViewer = session
         displaysShowViewer = true
+        // C11-719: a force-click preview would fetch a link outside the fence.
+        if refusesDefaultBrowser { allowsLinkPreview = false }
     }
 
     /// C11-719: a linked machine's viewer hands no link or selection to the
     /// default browser or another app from its context menu.
     func fenceContextMenu(_ menu: NSMenu) {
         guard refusesDefaultBrowser else { return }
+        // Services ("Open URL", "New Email With Selection") hand the selection to other apps.
+        menu.allowsContextMenuPlugIns = false
         for item in Array(menu.items.reversed()) where ShowFence.handsOut(item) {
             menu.removeItem(item)
         }

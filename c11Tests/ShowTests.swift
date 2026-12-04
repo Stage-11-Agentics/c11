@@ -2448,6 +2448,34 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
         let file = menuOfEveryKind()
         localFile.ensureRenderer().webView.pruneContextMenu(file)
         XCTAssertEqual(file.items.count, 4, "a markdown file of this Mac lost menu items")
+        // Services hand the selection to other apps; a force-click preview fetches the link.
+        XCTAssertFalse(fencedPage.allowsContextMenuPlugIns, "a linked machine's page menu offers Services")
+        XCTAssertFalse(fencedFile.allowsContextMenuPlugIns, "a linked machine's markdown menu offers Services")
+        XCTAssertTrue(page.allowsContextMenuPlugIns)
+        XCTAssertTrue(file.allowsContextMenuPlugIns)
+        XCTAssertFalse(viewer.allowsLinkPreview, "a linked machine's page previews links")
+        XCTAssertFalse(remoteRenderer.webView.allowsLinkPreview, "a linked machine's markdown previews links")
+        XCTAssertTrue(ordinary.allowsLinkPreview)
+        XCTAssertTrue(localFile.ensureRenderer().webView.allowsLinkPreview)
+    }
+
+    func testClickingLinksNeverClosesTheFileBeingRead() async throws {
+        let (panel, renderer) = try openShownMarkdown("/home/agent/notes.md")
+        for index in 0..<(ShowSpec.maxViewersPerCaller + 2) {
+            await renderer.routeLink("https://docs.example.invalid/more\(index)", modifiers: [:], position: nil)?.value
+            XCTAssertNotNil(workspace.panels[panel.id], "link \(index + 1) closed the file it was clicked in")
+        }
+    }
+
+    func testARefusedShowClosesNoViewer() throws {
+        var open: [UUID] = []
+        for index in 0..<ShowSpec.maxViewersPerCaller {
+            open.append(try openShownMarkdown("/home/agent/notes\(index).md").0.id)
+        }
+        let huge = ShowOpenRequest(caller: caller, source: .path("/" + String(repeating: "\u{1}", count: 4000)), origin: studio,
+                                   fetcher: FakeMarkdownMachine(Self.shownText), initialStat: nil)
+        guard case .failure = ShowViewerController.shared.open(huge) else { return XCTFail("a too-large show opened") }
+        XCTAssertTrue(open.allSatisfy { workspace.panels[$0] != nil }, "a refused show closed a viewer")
     }
 
     func testALinkedMachinesViewerKeepsItsFenceAcrossARestart() throws {
@@ -2469,7 +2497,6 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
         // A show address that comes back without its record opens nothing from this Mac.
         let lost = MarkdownPanel(workspaceId: workspace.id, filePath: "c11-show://studio" + escapingPath)
         XCTAssertNil(lost.filePath, "a show address was read as a path on this Mac")
-        XCTAssertEqual(lost.content, "")
     }
 
     func testAPlanTakesNoLinkedMachinesPageOrFile() async throws {
@@ -2489,6 +2516,8 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
                        "a plan would read a linked machine's show address as a path on this Mac")
         XCTAssertTrue(surfaces.contains { $0.filePath == localPath }, "a markdown file of this Mac left the plan")
         XCTAssertTrue(surfaces.contains { $0.url == localPage }, "this Mac's own show left the plan")
+        let records = surfaces.compactMap { $0.metadata?[ShowSpec.metadataKey] }
+        XCTAssertEqual(records.count, 1, "a plan carries a linked machine's show record: \(records)")
     }
 
     func testALinkedMachinesMarkdownNavigatesNowhereOnThisMac() async throws {
@@ -2497,7 +2526,45 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
         let outcome = await panel.navigate(to: tmp.appendingPathComponent("other.md"), fragment: nil, origin: .agentCLI)
         XCTAssertEqual(outcome, .outsideScope)
         XCTAssertEqual(panel.content, Self.shownText, "the viewer shows a file read from this Mac")
-        XCTAssertEqual(panel.defaultExternalAppName,
-                       String(localized: "markdown.reader.defaultApp", defaultValue: "default app"))
+    }
+
+    // MARK: C11-726: a linked machine's show stays blind on this Mac
+
+    func testALinkedMachineLearnsOnlyThatItsShowOpened() async throws {
+        let controller = TerminalController.shared, caller = self.caller, studio = self.studio
+        let remote = await Task.detached {
+            controller.v2ShowOpen(caller: caller, origin: studio, params: [
+                "source": ["kind": "url", "url": "https://docs.example.invalid/blind"], "wait_seconds": 1])
+        }.value
+        guard case .ok(let value) = remote, let payload = value as? [String: Any] else { return XCTFail("\(remote)") }
+        XCTAssertEqual(payload["load"] as? [String: String], ["status": ShowSpec.openedStatus],
+                       "a linked machine reads back how its viewer's load went: \(payload)")
+        // This Mac's own agent still learns how the load went.
+        let local = await Task.detached {
+            controller.v2ShowOpen(caller: caller, origin: .local, params: [
+                "source": ["kind": "url", "url": "https://local.example.invalid/seen"], "wait_seconds": 1])
+        }.value
+        guard case .ok(let localValue) = local, let localPayload = localValue as? [String: Any] else { return XCTFail("\(local)") }
+        let localStatus = (localPayload["load"] as? [String: Any])?["status"] as? String
+        XCTAssertNotNil(localStatus)
+        XCTAssertNotEqual(localStatus, ShowSpec.openedStatus)
+    }
+
+    func testV1VerbsDoNotDriveALinkedMachinesViewer() throws {
+        let controller = TerminalController.makeForTesting()
+        controller.setActiveWorkspaceManager(manager)
+        let viewer = try openShownPage()
+        let id = viewer.id.uuidString
+        let before = viewer.currentURL
+        for (verb, answer) in [("navigate", controller.navigateBrowser("\(id) http://192.0.2.1:9/")),
+                               ("back", controller.browserBack(id)), ("forward", controller.browserForward(id)),
+                               ("reload", controller.browserReload(id))] {
+            XCTAssertTrue(answer.hasPrefix("ERROR:"), "v1 \(verb) drives a linked machine's viewer: \(answer)")
+        }
+        XCTAssertEqual(viewer.currentURL, before)
+        // An ordinary panel and this Mac's own show take them as before.
+        XCTAssertEqual(controller.browserReload(try ordinaryBrowser().id.uuidString), "OK")
+        let local = try openShownPage("https://local.example.invalid/v1", origin: .local)
+        XCTAssertEqual(controller.browserReload(local.id.uuidString), "OK")
     }
 }

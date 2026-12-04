@@ -89,7 +89,18 @@ extension TerminalController {
                     Task.detached { await ShowRecordDrain.mark(store: store, machine: machine, panel: caller, id: recordID, state: .opened) }
                 }
             }
-            let load = check.wait(seconds: waitSeconds)
+            // C11-726: a linked machine learns that its show opened and
+            // nothing about what loaded. Its viewer may reach the operator's
+            // networks; a status, size or count would carry that back.
+            let load: [String: Any]
+            if origin.isRemote {
+                DispatchQueue.main.asyncAfter(deadline: .now() + ShowViewerController.backgroundLoadSeconds) { [weak check] in
+                    check?.finish(ShowLoadResult(status: .timeout))
+                }
+                load = ["status": ShowSpec.openedStatus]
+            } else {
+                load = check.wait(seconds: waitSeconds).dictionary
+            }
             var payload: [String: Any] = [
                 "viewer_panel_id": outcome.panel.uuidString,
                 "viewer_panel_ref": outcome.ref ?? NSNull(),
@@ -98,7 +109,7 @@ extension TerminalController {
                 "action": outcome.action.rawValue,
                 "address": outcome.address,
                 "machine": origin.machineName,
-                "load": load.dictionary,
+                "load": load,
             ]
             if let replaced = outcome.replaced { payload["replaced_panel_id"] = replaced.uuidString }
             return .ok(payload)
@@ -163,14 +174,66 @@ extension TerminalController {
     }
 }
 
-/// The viewer panel ids, readable from any thread.
+/// The viewer panel ids, readable from any thread, with how a relayed read
+/// names each linked machine's page viewer.
 final class ShowViewerIndex: @unchecked Sendable {
     static let shared = ShowViewerIndex()
     private let lock = NSLock()
     private var ids: Set<UUID> = []
-    func insert(_ id: UUID) { lock.lock(); ids.insert(id); lock.unlock() }
-    func remove(_ id: UUID) { lock.lock(); ids.remove(id); lock.unlock() }
+    private var faces: [UUID: ShowRelayFace] = [:]
+    func insert(_ id: UUID, relayFace: ShowRelayFace? = nil) {
+        lock.lock(); ids.insert(id); faces[id] = relayFace; lock.unlock()
+    }
+    func remove(_ id: UUID) { lock.lock(); ids.remove(id); faces[id] = nil; lock.unlock() }
     func contains(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return ids.contains(id) }
+    var relayFaces: [UUID: ShowRelayFace] { lock.lock(); defer { lock.unlock() }; return faces }
+}
+
+/// C11-726: what a relayed read reports for a linked machine's page viewer.
+struct ShowRelayFace: Equatable, Sendable {
+    let title: String
+    let url: String
+}
+
+/// C11-726: a linked machine's show stays blind on this Mac. Every relayed
+/// reply passes here: wherever it describes one of that machine's page
+/// viewers (by any id key), the title and URL become what was shown, never
+/// what the page set or where it went since. A reply that names a viewer
+/// but cannot be read as JSON is not sent.
+enum ShowRelayRedaction {
+    static let idKeys = ["id", "surface_id", "panel_id", "tab_id", "viewer_panel_id"]
+    static let titleKeys = ["title", "surface_title", "actual_title"]
+
+    static func apply(_ line: String, faces: [UUID: ShowRelayFace] = ShowViewerIndex.shared.relayFaces) -> String {
+        guard !faces.isEmpty else { return line }
+        let upper = line.uppercased()
+        guard faces.keys.contains(where: { upper.contains($0.uuidString) }) else { return line }
+        let byID = Dictionary(uniqueKeysWithValues: faces.map { ($0.key.uuidString, $0.value) })
+        let body = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trailing = String(line.reversed().prefix(while: \.isWhitespace).reversed())
+        guard let object = try? JSONSerialization.jsonObject(with: Data(body.utf8), options: [.fragmentsAllowed]),
+              let data = try? JSONSerialization.data(withJSONObject: redact(object, faces: byID), options: [.fragmentsAllowed])
+        else {
+            return C11RelayPolicy.v2Reply(id: nil, error: .init(code: "internal_error",
+                message: String(localized: "show.relay.unreadable", defaultValue: "c11 could not answer this read")))
+        }
+        return String(decoding: data, as: UTF8.self) + trailing
+    }
+
+    static func redact(_ value: Any, faces: [String: ShowRelayFace]) -> Any {
+        if let array = value as? [Any] { return array.map { redact($0, faces: faces) } }
+        guard var object = value as? [String: Any] else { return value }
+        for (key, child) in object { object[key] = redact(child, faces: faces) }
+        if let face = idKeys.lazy.compactMap({ (object[$0] as? String).flatMap { faces[$0.uppercased()] } }).first {
+            for key in titleKeys where object[key] != nil { object[key] = face.title }
+            if object["url"] != nil { object["url"] = face.url }
+        }
+        if let parent = (object["parent_panel_id"] as? String).flatMap({ faces[$0.uppercased()] }),
+           object["parent_panel_title"] != nil {
+            object["parent_panel_title"] = parent.title
+        }
+        return object
+    }
 }
 
 /// Runs async work from a socket worker thread and waits for it, bounded.

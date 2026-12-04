@@ -95,6 +95,8 @@ final class MarkdownWKWebView: WKWebView {
     /// Drops what the reader never offers, and for a linked machine's show
     /// every item that hands a link or the selection to another app.
     func pruneContextMenu(_ menu: NSMenu) {
+        // Services ("Open URL", "New Email With Selection") hand the selection to other apps.
+        if showsLinkedMachine { menu.allowsContextMenuPlugIns = false }
         for item in Array(menu.items.reversed())
         where Self.isBlockedContextMenuItem(item) || (showsLinkedMachine && ShowFence.handsOut(item)) {
             menu.removeItem(item)
@@ -606,7 +608,9 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
             webView.schemeHandler?.retargetDocument(to: Self.documentImageDirectory(for: panel))
             revision += 1
             call("load", arguments: [["markdown": content, "documentPath": panel.filePath ?? "",
-                                      "baseURL": panel.filePath.map { URL(fileURLWithPath: $0).absoluteString } ?? "",
+                                      // C11-719: a linked machine's show has no local base; its address stands in.
+                                      "baseURL": (panel.remoteShowKey == nil ? panel.filePath : nil)
+                                          .map { URL(fileURLWithPath: $0).absoluteString } ?? "",
                                       "revision": revision]]) { [weak self] result in
                 guard case .success(let value) = result,
                       let state = value as? [String: Any] else { return }
@@ -895,13 +899,25 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
         case .inPage:
             return nil
         case .fencedViewer(let url):
-            return ShowViewerController.shared.openOperatorLink(url, fromMarkdownViewer: panel.id) { [weak self] line in
+            return ShowViewerController.shared.openOperatorLink(
+                url, fromMarkdownViewer: panel.id,
+                operatorStillHere: { [weak self] in self?.operatorIsHere ?? false }
+            ) { [weak self] line in
                 self?.showLinkRefusal(line)
             }
         case .refused:
             showLinkRefusal(ShowViewerController.Reason.linkOutsideShow)
             return nil
         }
+    }
+
+    /// Whether the operator is still in this viewer: its window is key and
+    /// focus is inside its web view.
+    private var operatorIsHere: Bool {
+        guard let window = webView.window, window.isKeyWindow, let responder = window.firstResponder as? NSView else {
+            return false
+        }
+        return responder.isDescendant(of: webView)
     }
 
     private func showLinkRefusal(_ line: String) {
@@ -1080,6 +1096,8 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
         webView.panelLinkActivation = PanelLinkActivation(webView: webView, isMarkdownRenderer: true,
                                                           refusesPanelLinks: panel.remoteShowKey != nil)
         webView.showsLinkedMachine = panel.remoteShowKey != nil
+        // A force-click preview would fetch the link outside any fence.
+        if webView.showsLinkedMachine { webView.allowsLinkPreview = false }
         webView.schemeHandler = scheme
         webView.allowsMagnification = false
         webView.allowsBackForwardNavigationGestures = false

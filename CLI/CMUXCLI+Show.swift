@@ -89,6 +89,10 @@ extension CMUXCLI {
         }
     }
 
+    /// Whether a show's load status is a success: loaded, or (for a show
+    /// from a linked machine, which learns nothing about the load) opened.
+    static func showSucceeded(_ status: String) -> Bool { status == "loaded" || status == ShowSpec.openedStatus }
+
     /// `OK <action> <address> → panel:<handle> (<status>)`, the warnings, and
     /// exit 1 unless the load check says loaded.
     func printShowResult(_ payload: [String: Any], wait: Double, jsonOutput: Bool, idFormat: CLIIDFormat) throws {
@@ -101,7 +105,7 @@ extension CMUXCLI {
             let panel = handle.hasPrefix("panel:") ? handle : "panel:" + handle
             let action = payload["action"] as? String ?? "opened"
             let address = payload["address"] as? String ?? ""
-            print("\(status == "loaded" ? "OK " : "")\(action) \(address) → \(panel) (\(status))")
+            print("\(Self.showSucceeded(status) ? "OK " : "")\(action) \(address) → \(panel) (\(status))")
             let scriptErrors = (load["script_errors"] as? NSNumber)?.intValue ?? 0
             if scriptErrors > 0 {
                 print(String(format: String(localized: "show.cli.warning.scriptErrors",
@@ -114,7 +118,7 @@ extension CMUXCLI {
             }
         }
         switch status {
-        case "loaded":
+        case _ where Self.showSucceeded(status):
             return
         case "blank":
             throw CLIError(message: "show_blank: " + String(localized: "show.cli.error.blank",

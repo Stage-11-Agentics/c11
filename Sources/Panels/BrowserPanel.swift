@@ -7053,6 +7053,14 @@ private extension BrowserPanel {
 
 #if DEBUG
 extension BrowserPanel {
+#if DEBUG
+    /// Test seam: the title and address a page would leave the panel with.
+    func setPageForTesting(title: String, url: URL) {
+        pageTitle = title
+        currentURL = url
+    }
+#endif
+
     func configureInsecureHTTPAlertHooksForTesting(
         alertFactory: @escaping () -> NSAlert,
         windowProvider: @escaping () -> NSWindow?
@@ -8174,7 +8182,8 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        decisionHandler(.prompt)
+        // C11-719: a linked machine's page never asks for this Mac's camera or microphone.
+        decisionHandler(showPageGuard == nil ? .prompt : .deny)
     }
 
     func webView(

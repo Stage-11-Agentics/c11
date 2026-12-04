@@ -7,6 +7,8 @@ import Foundation
 /// agent's own machine (`ShowRecord`). See docs/c11-show-design.md.
 enum ShowSpec {
     static let openMethod = "show.open"
+    /// C11-726: the one load status a linked machine's show reports.
+    static let openedStatus = "opened"
     static let closeMethod = "show.close"
     /// hc's `file.read` and `machine.exec` both carry at most 8 MB.
     static let maxBytes = 8 * 1024 * 1024

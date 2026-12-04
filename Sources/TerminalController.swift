@@ -8765,6 +8765,14 @@ class TerminalController {
         return result
     }
 
+    /// C11-726: a linked machine's page viewer is display only here as on
+    /// v2: no v1 verb navigates, goes back or forward in, or reloads it.
+    static func v1ShowViewerRefusal(_ panel: BrowserPanel) -> String? {
+        guard panel.showViewer?.origin.isRemote == true else { return nil }
+        return "ERROR: " + String(localized: "show.error.displayOnly",
+            defaultValue: "This panel shows content for the operator and is display only. Use c11 show to refresh it, or open your own browser panel to test.")
+    }
+
     func navigateBrowser(_ args: String) -> String {
         guard let workspaceManager = workspaceManager else { return "ERROR: TabManager not available" }
 
@@ -8780,6 +8788,10 @@ class TerminalController {
                   let workspace = workspaceManager.workspaces.first(where: { $0.id == workspaceId }),
                   let panelId = UUID(uuidString: panelArg),
                   let browserPanel = workspace.browserPanel(for: panelId) else {
+                return
+            }
+            if let refusal = Self.v1ShowViewerRefusal(browserPanel) {
+                result = refusal
                 return
             }
 
@@ -8803,6 +8815,10 @@ class TerminalController {
                   let browserPanel = workspace.browserPanel(for: panelId) else {
                 return
             }
+            if let refusal = Self.v1ShowViewerRefusal(browserPanel) {
+                result = refusal
+                return
+            }
 
             browserPanel.goBack()
             result = "OK"
@@ -8824,6 +8840,10 @@ class TerminalController {
                   let browserPanel = workspace.browserPanel(for: panelId) else {
                 return
             }
+            if let refusal = Self.v1ShowViewerRefusal(browserPanel) {
+                result = refusal
+                return
+            }
 
             browserPanel.goForward()
             result = "OK"
@@ -8843,6 +8863,10 @@ class TerminalController {
                   let workspace = workspaceManager.workspaces.first(where: { $0.id == workspaceId }),
                   let panelId = UUID(uuidString: panelArg),
                   let browserPanel = workspace.browserPanel(for: panelId) else {
+                return
+            }
+            if let refusal = Self.v1ShowViewerRefusal(browserPanel) {
+                result = refusal
                 return
             }
 

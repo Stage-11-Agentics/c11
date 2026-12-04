@@ -145,6 +145,13 @@ final class ShowViewerSession {
         slot?.set(fetcher)
     }
 
+    /// C11-726: how a relayed read names a linked machine's page viewer: by
+    /// what that machine showed, never by what the page set or where it went.
+    var relayFace: ShowRelayFace? {
+        guard origin.isRemote, !isMarkdown else { return nil }
+        return ShowRelayFace(title: address.absoluteString, url: address.absoluteString)
+    }
+
     /// The value of the viewer's `show.source` metadata.
     var metadataValue: [String: Any] {
         var value = source.dictionary
@@ -228,6 +235,9 @@ struct ShowOpenRequest {
     /// C11-719: the operator clicked a link in one of the caller's viewers;
     /// the caller asked nothing, so it is no proof the caller is alive.
     var byOperatorLink = false
+    /// C11-719: a viewer this open never replaces to make room: the file
+    /// whose link the operator clicked.
+    var sparing: UUID?
 }
 
 struct ShowOpenOutcome {
@@ -397,7 +407,7 @@ final class ShowViewerController {
         }
         let ws = located.workspace
         let callerTitle = Self.agentTitle(ws, panel: request.caller)
-        switch registry.decide(caller: request.caller, sourceKey: request.source.key) {
+        switch registry.decide(caller: request.caller, sourceKey: request.source.key, sparing: request.sparing) {
         case .refresh(let panel):
             if let session = sessions[panel] {
                 guard Self.takeReshow(request, into: session) else {
@@ -421,17 +431,18 @@ final class ShowViewerController {
             registry.closed(panel: panel, byOperator: false)
             return open(request)
         case .open(let replacing, let reopening):
-            if let replacing { close(panels: [replacing]) }
             let session = ShowViewerSession(caller: request.caller, source: request.source, origin: request.origin,
                                             fetcher: request.fetcher, callerTitle: callerTitle)
-            if !request.byOperatorLink { session.noteShown() }
+            // Refused before anything closes, so a refusal costs no viewer.
             if session.origin.isRemote, !Self.recordFits(session) { return .failure(.refused(Reason.recordTooLarge)) }
+            if let replacing { close(panels: [replacing]) }
+            if !request.byOperatorLink { session.noteShown() }
             let check = ShowLoadCheck()
             Self.prepare(check, for: session)
             session.check = check
             guard let panel = place(session, in: ws) else { return .failure(.placement) }
             sessions[panel] = session
-            ShowViewerIndex.shared.insert(panel)
+            ShowViewerIndex.shared.insert(panel, relayFace: session.relayFace)
             registry.opened(panel: panel, caller: request.caller, sourceKey: request.source.key, at: Date())
             watchCaller(session)
             // C11-719: a linked machine's viewer that cannot keep its show
@@ -521,7 +532,7 @@ final class ShowViewerController {
         }
         session.callerTitle = Self.agentTitle(workspace, panel: session.caller)
         sessions[panel.id] = session
-        ShowViewerIndex.shared.insert(panel.id)
+        ShowViewerIndex.shared.insert(panel.id, relayFace: session.relayFace)
         registry.opened(panel: panel.id, caller: session.caller, sourceKey: session.source.key, at: openedAt ?? Date())
         if load != .hibernated {
             let check = ShowLoadCheck()
@@ -980,6 +991,7 @@ extension ShowViewerController {
     /// line to show when it does not open.
     @discardableResult
     func openOperatorLink(_ url: URL, fromMarkdownViewer panel: UUID,
+                          operatorStillHere: @escaping @MainActor () -> Bool = { false },
                           refused: @escaping @MainActor (String) -> Void) -> Task<Void, Never> {
         guard let session = sessions[panel], session.isMarkdown, session.origin.isRemote,
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
@@ -994,7 +1006,7 @@ extension ShowViewerController {
             if let refusal { refused(Reason.linkRefused(refusal)); return }
             guard let self else { return }
             let request = ShowOpenRequest(caller: caller, source: .url(raw), origin: origin, fetcher: nil,
-                                          initialStat: nil, byOperatorLink: true)
+                                          initialStat: nil, byOperatorLink: true, sparing: panel)
             switch self.open(request) {
             case .success(let (outcome, check)):
                 // No agent waits on this load: settle it, as a live reload does.
@@ -1002,9 +1014,11 @@ extension ShowViewerController {
                     check?.finish(ShowLoadResult(status: .timeout))
                 }
                 // The preflight may take a moment: the new viewer takes focus
-                // only while the operator is still on the file they clicked
-                // in, so no keystroke lands in it unasked.
-                if AppDelegate.shared?.workspaceContainingPanel(panelId: panel)?.workspace.focusedPanelId == panel,
+                // only while the operator is still in the file they clicked
+                // in (its window key, focus inside it), so no keystroke lands
+                // in it unasked.
+                if operatorStillHere(),
+                   AppDelegate.shared?.workspaceContainingPanel(panelId: panel)?.workspace.focusedPanelId == panel,
                    let ws = AppDelegate.shared?.workspaceContainingPanel(panelId: outcome.panel)?.workspace {
                     ws.focusPanel(outcome.panel)
                 }

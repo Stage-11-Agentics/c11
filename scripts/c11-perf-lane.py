@@ -351,6 +351,9 @@ def run_once(root: Path, ref: str, force: bool = False) -> int:
         env = os.environ.copy()
         env["DEVELOPER_DIR"] = DEVELOPER_DIR
         env["C11_PERF_LANE"] = "1"
+        # xcodebuild hands the test runner only TEST_RUNNER_-prefixed variables;
+        # without it every benchmark skips and the run executes zero tests.
+        env["TEST_RUNNER_C11_PERF_LANE"] = "1"
         env["C11_ATLAS_SLOT_RECORD_PATH"] = str(slot_record)
         env["PATH"] = ":".join((str(Path.home() / "zig-0.15.2"), "/opt/homebrew/bin", "/usr/bin", "/bin"))
         env.pop("C11_BUILD_LOCK", None)

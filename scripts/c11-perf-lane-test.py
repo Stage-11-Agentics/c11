@@ -112,6 +112,8 @@ class PerfLaneTests(unittest.TestCase):
             metrics = {name: {"sample": 1} for name, _selector, _pattern in perf.BENCHMARKS}
 
             def run_slot_runner(*_args, **kwargs):
+                self.assertEqual(kwargs["env"].get("TEST_RUNNER_C11_PERF_LANE"), "1",
+                                 "the benchmarks read the flag inside the test runner")
                 kwargs["stdout"].write("[atlas-slots] acquired slot=2 load=normal tag=c11-perf-lane\n")
                 kwargs["stdout"].flush()
                 return object()

@@ -388,6 +388,8 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
     func drainObserverQueueForTesting() { queue.sync {}; queue.sync {} }
     /// Runs in a snapshot's or refresh's loop after each shard is absorbed, before the next.
     var afterAbsorbForTesting: ((Int) -> Void)?
+    /// Runs on the observer queue after it absorbed a shard's change, before it publishes the view.
+    var beforeObserverPublishForTesting: ((Int) -> Void)?
     #endif
 
     func shard(_ index: Int) -> HCShard? { byIndex[index] }
@@ -869,6 +871,9 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
         settleTargets(on: index)
         guard let merged else { return }
         announceStarted()
+        #if DEBUG
+        beforeObserverPublishForTesting?(index)
+        #endif
         lock.lock(); publishLocked(merged); lock.unlock()
     }
 

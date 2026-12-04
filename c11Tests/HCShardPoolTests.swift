@@ -1643,6 +1643,50 @@ final class HCShardPoolTests: XCTestCase {
         XCTAssertEqual(offered.first?.panelBindings[second], secondKey, "the feed holds it too")
     }
 
+    /// The feed keeps the newest merged view: an older view the observer built
+    /// before a snapshot published a newer one is not published over it.
+    func testTheObserversOlderViewNeverReplacesASnapshotsNewerOne() async throws {
+        let shards = fakes()
+        let first = UUID(), second = UUID()
+        let placement = HCShardPlacement()
+        placement.seed(panel: first, home: 0)
+        placement.seed(panel: second, home: 1)
+        let pool = try makePool(shards, placement: placement)
+        _ = await settled(pool)
+        // The observer absorbs shard 1's change and is held before it publishes that view.
+        let held = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let holding = HCShardPoolTestFlag()
+        pool.beforeObserverPublishForTesting = { index in
+            guard index == 1, holding.set() else { return }
+            held.signal()
+            _ = release.wait(timeout: .now() + 10)
+        }
+        let secondKey = await shards[1].seedLive(panel: second)
+        await shards[1].bind(second, secondKey)
+        XCTAssertEqual(held.wait(timeout: .now() + 10), .success, "the observer absorbed shard 1")
+        // Shard 0 changes while the observer is held; a snapshot absorbs it and publishes the newer view.
+        let firstKey = await shards[0].seedLive(panel: first)
+        await shards[0].bind(first, firstKey)
+        let merged = await pool.snapshot()
+        XCTAssertEqual(merged.panelBindings[first], firstKey)
+        XCTAssertEqual(merged.panelBindings[second], secondKey)
+        release.signal()
+        pool.drainObserverQueueForTesting()
+        pool.beforeObserverPublishForTesting = nil
+
+        let current = expectation(description: "the feed offers its current view")
+        current.assertForOverFulfill = false
+        let offered = HCShardPoolTestBox()
+        let observation = pool.observe(on: DispatchQueue(label: "shard-pool-feed-test")) { snapshot in
+            offered.keepFirst(snapshot)
+            current.fulfill()
+        }
+        defer { observation.cancel() }
+        await fulfillment(of: [current], timeout: 10)
+        XCTAssertEqual(offered.first?.panelBindings[first], firstKey, "the observer's older view did not replace it")
+        XCTAssertEqual(offered.first?.panelBindings[second], secondKey)
+    }
+
     /// 3: a saved session this app does not have is never guessed as S0; the
     /// panel stays unresolved until a shard reports its key's core.
     func testAnUnknownShardIsUnresolvedUntilAShardReportsIt() async throws {

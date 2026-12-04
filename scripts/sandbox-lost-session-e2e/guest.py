@@ -134,9 +134,10 @@ while True:
         to, _, body = rest.partition(" ")
         r = subprocess.run([CLI, "mailbox", "send", "--to", to, "--topic", "e2e.ping", "--body", body],
                            capture_output=True, text=True, timeout=30)
-        log({"event": "send", "to": to, "rc": r.returncode, "out": (r.stdout + r.stderr)[-600:]})
+        log({"event": "send", "to": to, "rc": r.returncode, "out": (r.stdout + r.stderr)[-2000:]})
     elif word == "E2E-RECV":
-        r = subprocess.run([CLI, "mailbox", "recv"], capture_output=True, text=True, timeout=30)
+        # A tool call's stdout is a pipe, so the drain needs --ack.
+        r = subprocess.run([CLI, "mailbox", "recv", "--ack"], capture_output=True, text=True, timeout=30)
         log({"event": "recv", "rc": r.returncode, "out": (r.stdout + r.stderr)[-2000:]})
 '''
 
@@ -369,7 +370,7 @@ def main(argv):
     stray = read(p)
     check("B4b_mail_to_the_address_reaches_the_hand_resumed_panel_only", reached and not stray, "red",
           reached_by_hand=reached, reached_the_panel_it_left=stray, send_rc=sent.get("rc"),
-          send=(sent.get("out") or "").strip()[-200:])
+          send=(sent.get("out") or "").strip()[-700:])
 
     print("--- one panel claims another's live address", flush=True)
     claim = set_key(meta, hand, "mailbox.address", panels["lead"]["address"])

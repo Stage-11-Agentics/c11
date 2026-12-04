@@ -313,8 +313,9 @@ final class HCInputReadyQueue {
             }
             Task {
                 let receipt = await attachment.screenCurrent(after: revision)
-                timer.cancel()
+                // Answer first: a cancelled timer wakes at once and would answer false.
                 once.resume(receipt != nil)
+                timer.cancel()
             }
         }
     }

@@ -121,6 +121,18 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
         return panel
     }
 
+    /// Until `session` has taken `count` lookups (a 10 s backstop); the count it saw.
+    @MainActor
+    private func lookups(_ session: ScriptedSession, reach count: Int) async -> Int {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        var seen = await session.resolveCalls
+        while seen < count, ContinuousClock.now < deadline {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+            seen = await session.resolveCalls
+        }
+        return seen
+    }
+
     private var rows: [[String: Any]] { recorder.jsonObject()["panels"] as? [[String: Any]] ?? [] }
     private func row(_ panelID: UUID) -> [String: Any]? { rows.first { $0["panel_id"] as? String == panelID.uuidString } }
     private func count(_ needle: String) -> Int { recorder.logText().components(separatedBy: needle).count - 1 }
@@ -179,8 +191,7 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
         let first = HCRevision(connectionGeneration: 1, sequence: 2)
         let ready = HCInventorySnapshot(readiness: .ready(first), revision: first)
         panel.receiveInventory(ready)
-        for _ in 0..<100 { await Task.yield() }
-        let once = await session.resolveCalls
+        let once = await lookups(session, reach: 1)
         XCTAssertEqual(once, 1)
         // HCManagedSession.resolve republishes its current snapshot. That is
         // not new evidence and must not feed another resolve back into itself.
@@ -190,13 +201,11 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
         XCTAssertEqual(unchanged, once)
         let next = HCRevision(connectionGeneration: 1, sequence: 3)
         panel.receiveInventory(HCInventorySnapshot(readiness: .ready(next), revision: next))
-        for _ in 0..<100 { await Task.yield() }
-        let changed = await session.resolveCalls
+        let changed = await lookups(session, reach: once + 1)
         XCTAssertEqual(changed, once + 1, "a real inventory change still retries the lookup")
         panel.receiveInventory(HCInventorySnapshot(readiness: .ready(next), revision: next,
             source: HCShardID(index: 1)))
-        for _ in 0..<100 { await Task.yield() }
-        let anotherShard = await session.resolveCalls
+        let anotherShard = await lookups(session, reach: changed + 1)
         XCTAssertEqual(anotherShard, changed + 1, "identical revisions in different shards are different evidence")
         panel.detachSurface()
     }
@@ -209,18 +218,19 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
         await session.holdResolution()
         let panel = makePanel(identity: identity, session: session)
         panel.beginHiddenResolution()
-        for _ in 0..<100 { await Task.yield() }
+        let first = await lookups(session, reach: 1)
+        XCTAssertEqual(first, 1, "the first lookup is held in the session")
         let record = HCTerminalRecord(key: key, state: .running, pid: 41)
         await session.script(resolved: .live(record))
         let revision = HCRevision(connectionGeneration: 1, sequence: 2)
         let ready = HCInventorySnapshot(readiness: .ready(revision), revision: revision, records: [key: record])
         panel.receiveInventory(ready)
         panel.receiveInventory(ready)
-        for _ in 0..<100 { await Task.yield() }
+        for _ in 0..<100 { await Task.yield() }   // room for a wrongly started second lookup
         let callsWhileHeld = await session.resolveCalls
         XCTAssertEqual(callsWhileHeld, 1, "ready updates join the current lookup")
         await session.releaseResolution()
-        for _ in 0..<100 { await Task.yield() }
+        await eventually { panel.identity.key == self.key } // two lookups, each a round trip to the session
         XCTAssertEqual(panel.identity.key, key, "the ready update must still get a lookup after the pending answer")
         let calls = await session.resolveCalls, maximum = await session.maximumActiveResolves
         XCTAssertEqual(calls, 2)
@@ -234,13 +244,13 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
 
     @MainActor
     func testKeylessRestoreReconcilesWhenInventoryBecomesReadyAfterFirstLookup() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let identity = HCPanelIdentity(panelID: UUID(), creationID: UUID(), origin: .restored)
         let session = ScriptedSession()
         await session.script(resolved: .unresolved(identity, .inventoryPending))
         let panel = makePanel(identity: identity, session: session)
         panel.beginHiddenResolution()
-        for _ in 0..<100 { await Task.yield() }
+        // The first lookup has answered and logged before the inventory arrives.
+        await eventually { self.recorder.logText().contains("phase=resolve outcome=inventory_pending") }
         let initialCalls = await session.resolveCalls
         XCTAssertEqual(initialCalls, 1)
         XCTAssertNil(panel.identity.key)
@@ -252,7 +262,7 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
         let revision = HCRevision(connectionGeneration: 1, sequence: 2)
         panel.receiveInventory(HCInventorySnapshot(readiness: .ready(revision),
             revision: revision, records: [key: record]))
-        for _ in 0..<100 { await Task.yield() }
+        await eventually { panel.identity.key == self.key }
         XCTAssertEqual(panel.identity.key, key, "a pending first lookup must not strand a keyless restore")
         guard case .live = panel.lifecycle else { return XCTFail("restore never reconciled") }
         let creations = await session.createCalls

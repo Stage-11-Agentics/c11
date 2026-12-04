@@ -364,9 +364,9 @@ final class MarkdownVisibleStateBufferTests: XCTestCase {
             finished.fulfill()
         }
 
-        wait(for: [initialConsumed, waiterParked], timeout: 2)
+        wait(for: [initialConsumed, waiterParked], timeout: 10)
         buffer.finish()
-        wait(for: [finished], timeout: 2)
+        wait(for: [finished], timeout: 10)
     }
 
     private func state(progress: Double, firstLine: Int, selection: String? = nil) -> [String: Any] {

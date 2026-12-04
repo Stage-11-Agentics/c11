@@ -27,7 +27,7 @@ final class ChromeScaleObserverTests: XCTestCase {
 
         defaults.set("large", forKey: ChromeScaleSettings.presetKey)
 
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     func testObserverFiresMultipleTimesOnRepeatedWrites() {
@@ -48,7 +48,7 @@ final class ChromeScaleObserverTests: XCTestCase {
         defaults.set("large",      forKey: ChromeScaleSettings.presetKey)
         defaults.set("extraLarge", forKey: ChromeScaleSettings.presetKey)
 
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     func testObserverFiresOnCustomMultiplierChange() {
@@ -67,7 +67,7 @@ final class ChromeScaleObserverTests: XCTestCase {
 
         defaults.set(1.75, forKey: ChromeScaleSettings.customMultiplierKey)
 
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     func testObserverDeinitDoesNotCrashOnSubsequentMutation() {

@@ -346,14 +346,18 @@ final class StartupConversationAuditTests: XCTestCase {
         let delay: TimeInterval
         let preset: [ScrapeCandidate]
         let failure: ScrapeCollectionFailure?
+        /// When set, a collection also waits for the test to signal it (a 30 s backstop).
+        let release: DispatchSemaphore?
         private let lock = NSLock()
         private var collections = 0
 
-        init(kind: String, delay: TimeInterval, preset: [ScrapeCandidate] = [], failure: ScrapeCollectionFailure? = nil) {
+        init(kind: String, delay: TimeInterval, preset: [ScrapeCandidate] = [], failure: ScrapeCollectionFailure? = nil,
+             release: DispatchSemaphore? = nil) {
             self.kind = kind
             self.delay = delay
             self.preset = preset
             self.failure = failure
+            self.release = release
         }
 
         var collectionCount: Int {
@@ -372,6 +376,7 @@ final class StartupConversationAuditTests: XCTestCase {
             collections += 1
             lock.unlock()
             Thread.sleep(forTimeInterval: delay)
+            if let release { _ = release.wait(timeout: .now() + 30) }
             if let failure { return .failure(failure) }
             return .success(Array(preset.prefix(maxCandidates)))
         }
@@ -681,10 +686,13 @@ final class StartupConversationAuditTests: XCTestCase {
         let panels = causal + [resolvable, unresolvable]
         let fs = filesystem(for: panels, extraCodexIds: [lateId])
         let claudeScraper = SlowScraper(kind: "claude-code", delay: 3.0)
-        let codexScraper = SlowScraper(kind: "codex", delay: 1.5, preset: [
+        // The Codex scrape finishes only when the test releases it, after
+        // classification: an exact "still running", whatever the host's load.
+        let codexRelease = DispatchSemaphore(value: 0)
+        let codexScraper = SlowScraper(kind: "codex", delay: 0, preset: [
             ScrapeCandidate(id: lateId, filePath: "/Users/test/.codex/sessions/2026/10/21/x-\(lateId).jsonl",
                             mtime: Date(), size: 4096, cwd: resolvable.cwd),
-        ])
+        ], release: codexRelease)
         let store = ConversationStore()
         let report = ReportBox()
         let audit = StartupConversationAudit()
@@ -697,7 +705,8 @@ final class StartupConversationAuditTests: XCTestCase {
         let conversations = await store.snapshot()
         let classifiedAfter = Date().timeIntervalSince(start)
 
-        XCTAssertLessThan(classifiedAfter, 1.0, "classification must not wait on a scrape")
+        // A classification that waited on the held scrape would cross this backstop.
+        XCTAssertLessThan(classifiedAfter, 10, "classification must not wait on a scrape")
         XCTAssertNil(report.value, "the scrape is still running")
         for panel in causal {
             XCTAssertTrue(isCommand(decision(panel, in: conversations, mode: .dirty)),
@@ -709,6 +718,7 @@ final class StartupConversationAuditTests: XCTestCase {
         )
         XCTAssertNil(classification.scrapes["claude-code"], "no Claude panel needs a scrape")
 
+        codexRelease.signal()
         let finished = await audit.awaitReport()
         let settled = await store.snapshot()
         XCTAssertEqual(claudeScraper.collectionCount, 0)

@@ -8,6 +8,10 @@ import XCTest
 
 final class StdinHandlerFormattingTests: XCTestCase {
 
+    /// For writers that answer at once: running one on main can take a loaded
+    /// host longer than the 500 ms default, so these wait up to 10 s.
+    private static let answeringWriterBound: Duration = .seconds(10)
+
     func testDefaultDeliveryTimeoutIs500Milliseconds() {
         XCTAssertEqual(StdinMailboxHandler.defaultTimeout, .milliseconds(500))
     }
@@ -150,7 +154,7 @@ final class StdinHandlerFormattingTests: XCTestCase {
         )
         let handler = StdinMailboxHandler(writer: { _, _, _, bytes in
             .ok(bytes: bytes.utf8.count)
-        })
+        }, timeout: Self.answeringWriterBound)
         let surfaceId = UUID()
         let result = await handler.deliver(
             envelope: envelope,
@@ -173,7 +177,7 @@ final class StdinHandlerFormattingTests: XCTestCase {
         )
         let handler = StdinMailboxHandler(writer: { _, _, _, bytes in
             .buffered(bytes: bytes.utf8.count)
-        })
+        }, timeout: Self.answeringWriterBound)
         let result = await handler.deliver(
             envelope: envelope,
             to: UUID(),
@@ -216,7 +220,7 @@ final class StdinHandlerFormattingTests: XCTestCase {
         let handler = StdinMailboxHandler(writer: { _, envelopeId, recipientName, bytes in
             captured.set(id: envelopeId, recipient: recipientName)
             return .ok(bytes: bytes.utf8.count)
-        })
+        }, timeout: Self.answeringWriterBound)
         _ = await handler.deliver(
             envelope: envelope,
             to: UUID(),
@@ -234,7 +238,7 @@ final class StdinHandlerFormattingTests: XCTestCase {
             id: "01K3A2B7X8PQRTVWYZ0123456J",
             ts: "2026-04-23T10:15:42Z"
         )
-        let handler = StdinMailboxHandler(writer: { _, _, _, _ in .surfaceNotFound })
+        let handler = StdinMailboxHandler(writer: { _, _, _, _ in .surfaceNotFound }, timeout: Self.answeringWriterBound)
         let result = await handler.deliver(
             envelope: envelope,
             to: UUID(),
@@ -251,10 +255,12 @@ final class StdinHandlerFormattingTests: XCTestCase {
             id: "01K3A2B7X8PQRTVWYZ0123456J",
             ts: "2026-04-23T10:15:42Z"
         )
+        // The writer hangs until the test has deliver's answer (a 30 s
+        // backstop), so it cannot answer first on a loaded host.
+        let release = DispatchSemaphore(value: 0)
         let handler = StdinMailboxHandler(
             writer: { _, _, _, _ in
-                // Simulate a hang that exceeds the timeout deadline.
-                Thread.sleep(forTimeInterval: 0.6)
+                _ = release.wait(timeout: .now() + 30)
                 return .ok(bytes: 0)
             },
             timeout: .milliseconds(50)
@@ -264,6 +270,7 @@ final class StdinHandlerFormattingTests: XCTestCase {
             to: UUID(),
             panelName: "watcher"
         )
+        release.signal()
         XCTAssertEqual(result.outcome, .timeout)
     }
 
@@ -287,12 +294,14 @@ final class StdinHandlerFormattingTests: XCTestCase {
             ts: "2026-04-23T10:15:42Z"
         )
 
-        // The writer is dispatched on MainActor. Keep it blocked longer than
-        // the elapsed-time ceiling so a task-group race that waits for its
-        // children cannot pass this test.
+        // The writer is dispatched on MainActor. It stays blocked until the
+        // test has deliver's answer (a 30 s backstop, past the 10 s elapsed
+        // ceiling), so a task-group race that waits for its children cannot
+        // pass this test, however loaded the host.
+        let release = DispatchSemaphore(value: 0)
         let handler = StdinMailboxHandler(
             writer: { _, _, _, _ in
-                Thread.sleep(forTimeInterval: 0.8)
+                _ = release.wait(timeout: .now() + 30)
                 return .ok(bytes: 0)
             },
             timeout: .milliseconds(100)
@@ -305,6 +314,7 @@ final class StdinHandlerFormattingTests: XCTestCase {
             panelName: "watcher"
         )
         let elapsed = Date().timeIntervalSince(start)
+        release.signal()
 
         XCTAssertEqual(
             result.outcome,
@@ -314,7 +324,7 @@ final class StdinHandlerFormattingTests: XCTestCase {
 
         XCTAssertLessThan(
             elapsed,
-            0.5,
+            10,
             "deliver must report timeout without waiting for an unbounded writer (elapsed=\(elapsed)s)"
         )
     }

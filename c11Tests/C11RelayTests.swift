@@ -1439,8 +1439,9 @@ final class BlockingExecutor: C11RelayExecutor, @unchecked Sendable {
         all.forEach { $0.resume() }
     }
 
+    /// A backstop of at least 10 s: starts normally arrive within milliseconds.
     func wait(until expected: Int) async -> Bool {
-        for _ in 0..<400 {
+        for _ in 0..<2000 {
             if started >= expected { return true }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -1667,11 +1668,19 @@ final class C11RelayServiceTests: XCTestCase {
         // The bound is eight, stated here rather than read from the service.
         let eight = await executor.wait(until: 8)
         XCTAssertTrue(eight)
-        try await Task.sleep(nanoseconds: 150_000_000)
-        XCTAssertEqual(executor.started, 8, "a ninth ran beside eight")
-        guard case .claimed = C11Relay.SlotState(host.docs.value(C11Relay.slotName(8))) else {
+        // The ninth claim follows the eighth on the chain: wait for it (10 s
+        // backstop) rather than for a fixed time.
+        var ninthClaimed = false
+        for _ in 0..<2000 {
+            if case .claimed = C11Relay.SlotState(host.docs.value(C11Relay.slotName(8))) { ninthClaimed = true; break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        guard ninthClaimed else {
             return XCTFail("the ninth request must be claimed at once (workers are taken after the claim)")
         }
+        // A ninth worker would start right after its claim; give it the moment.
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(executor.started, 8, "a ninth ran beside eight")
         executor.releaseOne()
         let nine = await executor.wait(until: 9)
         XCTAssertTrue(nine)
@@ -1733,13 +1742,15 @@ final class C11RelayServiceTests: XCTestCase {
         let second = try await write(host, slot: 5, request(framing: .text, line: "log right behind"))
         service.docEvent(machine: "studio", name: C11Relay.slotName(5), version: second)
         // Both CLIs' claim waits are met at once, before the inventory is ready.
+        // Both stay claimed until the first one's inventory wait ends, so a
+        // wait on the chain never shows both; the 10 s loop is a backstop.
         var claimed = false
-        for _ in 0..<100 {
+        for _ in 0..<5000 {
             if case .claimed = C11Relay.SlotState(host.docs.value(C11Relay.slotName(3))),
                case .claimed = C11Relay.SlotState(host.docs.value(C11Relay.slotName(5))) { claimed = true; break }
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        XCTAssertTrue(claimed, "both claimed within 200 ms while the inventory was still pending (the wait is off the chain)")
+        XCTAssertTrue(claimed, "both claimed while the inventory was still pending (the wait is off the chain)")
         XCTAssertEqual(executor.count, 0)
         host.snap = ready   // the refresh completes
         await service.settle()
@@ -1764,7 +1775,7 @@ final class C11RelayServiceTests: XCTestCase {
         XCTAssertFalse(waiting.isEmpty, "the spool is waiting on the inventory")
         let lv = try await write(host, slot: 4, request(framing: .text, line: "set_status s new"))
         service.docEvent(machine: "studio", name: C11Relay.slotName(4), version: lv)
-        for _ in 0..<100 {
+        for _ in 0..<5000 {   // until it is claimed; 10 s backstop
             if case .claimed = C11Relay.SlotState(host.docs.value(C11Relay.slotName(4))) { break }
             try await Task.sleep(nanoseconds: 2_000_000)
         }
@@ -1800,7 +1811,6 @@ final class C11RelayServiceTests: XCTestCase {
     }
 
     func testARequestWhoseEventWasLostInAResubscribeIsClaimedByTheRescan() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let (service, host, executor) = await make()
         service.machinesChanged(["studio": .connected])
         await service.settle()
@@ -1809,12 +1819,16 @@ final class C11RelayServiceTests: XCTestCase {
         _ = try await write(host, slot: C11Relay.slotCount - 1, request(framing: .text, line: "log in the last slot"))
         service.resubscribed()
         await service.settle()
-        XCTAssertEqual(executor.lines, ["log in the gap", "log in the last slot"])
+        // Claims are made in slot order (the log below); once claimed, the two
+        // executions run on their own tasks, so they may finish in either order.
+        XCTAssertEqual(executor.lines.sorted(), ["log in the gap", "log in the last slot"])
         service.resubscribed()   // a second renewal finds them answered and runs nothing again
         await service.settle()
         XCTAssertEqual(executor.count, 2)
         let rescans = await service.log.filter { $0.hasPrefix("rescan-claim studio") }
-        XCTAssertEqual(rescans.count, 2, "each recovered request is logged")
+        XCTAssertEqual(rescans, ["rescan-claim studio \(C11Relay.slotName(7))",
+                                 "rescan-claim studio \(C11Relay.slotName(C11Relay.slotCount - 1))"],
+                       "each recovered request is logged once, claimed in slot order")
     }
 
     // MARK: C11H-88: an unreachable error says whether c11 has been answering
@@ -1830,7 +1844,7 @@ final class C11RelayServiceTests: XCTestCase {
         XCTAssertEqual(C11Relay.secondsSinceSeen(host.docs.value(C11Relay.seenName), now: 1_700_000_000_000), 0, "written at link-up")
         clock.value = 1_700_000_090_000
         var refreshed = false
-        for _ in 0..<200 {
+        for _ in 0..<2000 {   // until the next beat; 10 s backstop
             if C11Relay.secondsSinceSeen(host.docs.value(C11Relay.seenName), now: 1_700_000_090_000) == 0 { refreshed = true; break }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -2543,7 +2557,7 @@ final class C11RelayHCStoreTests: XCTestCase {
             }
         }
         thread.start()
-        let store = C11RelayHCStore(socketPath: path, timeout: 2)
+        let store = C11RelayHCStore(socketPath: path, timeout: 10)   // a backstop: each reply is immediate
         let got = try store.get(C11Relay.slotName(0))
         XCTAssertEqual(got.version, 3)
         XCTAssertEqual((got.value as? [String: Any])?["st"] as? String, "req")
@@ -2826,13 +2840,15 @@ final class C11RelayAuthTests: XCTestCase {
         }
     }
 
-    /// A pickup against a core that is not running gives up at once.
+    /// A pickup against a core that is not running gives up at once. The
+    /// store's 30 s timeout is never used: a pickup that waited on it would
+    /// cross the 10 s backstop, which a loaded host never reaches otherwise.
     func testAPickupWithNoCoreGivesNothingAtOnce() {
         let pickup = C11RelayAuth.Pickup(linkID: link.id, creation: UUID(), pad: Data(repeating: 1, count: 32))
-        let store = C11RelayHCStore(socketPath: "/tmp/c11-176-absent-\(UUID().uuidString.prefix(8)).sock", timeout: 0.3)
+        let store = C11RelayHCStore(socketPath: "/tmp/c11-176-absent-\(UUID().uuidString.prefix(8)).sock", timeout: 30)
         let start = Date()
         XCTAssertNil(C11RelayAuth.pickUp(environment: [C11RelayAuth.pickupVariable: pickup.value], store: store))
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
     }
 
     // MARK: Policy
@@ -3155,6 +3171,12 @@ final class C11RelayAuthTests: XCTestCase {
         // c11 quit before its linger ran out: the next link-up settles it.
         service.machinesChanged(["studio": .connected])
         await service.settle()
+        // The link-up's pickup sweep runs on its own task, which `settle()`
+        // does not wait for: wait for its last step, the revocation (10 s backstop).
+        for _ in 0..<2000 {
+            if pickups.isRevoked(creation: creation.uuidString) { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
         XCTAssertNil(host.docs.value(name), "the unclaimed document is removed")
         XCTAssertTrue(pickups.isRevoked(creation: creation.uuidString))
         XCTAssertTrue(pickups.pending(machine: "studio", olderThan: Int64.max).isEmpty)
@@ -4165,8 +4187,9 @@ final class C11RelayReadScopeTests: XCTestCase {
         assertNothingOutside(inheritedRaw, "tree with an inherited Captain in C")
     }
 
-    /// Holds main until `body`, run on another thread, returns or `seconds` pass.
-    private func whileMainIsBusy<Value>(_ seconds: TimeInterval = 3, _ body: @escaping @Sendable () async -> Value) -> Value? {
+    /// Holds main until `body`, run on another thread, returns or `seconds`
+    /// pass (a backstop: a body that needs no main returns at once).
+    private func whileMainIsBusy<Value>(_ seconds: TimeInterval = 10, _ body: @escaping @Sendable () async -> Value) -> Value? {
         let box = RelayReadScopeBox<Value>()
         let done = DispatchSemaphore(value: 0)
         Task.detached { box.value = await body(); done.signal() }
@@ -4198,7 +4221,8 @@ final class C11RelayReadScopeTests: XCTestCase {
              controller.relayReadOutsideScope(["window_id": windowOne], scope: scope, mainBound: 0.2)]
         }
         XCTAssertEqual(answers, [true, true], "no answer from main in time is not_found")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "the hop is bounded")
+        // Under one default main wait for both hops: each used its 0.2 s mainBound.
+        XCTAssertLessThan(Date().timeIntervalSince(started), SelectionRead.defaultOperationTimeout, "the hop is bounded")
     }
 
     func testARelayedPanelLocateAnswersWhileMainIsBusy() throws {

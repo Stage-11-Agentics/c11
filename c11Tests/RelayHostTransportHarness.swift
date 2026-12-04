@@ -73,8 +73,14 @@ final class RelayTestNetwork: @unchecked Sendable {
     /// Runs once on the pump thread at the start of the next slot scan.
     private var slotScanGate: (() -> Void)?
 
-    /// The relay's claim bound, at the bottom of its allowed range.
-    let claimMilliseconds = C11Relay.claimMillisecondsRange.lowerBound
+    /// The relay's claim bound toward a silent peer, at the bottom of its
+    /// allowed range: the cancel at this deadline is what such a send measures.
+    /// A test that needs the silent peer to see (park) the request first raises
+    /// it, since the pump must scan the slot before the client withdraws it.
+    var claimMilliseconds = C11Relay.claimMillisecondsRange.lowerBound
+    /// Toward a peer that claims, the top of the range: a backstop a loaded
+    /// host's descheduled pump never meets, since the claim ends the wait.
+    let answeringClaimMilliseconds = C11Relay.claimMillisecondsRange.upperBound
     var tamper: (@Sendable (inout Data, inout Data?) -> Void)?
     var receiverRefusal: HostTransportRefusal?
     var holdLimit = HostTransportBounds.maximumHeldEnvelopes
@@ -126,6 +132,11 @@ final class RelayTestNetwork: @unchecked Sendable {
     func setSilent(_ host: String, _ isSilent: Bool) {
         lock.lock(); defer { lock.unlock() }
         if isSilent { silent.insert(host) } else { silent.remove(host) }
+    }
+
+    func isSilent(_ host: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return silent.contains(host)
     }
 
     /// The silent peer now tries to claim every request it saw, at the version
@@ -356,6 +367,35 @@ final class RelayTestNetwork: @unchecked Sendable {
     }
 }
 
+/// The relay client's clock for one send. Toward a silent peer it stands
+/// still until the pump has seen (parked) a new request, so the claim bound
+/// is measured from when the peer saw it: a pump descheduled past the bound
+/// on a loaded host would otherwise let the client withdraw a request the
+/// peer never saw. If nothing is parked within 10 s it runs anyway.
+private final class SilentClaimClock: @unchecked Sendable {
+    private let network: RelayTestNetwork
+    private let isSilent: Bool
+    private let lock = NSLock()
+    private let start = ProcessInfo.processInfo.systemUptime
+    private let parkedBefore: Int
+    private var seenAt: TimeInterval?
+
+    init(network: RelayTestNetwork, isSilent: Bool) {
+        self.network = network
+        self.isSilent = isSilent
+        parkedBefore = network.parkedCount
+    }
+
+    func now() -> TimeInterval {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard isSilent else { return now }
+        lock.lock(); defer { lock.unlock() }
+        if seenAt == nil, network.parkedCount > parkedBefore || now - start > 10 { seenAt = now }
+        guard let seenAt else { return start }
+        return start + (now - seenAt)
+    }
+}
+
 /// One host's endpoint: `send` and `hold` run the relay's own client.
 final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
     let host: String
@@ -368,9 +408,15 @@ final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
         self.network = network
     }
 
-    private func client(_ store: RelayMemoryDocStore) -> C11RelayClient {
-        C11RelayClient(store: store, caller: caller, claimMilliseconds: network.claimMilliseconds,
-                        sleep: { Thread.sleep(forTimeInterval: min($0, 0.0005)) })
+    /// A send toward a silent peer waits the short claim bound; toward any
+    /// other, the claim ends the wait long before the generous one.
+    private func client(_ store: RelayMemoryDocStore, toward peer: String) -> C11RelayClient {
+        let silent = network.isSilent(peer)
+        let clock = SilentClaimClock(network: network, isSilent: silent)
+        return C11RelayClient(store: store, caller: caller,
+                              claimMilliseconds: silent ? network.claimMilliseconds : network.answeringClaimMilliseconds,
+                              uptime: { clock.now() },
+                              sleep: { Thread.sleep(forTimeInterval: min($0, 0.0005)) })
     }
 
     private func blocking<T>(_ work: @escaping () -> T) async -> T {
@@ -384,10 +430,11 @@ final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
         let store = network.store(from: self.host, to: host)
         if let since = network.linkDownSince(store) { return .away(since: since) }
         guard let line = RelayTestNetwork.park(envelope, in: store) else { return .refused(.invalidEnvelope) }
-        let relayClient = client(store)
+        let relayClient = client(store, toward: host)
         return await blocking {
             do {
-                _ = try relayClient.call(line: line, framing: .json, timeout: 1)
+                // The reply ends this wait; the timeout is only a backstop.
+                _ = try relayClient.call(line: line, framing: .json, timeout: HostTransportConformanceSuite.arrivalBackstop)
                 return .delivered
             } catch let error as C11RelayCallError {
                 return Self.result(error)
@@ -404,7 +451,7 @@ final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
         if network.isHeld(envelope.id, in: store) { return .held(since: since) }
         guard network.heldCount(store) < network.holdLimit else { return .refused(.holdFull) }
         guard let line = RelayTestNetwork.park(envelope, in: store) else { return .refused(.invalidEnvelope) }
-        let relayClient = client(store)
+        let relayClient = client(store, toward: host)
         let request = C11Relay.Request(id: UUID().uuidString, at: RelayTestNetwork.wallMilliseconds(), panel: caller.panel,
                                         workspace: nil, term: caller.term, framing: .json,
                                         line: line, timeoutMilliseconds: 10_000).signed(with: RelayTestNetwork.credential)
@@ -493,6 +540,9 @@ final class RelayTestNetworkSilenceTests: XCTestCase {
         let h = RelayHostTransportHarness()
         let a = h.endpoint("studio")
         let store = h.network.store(from: "studio", to: "laptop")
+        // The first request must be parked: give the pump the whole claim range
+        // to scan it, not the short bound a descheduled pump can miss.
+        h.network.claimMilliseconds = h.network.answeringClaimMilliseconds
         func write(_ seq: UInt64) -> HostEnvelope {
             HostEnvelope(id: HostTransportTestIDs.make(), from: "id:sender", to: "c11:layer", body: Data("v".utf8),
                          state: .init(panel: UUID(), key: "metadata.title", seq: seq))

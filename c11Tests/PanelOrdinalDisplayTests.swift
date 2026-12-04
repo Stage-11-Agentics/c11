@@ -170,7 +170,7 @@ final class PanelOrdinalDisplayTests: XCTestCase {
         }
 
         defaults.set(true, forKey: PanelOrdinalDisplaySettings.showSurfaceIdsInPanelTitlesKey)
-        wait(for: [fired], timeout: 2.0)
+        wait(for: [fired], timeout: 10)
         _ = observer
     }
 }

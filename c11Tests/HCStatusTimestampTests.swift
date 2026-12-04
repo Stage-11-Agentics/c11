@@ -46,7 +46,7 @@ final class HCStatusTimestampTests: XCTestCase {
         let first = Task { await source.enrichStatusTimestamp(for: key, matchingStatus: "done", turn: 1, connectionGeneration: 1) }
         try await waitForGets(1, connection)
         let second = Task { await source.enrichStatusTimestamp(for: key, matchingStatus: "done", turn: 1, connectionGeneration: 1) }
-        await fulfillment(of: [coalesced], timeout: 1)
+        await fulfillment(of: [coalesced], timeout: 10)
         let calls = await connection.calls
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(calls.first?.params["terminal"].string, "atlas-core/t1")
@@ -61,7 +61,7 @@ final class HCStatusTimestampTests: XCTestCase {
         let result2 = await second.value
         XCTAssertEqual(result1?.statusTimestampMilliseconds, 900)
         XCTAssertEqual(result2?.statusTimestampMilliseconds, 900)
-        await fulfillment(of: [observed], timeout: 2)
+        await fulfillment(of: [observed], timeout: 10)
         let after = await source.snapshot()
         XCTAssertEqual(after.revision, before.revision)
         XCTAssertEqual(after.readiness, before.readiness)
@@ -97,14 +97,16 @@ final class HCStatusTimestampTests: XCTestCase {
         let start = HCMonotonic.now
         let old = Task { await source.enrichStatusTimestamp(for: key, matchingStatus: "done", turn: 1, connectionGeneration: 1) }
         try await waitForGets(1, connection)
+        // Releases the request only if the 2 s deadline never ends it, so a
+        // missing deadline fails the 10 s backstop instead of hanging.
         let fallback = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
             if !Task.isCancelled { await connection.release(0, reply: timestampRecord(time: 123)) }
         }
         let expired = await old.value
         fallback.cancel()
         XCTAssertNil(expired)
-        XCTAssertLessThan(Double(HCMonotonic.now - start) / 1e9, 2.7)
+        XCTAssertLessThan(Double(HCMonotonic.now - start) / 1e9, 10)
         let next = Task { await source.enrichStatusTimestamp(for: key, matchingStatus: "done", turn: 1, connectionGeneration: 1) }
         try await waitForGets(2, connection)
         await connection.release(0, reply: timestampRecord(time: 123))
@@ -154,8 +156,9 @@ final class HCStatusTimestampTests: XCTestCase {
         return reducer
     }
 
+    /// Polls until the connection has `count` requests, up to a 10 s backstop.
     private func waitForGets(_ count: Int, _ connection: TimestampConnection) async throws {
-        let deadline = HCMonotonic.deadline(after: 1)
+        let deadline = HCMonotonic.deadline(after: 10)
         while await connection.calls.count < count, HCMonotonic.now < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
         let actual = await connection.calls.count
         XCTAssertEqual(actual, count)

@@ -1334,6 +1334,7 @@ final class C11MigrationTests: XCTestCase {
     func testLivenessProbeBudgetAndWhenItRuns() throws {
         let run = home.appendingPathComponent(".local/share/c11h/run", isDirectory: true)  // c11-2.0:legacy
         try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        XCTAssertFalse(C11MigrationLaunch.coresAlive(layout), "an inventory with no sockets is dead")
         var names = ["c11h"] + (1...8).map { "c11h-s\($0)" }  // c11-2.0:legacy
         names += (1...8).map { "c11h-s\($0).holder.abcd" }  // c11-2.0:legacy
         for name in names {
@@ -1347,8 +1348,10 @@ final class C11MigrationTests: XCTestCase {
             XCTAssertEqual(bound, 0)
             close(fd)  // a socket file with nobody listening, as after a reboot
         }
-        // The shipped probe, real clock: every stale socket refuses, so the world is dead.
-        XCTAssertFalse(C11MigrationLaunch.coresAlive(layout))
+        // The shipped clock and retry wait: every stale socket refuses, so the
+        // world is dead. A 10 s deadline, not the 2 s budget, so a loaded host
+        // cannot cut this proof short; the budget is checked on the clock below.
+        XCTAssertEqual(C11MigrationLaunch.coreLiveness(layout, budget: 10), .dead)
         // The schedule on a clock only the probe's own waits advance: three full
         // passes over every socket, two 0.2 s retries, inside the budget. Load
         // cannot move this clock, so it proves the schedule, not the machine.
@@ -1406,7 +1409,7 @@ final class C11MigrationTests: XCTestCase {
                 mainServiced.fulfill()
                 releaseWorker.signal()
             }
-            XCTAssertEqual(releaseWorker.wait(timeout: .now() + 1), .success,
+            XCTAssertEqual(releaseWorker.wait(timeout: .now() + 10), .success,
                            "main must run while the migration worker is busy")
             throw FixtureError.stopped
         }) { result in
@@ -1418,7 +1421,7 @@ final class C11MigrationTests: XCTestCase {
             }
             completed.fulfill()
         }
-        await fulfillment(of: [mainServiced, completed], timeout: 3)
+        await fulfillment(of: [mainServiced, completed], timeout: 10)
     }
 
     @MainActor
@@ -1448,7 +1451,7 @@ final class C11MigrationTests: XCTestCase {
             XCTAssertEqual(writeCount, 1)
             completed.fulfill()
         }
-        await fulfillment(of: [completed], timeout: 3)
+        await fulfillment(of: [completed], timeout: 10)
     }
 
     func testMigrationGateLauncherPropagatesSpawnFailure() {

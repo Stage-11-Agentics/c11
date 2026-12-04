@@ -1001,12 +1001,12 @@ final class HCBundledCoreTests: XCTestCase {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func launch(_ c: HCLaunchConfiguration, seconds: Double = 5) async -> Error? {
+    private func launch(_ c: HCLaunchConfiguration, seconds: Double = 10) async -> Error? {
         do { _ = try await HCLauncher(verifier: HCBuildVerifier()).start(c, deadlineUptimeNanoseconds: HCMonotonic.deadline(after: seconds)); return nil }
         catch { return error }
     }
 
-    private func waitUntilGone(_ pid: pid_t, seconds: Double = 3) -> Bool {
+    private func waitUntilGone(_ pid: pid_t, seconds: Double = 10) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             if kill(pid, 0) == -1 && errno == ESRCH { return true }
@@ -1040,10 +1040,12 @@ final class HCBundledCoreTests: XCTestCase {
 
     func testACoreThatFailsBeforeAnsweringFailsTheStartAtOnce() async throws {
         let (c, out) = try fakeConfiguration(mode: "fail")
-        let started = Date()
-        let error = await launch(c, seconds: 10)
+        let deadline = HCMonotonic.deadline(after: 30)
+        var error: Error?
+        do { _ = try await HCLauncher(verifier: HCBuildVerifier()).start(c, deadlineUptimeNanoseconds: deadline) }
+        catch let caught { error = caught }
         XCTAssertEqual(error as? HCUnavailableReason, .coreUnreachable)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "a nonzero exit is not waited out to the deadline")
+        XCTAssertLessThan(HCMonotonic.now, deadline, "a nonzero exit is not waited out to the deadline")
         XCTAssertEqual(read(out, "spawns"), "x")
     }
 
@@ -1076,7 +1078,7 @@ final class HCBundledCoreTests: XCTestCase {
         addTeardownBlock { HCCoreSpawn.waitPollForTesting = nil }
         let error = await launch(c)
         XCTAssertNil(error, "a zero exit is a lost race: the launch waits for the serving core")
-        await fulfillment(of: [sawZeroExit], timeout: 1)
+        await fulfillment(of: [sawZeroExit], timeout: 10)
         XCTAssertEqual(read(out, "spawns"), "x", "exactly one spawn")
     }
 
@@ -1119,7 +1121,7 @@ final class HCBundledCoreTests: XCTestCase {
     /// Polls for a file the fake core writes. Its first `sh` start in a test
     /// process can take longer than the launch deadline on a loaded host
     /// (C11H-324: 460 ms after spawn on the build host at load 34).
-    private func waitForFile(_ out: URL, _ name: String, seconds: Double = 5) -> String {
+    private func waitForFile(_ out: URL, _ name: String, seconds: Double = 10) -> String {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             let value = read(out, name)

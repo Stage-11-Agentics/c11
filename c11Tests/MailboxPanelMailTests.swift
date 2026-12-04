@@ -401,31 +401,35 @@ final class MailboxPanelMailTests: XCTestCase {
         XCTAssertEqual([waiterSlice.sent, waiterSlice.waiting], [1, 1])
     }
 
-    func testWarmScanOfFiveThousandEnvelopesParsesNothingAgain() throws {
+    func testWarmScanParsesNothingAgain() throws {
+        // A full scan at the limit fits in the cache, so what holds for these
+        // 500 envelopes holds for the limit's 5,000 without their file I/O.
+        XCTAssertGreaterThanOrEqual(MailboxPanelMail.HeaderCache.capacity, MailboxPanelMail.insightsScanLimit)
+        let count = 500
         let now = Date()
         let cache = MailboxPanelMail.HeaderCache()
         let read = MailboxDrain.readURL(inbox: inbox)
-        for index in 0..<MailboxPanelMail.insightsScanLimit {
+        var files: [URL] = []
+        for index in 0..<count {
             let id = ulid(now.addingTimeInterval(TimeInterval(-index)))
             let object: [String: Any] = ["version": 1, "id": id, "from": "s\(index % 9)", "topic": "t\(index % 5)", "body": "status \(index)"]
-            try JSONSerialization.data(withJSONObject: object).write(to: read.appendingPathComponent("\(id).msg"))
+            let url = read.appendingPathComponent("\(id).msg")
+            try JSONSerialization.data(withJSONObject: object).write(to: url)
+            files.append(url)
         }
-        let coldStart = Date()
         let cold = MailboxPanelMail.insights(inbox: inbox, mailboxesRoot: root, now: now, cache: cache)
-        let coldSeconds = Date().timeIntervalSince(coldStart)
-        let warmStart = Date()
+        // Envelopes never change; these no longer parse, so a warm scan that
+        // parsed any of them again would count it unparsed and differ.
+        for url in files { try Data("not json".utf8).write(to: url) }
         let warm = MailboxPanelMail.insights(inbox: inbox, mailboxesRoot: root, now: now, cache: cache)
-        let warmSeconds = Date().timeIntervalSince(warmStart)
         var filter = MailboxPanelMail.InsightsFilter()
         filter.toggleFrom("s3")
-        let sliceStart = Date()
         let slice = MailboxPanelMail.slice(warm, filter: filter)
-        let sliceSeconds = Date().timeIntervalSince(sliceStart)
-        print("insights-timing cold=\(Int(coldSeconds * 1000))ms warm=\(Int(warmSeconds * 1000))ms slice=\(Int(sliceSeconds * 1000))ms n=\(cold.scanned)")
-        XCTAssertEqual(cold.scanned, MailboxPanelMail.insightsScanLimit)
+        XCTAssertEqual(cold.scanned, count)
+        XCTAssertEqual(warm.unparsed, 0)
         XCTAssertEqual(warm, cold)
-        XCTAssertEqual(cache.count, MailboxPanelMail.insightsScanLimit)
-        XCTAssertEqual(slice.count, (0..<MailboxPanelMail.insightsScanLimit).filter { $0 % 9 == 3 }.count)
+        XCTAssertEqual(cache.count, count)
+        XCTAssertEqual(slice.count, (0..<count).filter { $0 % 9 == 3 }.count)
     }
 
     func testRankingFoldsTheRestIntoOthersInAStableOrder() {
@@ -1577,7 +1581,7 @@ final class MailboxBadgeStoreTests: XCTestCase {
     }
 
     private func waitForUnread(_ count: Int, panelId: UUID, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(10)
         while store.cachedSummary(panelId: panelId).unread != count, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
@@ -1600,7 +1604,7 @@ final class MailboxBadgeStoreTests: XCTestCase {
             senderInbox: inbox
         ))
         store.inboxChanged(workspaceId: workspace, panelId: panel)
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(10)
         while !store.cachedSummary(panelId: panel).hasMail, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }

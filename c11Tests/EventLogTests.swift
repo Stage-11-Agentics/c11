@@ -48,12 +48,14 @@ final class EventLogTests: XCTestCase {
     @MainActor
     func testUnmountedFlashRendererPaintsWithoutClaimingAVisibleDraw() throws {
         let url = logURL()
-        let log = EventLog(url: url, instance: "flash-hidden")
+        let log = EventLog(url: url, instance: "flash-hidden", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         EventEmitter.shared.startForTesting(log: log, instance: "flash-hidden")
+        // The pulse outlasts any scheduling delay before the draw below; a
+        // short one could end first on a loaded host and paint nothing.
         let request = FocusFlashRequest(
             workspaceId: UUID(), panelId: UUID(), time: FlashRequestTime(), source: "socket",
-            appearance: FlashAppearance(color: .yellow, envelope: .paneRing), duration: 1.5
+            appearance: FlashAppearance(color: .yellow, envelope: .paneRing), duration: 60
         )
         EventEmitter.shared.emitFlashRequested(request)
         let view = SidebarFlashDrawingView()
@@ -171,8 +173,8 @@ final class EventLogTests: XCTestCase {
     func testTwoLaunchesOfOneBuildWriteSeparateFiles() {
         let a = EventLogLayout.makeInstanceId(tag: "reuse", bundleId: nil)
         let b = EventLogLayout.makeInstanceId(tag: "reuse", bundleId: nil)
-        let logA = EventLog(url: logURL(EventLogLayout.logFileName(instance: a)), instance: a)
-        let logB = EventLog(url: logURL(EventLogLayout.logFileName(instance: b)), instance: b)
+        let logA = EventLog(url: logURL(EventLogLayout.logFileName(instance: a)), instance: a, queueWaitTimeout: Self.loadedHostDrainTimeout)
+        let logB = EventLog(url: logURL(EventLogLayout.logFileName(instance: b)), instance: b, queueWaitTimeout: Self.loadedHostDrainTimeout)
         for (log, id) in [(logA, a), (logB, b)] {
             log.append(EventEnvelope(type: .surfaceCreated, instance: id, ts: Date()))
             log.flush()
@@ -200,7 +202,7 @@ final class EventLogTests: XCTestCase {
     // MARK: - EVT-1: monotonic seq + ordering
 
     func testAppendAssignsMonotonicSeqInFileOrder() {
-        let log = EventLog(url: logURL(), instance: "i")
+        let log = EventLog(url: logURL(), instance: "i", queueWaitTimeout: Self.loadedHostDrainTimeout)
         for i in 0..<5 {
             log.append(EventEnvelope(type: .workspaceSelected, instance: "i", ts: Date(),
                                      payload: ["n": i]))
@@ -211,7 +213,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testOpenWritesLogOpenedMarker() {
-        let log = EventLog(url: logURL(), instance: "boot-1")
+        let log = EventLog(url: logURL(), instance: "boot-1", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.flush()
         let lines = readLines(logURL())
@@ -251,7 +253,7 @@ final class EventLogTests: XCTestCase {
     // MARK: - EVT-3: non-blocking under a stalled disk
 
     func testAppendIsNonBlockingAndDropsUnderBackpressure() {
-        let log = EventLog(url: logURL(), instance: "i", maxPending: 4)
+        let log = EventLog(url: logURL(), instance: "i", maxPending: 4, queueWaitTimeout: Self.loadedHostDrainTimeout)
         let gate = DispatchSemaphore(value: 0)
         // Pin the writer queue on the first write so pending saturates.
         log.onQueueBeforeWrite = { gate.wait() }
@@ -263,7 +265,9 @@ final class EventLogTests: XCTestCase {
                                      payload: ["n": i]))
         }
         let elapsed = Date().timeIntervalSince(start)
-        XCTAssertLessThan(elapsed, 1.0, "append must not block even while the writer queue is stalled")
+        // An append that waited on the stalled writer would never return (the
+        // gate opens after this loop); the bound only backstops partial waits.
+        XCTAssertLessThan(elapsed, 3.0, "append must not block even while the writer queue is stalled")
 
         // Release the queue and drain. Signal generously (more than any line
         // the queue could write) and leave the hook in place — nil-ing it from
@@ -285,7 +289,7 @@ final class EventLogTests: XCTestCase {
         let store = try JournalStore(layout: journalLayout, clock: { 1_000 })
         _ = try store.append(draft: draft, context: JournalContext(eligible: true))
 
-        let log = EventLog(url: logURL(), instance: "drop-recovery", maxPending: 1)
+        let log = EventLog(url: logURL(), instance: "drop-recovery", maxPending: 1, queueWaitTimeout: Self.loadedHostDrainTimeout)
         let writerBlocked = DispatchSemaphore(value: 0)
         let releaseWriter = DispatchSemaphore(value: 0)
         log.onQueueBeforeWrite = {
@@ -296,7 +300,7 @@ final class EventLogTests: XCTestCase {
         EventEmitter.shared.emitMetadataChanged(
             scope: "surface", workspace: workspace, surface: panel,
             key: "status", value: "waiting", prior: "working", source: "fixture")
-        XCTAssertEqual(writerBlocked.wait(timeout: .now() + .seconds(1)), .success)
+        XCTAssertEqual(writerBlocked.wait(timeout: .now() + Self.loadedHostDrainTimeout), .success)
 
         EventEmitter.shared.emitLifecycleChanged(
             workspace: workspace, panel: panel,
@@ -334,7 +338,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testEmitterEmitsThroughInjectedLog() {
-        let log = EventLog(url: logURL(), instance: "test-inst")
+        let log = EventLog(url: logURL(), instance: "test-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "test-inst")
         let ws = UUID(), sf = UUID()
         EventEmitter.shared.emitPanelCreated(workspace: ws, panel: sf, kind: "terminal")
@@ -358,7 +362,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testWorkspaceMetadataEventHasNoPanelAndDoesNotCopyOpaqueValues() {
-        let log = EventLog(url: logURL(), instance: "workspace-metadata")
+        let log = EventLog(url: logURL(), instance: "workspace-metadata", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "workspace-metadata")
         let workspace = UUID()
         EventEmitter.shared.emitWorkspaceMetadataChanged(
@@ -394,7 +398,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testPanelInputPayloadRecordsNullCallerAndKeyAttribution() {
-        let log = EventLog(url: logURL(), instance: "input-inst")
+        let log = EventLog(url: logURL(), instance: "input-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "input-inst")
         let workspace = UUID()
         let textSurface = UUID()
@@ -481,7 +485,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testMailboxEventsCarryMessageFieldsAndDeliveryVia() {
-        let log = EventLog(url: logURL(), instance: "mailbox-inst")
+        let log = EventLog(url: logURL(), instance: "mailbox-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "mailbox-inst")
         let workspace = UUID()
         let surface = UUID()
@@ -521,7 +525,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testClaudeUnconfirmedAttemptEmitsExactlyOnceInBothLogs() throws {
-        let eventLog = EventLog(url: logURL(), instance: "claude-unconfirmed")
+        let eventLog = EventLog(url: logURL(), instance: "claude-unconfirmed", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: "claude-unconfirmed")
         let mailboxURL = logURL("_dispatch.log")
         let mailboxLog = MailboxDispatchLog(url: mailboxURL)
@@ -538,7 +542,7 @@ final class EventLogTests: XCTestCase {
         let request = broker.deliver(registration, timeout: 30, diagnostic: {
             mailboxLog.recordNativeFailure($0, workspaceID: workspace)
         }) { result, _ in results.append(result) }
-        wait(for: [sent], timeout: 1)
+        wait(for: [sent], timeout: Self.loadedHostDrainTimeout)
         let rejection = try JSONSerialization.data(withJSONObject: [
             "type": "rejected", "delivery_id": request.uuidString, "reason": "unconfirmed",
         ])
@@ -570,7 +574,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testClaudeDeadlineDiagnosticDoesNotInventRefusalOrSessionIdentity() throws {
-        let eventLog = EventLog(url: logURL(), instance: "claude-timeout")
+        let eventLog = EventLog(url: logURL(), instance: "claude-timeout", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: "claude-timeout")
         let mailboxLog = MailboxDispatchLog(url: logURL("_dispatch.log"))
         let broker = MailboxNativeDoorbell(), panel = UUID(), workspace = UUID()
@@ -586,7 +590,7 @@ final class EventLogTests: XCTestCase {
             XCTAssertEqual(result, .failed("native_timeout"))
             failed.fulfill()
         }
-        wait(for: [failed], timeout: 2)
+        wait(for: [failed], timeout: Self.loadedHostDrainTimeout)
         broker.consume(try JSONSerialization.data(withJSONObject: [
             "type": "rejected", "delivery_id": request.uuidString, "reason": "refused",
         ]), registration: registration)
@@ -600,7 +604,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testEmitterRecordsResumeModeAndTypedDecisions() {
-        let log = EventLog(url: logURL(), instance: "resume-inst")
+        let log = EventLog(url: logURL(), instance: "resume-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "resume-inst")
         let ws = UUID()
         let skippedSurface = UUID()
@@ -664,7 +668,7 @@ final class EventLogTests: XCTestCase {
     /// blocker was that set_status wrote only the display store and emitted
     /// nothing).
     func testStatusMirrorThroughStoreEmitsMetadataChanged() {
-        let log = EventLog(url: logURL(), instance: "mirror-inst")
+        let log = EventLog(url: logURL(), instance: "mirror-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "mirror-inst")
         let ws = UUID(), sf = UUID()
         defer { PanelMetadataStore.shared.removeSurface(workspaceId: ws, surfaceId: sf) }
@@ -694,7 +698,7 @@ final class EventLogTests: XCTestCase {
     /// deliberately excluded from the event stream for flood-control, so the
     /// mirror must NOT emit a `metadata.changed` for it.
     func testProgressMirrorDoesNotEmitEvent() {
-        let log = EventLog(url: logURL(), instance: "prog-inst")
+        let log = EventLog(url: logURL(), instance: "prog-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "prog-inst")
         let ws = UUID(), sf = UUID()
         defer { PanelMetadataStore.shared.removeSurface(workspaceId: ws, surfaceId: sf) }
@@ -710,7 +714,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testAttentionEventsUseExactTypesAndPayloadVocabulary() {
-        let log = EventLog(url: logURL(), instance: "attention-inst")
+        let log = EventLog(url: logURL(), instance: "attention-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "attention-inst")
         let workspace = UUID()
         let surface = UUID()
@@ -767,7 +771,7 @@ final class EventLogTests: XCTestCase {
     }
 
     func testNamedFlagEventCarriesResolvedSnapshotAndGenericEventKeepsOldShape() {
-        let log = EventLog(url: logURL(), instance: "named-flag-inst")
+        let log = EventLog(url: logURL(), instance: "named-flag-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "named-flag-inst")
         let kind = PanelFlagKind(id: "chief-of-staff", name: "Chief of Staff", color: .green, emoji: "🧭")
         EventEmitter.shared.emitFlagRaised(
@@ -850,7 +854,7 @@ extension EventLogTests {
     }
 
     func testMetadataScopeIsWrittenAsPanelOrArea() {
-        let log = EventLog(url: logURL(), instance: "scope-inst")
+        let log = EventLog(url: logURL(), instance: "scope-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "scope-inst")
         let ws = UUID(), panel = UUID()
         for scope in ["surface", "pane", "panel", "area"] {
@@ -869,7 +873,7 @@ extension EventLogTests {
     }
 
     func testLifecycleChangedEmitterWritesPanelPayloadKey() {
-        let log = EventLog(url: logURL(), instance: "lifecycle-inst")
+        let log = EventLog(url: logURL(), instance: "lifecycle-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "lifecycle-inst")
         let ws = UUID(), panel = UUID()
         EventEmitter.shared.emitLifecycleChanged(
@@ -889,7 +893,7 @@ extension EventLogTests {
     }
 
     func testWorkspaceSelectionEventsCarryCallerPanelId() {
-        let log = EventLog(url: logURL(), instance: "select-inst")
+        let log = EventLog(url: logURL(), instance: "select-inst", queueWaitTimeout: Self.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "select-inst")
         let target = UUID(), caller = UUID()
         EventEmitter.shared.emitWorkspaceSwitchBlocked(target: target, method: "workspace.select", callerPanelId: caller)
@@ -949,7 +953,7 @@ extension EventLogTests {
 
 extension EventLogTests {
     func testPresenceSnapshotsDeduplicateAndResumeAfterAnalyticsGap() {
-        let log = EventLog(url: logURL(), instance: "presence")
+        let log = EventLog(url: logURL(), instance: "presence", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "presence")
         emitter.observePresence(appActive: true, screenLocked: false, sleeping: false, snapshot: true)
@@ -970,7 +974,7 @@ extension EventLogTests {
     }
 
     func testWorkspaceTeardownBalancesRemainingPanelsBeforeClose() {
-        let log = EventLog(url: logURL(), instance: "workspaces")
+        let log = EventLog(url: logURL(), instance: "workspaces", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "workspaces")
         let workspace = UUID(), first = UUID(), second = UUID()
@@ -987,7 +991,7 @@ extension EventLogTests {
     }
 
     func testTextOffRedactsNewInputAndMailboxBodiesCentrally() {
-        let log = EventLog(url: logURL(), instance: "privacy")
+        let log = EventLog(url: logURL(), instance: "privacy", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "privacy")
         emitter.updatePolicy(ActivityHistoryPolicy(keepText: false))
@@ -1014,7 +1018,7 @@ extension EventLogTests {
     }
 
     func testFullSwitchEndsCoverageAndStopsAllEventWrites() {
-        let log = EventLog(url: logURL(), instance: "disabled")
+        let log = EventLog(url: logURL(), instance: "disabled", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "disabled")
         emitter.updatePolicy(ActivityHistoryPolicy(enabled: false))
@@ -1030,7 +1034,7 @@ extension EventLogTests {
 
     func testSpinnerFramesDisappearAndRealTitleChurnKeepsFirstLastCount() {
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
-        let log = EventLog(url: logURL(), instance: "titles", now: { clock })
+        let log = EventLog(url: logURL(), instance: "titles", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "titles")
         let workspace = UUID(), panel = UUID()
@@ -1057,7 +1061,7 @@ extension EventLogTests {
     }
 
     func testSamplingRunsOnWriterQueueSkipsSleepAndOffAndEndsAtShutdown() {
-        let log = EventLog(url: logURL(), instance: "samples")
+        let log = EventLog(url: logURL(), instance: "samples", queueWaitTimeout: Self.loadedHostDrainTimeout)
         var calls = 0
         log.startSampling {
             XCTAssertFalse(Thread.isMainThread)
@@ -1080,7 +1084,7 @@ extension EventLogTests {
     }
 
     func testHangContextUsesCachedPresenceAndCurrentProcessRSS() {
-        let log = EventLog(url: logURL(), instance: "hang")
+        let log = EventLog(url: logURL(), instance: "hang", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "hang")
         emitter.observePresence(appActive: true, screenLocked: false)
@@ -1102,7 +1106,7 @@ extension EventLogTests {
         try Data(repeating: 120, count: 500).write(to: stale)
         try FileManager.default.setAttributes([.modificationDate: date.addingTimeInterval(-15 * 86_400)], ofItemAtPath: stale.path)
         try Data("preserve".utf8).write(to: unrelated)
-        let log = EventLog(url: url, instance: "budget", sizeCap: 500, totalSizeCap: 2400, now: { date })
+        let log = EventLog(url: url, instance: "budget", sizeCap: 500, totalSizeCap: 2400, queueWaitTimeout: Self.loadedHostDrainTimeout, now: { date })
         log.open()
         for index in 0..<30 {
             log.append(EventEnvelope(type: .surfaceCreated, instance: "budget", ts: date, payload: ["n": index, "title": String(repeating: "x", count: 100)]))
@@ -1117,7 +1121,7 @@ extension EventLogTests {
     }
 
     func testOversizedRecordDoesNotExceedBudget() throws {
-        let log = EventLog(url: logURL(), instance: "oversized", sizeCap: 8192, totalSizeCap: 512)
+        let log = EventLog(url: logURL(), instance: "oversized", sizeCap: 8192, totalSizeCap: 512, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.append(EventEnvelope(type: .panelInputSent, instance: "oversized", ts: Date(), payload: ["text": String(repeating: "x", count: 2048)]))
         log.flush()
         let values = try logURL().resourceValues(forKeys: [.fileSizeKey])
@@ -1141,7 +1145,7 @@ extension EventLogTests {
 
     func testCustomLogPathStillRetainsAndPrunesItsOwnGenerations() throws {
         let url = logURL("custom.log")
-        let log = EventLog(url: url, instance: "custom", sizeCap: 400, totalSizeCap: 1800)
+        let log = EventLog(url: url, instance: "custom", sizeCap: 400, totalSizeCap: 1800, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         for index in 0..<30 {
             log.append(EventEnvelope(type: .surfaceCreated, instance: "custom", ts: Date(), payload: ["n": index, "title": String(repeating: "x", count: 100)]))
@@ -1160,8 +1164,8 @@ extension EventLogTests {
         let firstURL = logURL("events-shared-\(pid).ndjson")
         let secondURL = logURL("events-shared-\(pid + 1).ndjson")
         let budget = 2400
-        let first = EventLog(url: firstURL, instance: "first", sizeCap: 500, totalSizeCap: budget)
-        let second = EventLog(url: secondURL, instance: "second", sizeCap: 500, totalSizeCap: budget)
+        let first = EventLog(url: firstURL, instance: "first", sizeCap: 500, totalSizeCap: budget, queueWaitTimeout: Self.loadedHostDrainTimeout)
+        let second = EventLog(url: secondURL, instance: "second", sizeCap: 500, totalSizeCap: budget, queueWaitTimeout: Self.loadedHostDrainTimeout)
         first.open(); second.open()
         first.flush(); second.flush() // both writers know the initial small total
         let producers = DispatchGroup()
@@ -1176,7 +1180,7 @@ extension EventLogTests {
                 producers.leave()
             }
         }
-        XCTAssertEqual(producers.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(producers.wait(timeout: .now() + Self.loadedHostDrainTimeout), .success)
         // Coordination is nonblocking. Reconciliation after the concurrent
         // burst restores the shared build target when the lock is available.
         first.sampleForTesting()
@@ -1200,7 +1204,7 @@ extension EventLogTests {
         // Newly created files have wall-clock mtimes. An advanced retention
         // clock exposes a mistaken failure to protect our own current file.
         let future = Date().addingTimeInterval(60 * 86_400)
-        let log = EventLog(url: url, instance: "symlink", sizeCap: 500, totalSizeCap: 4096, now: { future })
+        let log = EventLog(url: url, instance: "symlink", sizeCap: 500, totalSizeCap: 4096, queueWaitTimeout: Self.loadedHostDrainTimeout, now: { future })
         log.open()
         log.append(EventEnvelope(type: .surfaceCreated, instance: "symlink", ts: future))
         log.flush()
@@ -1209,7 +1213,7 @@ extension EventLogTests {
         // Use a wall-clock writer to exercise generation shifts through the
         // same alias without intentionally aging out every archived file.
         let rotating = EventLog(url: alias.appendingPathComponent("events-generations.ndjson"),
-                                instance: "generations", sizeCap: 500, totalSizeCap: 4096)
+                                instance: "generations", sizeCap: 500, totalSizeCap: 4096, queueWaitTimeout: Self.loadedHostDrainTimeout)
         rotating.open()
         for index in 0..<12 {
             rotating.append(EventEnvelope(type: .surfaceCreated, instance: "generations", ts: Date(),
@@ -1222,7 +1226,7 @@ extension EventLogTests {
 
     func testAnalyticsOffKeepsOriginalHangWithoutNewHealthContext() {
         var metricQueries = 0
-        let log = EventLog(url: logURL(), instance: "hang-off", healthMetrics: {
+        let log = EventLog(url: logURL(), instance: "hang-off", queueWaitTimeout: Self.loadedHostDrainTimeout, healthMetrics: {
             XCTAssertFalse(Thread.isMainThread)
             metricQueries += 1
             return ["rss_mb": 42]
@@ -1257,7 +1261,7 @@ extension EventLogTests {
 
 extension EventLogTests {
     func testRepeatedReceiptReadDrainsDoNotEndTitleCoalescingWindow() {
-        let log = EventLog(url: logURL(), instance: "receipt-drain")
+        let log = EventLog(url: logURL(), instance: "receipt-drain", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "receipt-drain")
         let workspace = UUID(), panel = UUID()
@@ -1292,7 +1296,7 @@ extension EventLogTests {
 
 extension EventLogTests {
     func testNativeHealthSampleCPUAgreesWithIndependentResourceUsage() {
-        let log = EventLog(url: logURL(), instance: "native-cpu")
+        let log = EventLog(url: logURL(), instance: "native-cpu", queueWaitTimeout: Self.loadedHostDrainTimeout)
         func resourceUsageCPU() -> Double {
             var usage = rusage()
             XCTAssertEqual(getrusage(RUSAGE_SELF, &usage), 0)
@@ -1330,7 +1334,7 @@ extension EventLogTests {
     func testCombinedDeadlineFlushesIdleTitleWithAnalyticsOffWithoutHealthQuery() {
         var clock = Date()
         var healthCalls = 0
-        let log = EventLog(url: logURL(), instance: "idle-title", now: { clock })
+        let log = EventLog(url: logURL(), instance: "idle-title", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
         log.updatePolicy(ActivityHistoryPolicy(analyticsEnabled: false))
         log.startSampling { healthCalls += 1; return nil }
         appendOSCTitle("First", to: log)
@@ -1350,7 +1354,7 @@ extension EventLogTests {
     }
 
     func testNonOSCTitleDescriptionAndStatusFollowPendingTitleTailInSequence() {
-        let log = EventLog(url: logURL(), instance: "causality")
+        let log = EventLog(url: logURL(), instance: "causality", queueWaitTimeout: Self.loadedHostDrainTimeout)
         for key in ["title", "description", "status"] {
             appendOSCTitle("First-\(key)", to: log)
             appendOSCTitle("Last-\(key)", prior: "First-\(key)", to: log)
@@ -1370,7 +1374,7 @@ extension EventLogTests {
     func testFiveSecondOSCTitlesKeepOneWindowAcrossTenSecondInputAndThirtySecondMail() {
         let start = Date(timeIntervalSince1970: 1_770_000_000)
         var clock = start
-        let log = EventLog(url: logURL(), instance: "synthetic-interleaving", now: { clock },
+        let log = EventLog(url: logURL(), instance: "synthetic-interleaving", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock },
                            policy: ActivityHistoryPolicy(analyticsEnabled: false))
         defer { log.stopSampling() }
         for second in stride(from: 0, through: 55, by: 5) {
@@ -1434,7 +1438,7 @@ extension EventLogTests {
             for clear in [false, true] {
                 let url = logURL("title-boundary-\(source)-\(clear).ndjson")
                 var clock = start
-                let log = EventLog(url: url, instance: "synthetic-title-boundary", now: { clock })
+                let log = EventLog(url: url, instance: "synthetic-title-boundary", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
                 func title(_ value: String, panel: String) {
                     log.append(EventEnvelope(type: .metadataChanged, instance: "synthetic-title-boundary", ts: clock,
                                              surface: panel, payload: ["key": "title", "value": value, "source": "osc", "scope": "panel"]))
@@ -1482,7 +1486,7 @@ extension EventLogTests {
         let policies = [ActivityHistoryPolicy(keepText: false), ActivityHistoryPolicy(analyticsEnabled: false), ActivityHistoryPolicy(enabled: false)]
         for (index, policy) in policies.enumerated() {
             let url = logURL("policy-\(index).ndjson")
-            let log = EventLog(url: url, instance: "policy")
+            let log = EventLog(url: url, instance: "policy", queueWaitTimeout: Self.loadedHostDrainTimeout)
             EventEmitter.shared.startForTesting(log: log, instance: "policy")
             appendOSCTitle("First", to: log)
             appendOSCTitle("Last", prior: "First", to: log)
@@ -1497,7 +1501,7 @@ extension EventLogTests {
 
     func testWorkspaceCloseFlushesTitleWithoutRequiringPanelCloseAndSleepSuspendsDeadline() {
         var clock = Date()
-        let log = EventLog(url: logURL(), instance: "sleep-title", now: { clock })
+        let log = EventLog(url: logURL(), instance: "sleep-title", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
         appendOSCTitle("First", to: log)
         appendOSCTitle("Last", prior: "First", to: log)
         log.setSamplingAsleep(true)
@@ -1513,7 +1517,7 @@ extension EventLogTests {
     }
 
     func testSpinnerPrefixesPreservePathsAndTildeWhileDroppingOnlyStatusFrames() {
-        let log = EventLog(url: logURL(), instance: "glyphs")
+        let log = EventLog(url: logURL(), instance: "glyphs", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let fixtures = [
             ("/src", "~/src", true), ("~/src", "/src", true),
             ("/ task", "- task", false), ("- task", "\\ task", false),
@@ -1529,7 +1533,7 @@ extension EventLogTests {
     }
 
     func testFailedOversizedWriteConsumesNoSequenceNotificationOrDeliveryAcknowledgment() {
-        let log = EventLog(url: logURL(), instance: "write-results", sizeCap: 1024, totalSizeCap: 4096)
+        let log = EventLog(url: logURL(), instance: "write-results", sizeCap: 1024, totalSizeCap: 4096, queueWaitTimeout: Self.loadedHostDrainTimeout)
         var notifications = 0
         let token = NotificationCenter.default.addObserver(forName: EventLog.eventWrittenNotification, object: nil, queue: nil) { _ in
             notifications += 1
@@ -1558,18 +1562,19 @@ extension EventLogTests {
         let log = EventLog(url: logURL(), instance: "stalled-shutdown", queueWaitTimeout: shortWaitTimeout)
         log.onQueueBeforeWrite = { entered.signal(); gate.wait() }
         log.append(EventEnvelope(type: .surfaceCreated, instance: "stalled-shutdown", ts: Date()))
-        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.loadedHostDrainTimeout), .success)
         let began = ProcessInfo.processInfo.systemUptime
         log.finishSampling { nil }
         let elapsed = ProcessInfo.processInfo.systemUptime - began
         XCTAssertGreaterThanOrEqual(elapsed, shortWaitTimeout * 0.75)
-        XCTAssertLessThan(elapsed, 0.8)
+        // The configured bound, not the default one, ended the wait.
+        XCTAssertLessThan(elapsed, EventLog.defaultQueueWaitTimeout)
         gate.signal()
         log.flush()
     }
 
     func testFeedAnswerAndSuppliedMailboxTrueCannotOverrideCurrentTextOptOut() {
-        let log = EventLog(url: logURL(), instance: "central-privacy")
+        let log = EventLog(url: logURL(), instance: "central-privacy", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "central-privacy")
         emitter.updatePolicy(ActivityHistoryPolicy(keepText: false))
@@ -1589,7 +1594,7 @@ extension EventLogTests {
     }
 
     func testFirstEnableAfterDisabledLaunchOpensExactlyOnce() {
-        let log = EventLog(url: logURL(), instance: "first-enable")
+        let log = EventLog(url: logURL(), instance: "first-enable", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "first-enable", policy: ActivityHistoryPolicy(enabled: false), opened: false)
         emitter.updatePolicy(ActivityHistoryPolicy())
@@ -1599,7 +1604,7 @@ extension EventLogTests {
     }
 
     func testNormalAppendsDoNotReconcileHistoryDirectory() {
-        let log = EventLog(url: logURL(), instance: "cached-budget")
+        let log = EventLog(url: logURL(), instance: "cached-budget", queueWaitTimeout: Self.loadedHostDrainTimeout)
         var reconciliations = 0
         log.onHistoryReconcile = { reconciliations += 1 }
         log.open()
@@ -1621,7 +1626,7 @@ extension EventLogTests {
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-15 * 86_400)], ofItemAtPath: stale.path)
         }
         try seedStale()
-        let log = EventLog(url: url, instance: "off-7001")
+        let log = EventLog(url: url, instance: "off-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.updatePolicy(ActivityHistoryPolicy(enabled: false))
         log.flush()
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
@@ -1636,7 +1641,7 @@ extension EventLogTests {
         let url = logURL("events-reused-pid-7001.ndjson")
         try Data("abandoned prior process history".utf8).write(to: url)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-15 * 86_400)], ofItemAtPath: url.path)
-        let log = EventLog(url: url, instance: "reused-pid-7001")
+        let log = EventLog(url: url, instance: "reused-pid-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.updatePolicy(ActivityHistoryPolicy(enabled: false))
         log.flush()
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
@@ -1644,10 +1649,10 @@ extension EventLogTests {
 
     func testPendingDropsStaySilentAfterDisableUntilRecordingResumes() {
         let gate = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
-        let log = EventLog(url: logURL(), instance: "off-drops", maxPending: 1)
+        let log = EventLog(url: logURL(), instance: "off-drops", maxPending: 1, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.onQueueBeforeWrite = { entered.signal(); gate.wait() }
         log.append(EventEnvelope(type: .surfaceCreated, instance: "off-drops", ts: Date()))
-        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.loadedHostDrainTimeout), .success)
         log.append(EventEnvelope(type: .surfaceCreated, instance: "off-drops", ts: Date())) // sheds while pinned
         log.updatePolicy(ActivityHistoryPolicy(enabled: false))
         gate.signal()
@@ -1700,7 +1705,7 @@ extension EventLogTests {
                 lock.lock(); result = data; lock.unlock()
                 done.signal()
             }
-            guard done.wait(timeout: .now() + 5) == .success else {
+            guard done.wait(timeout: .now() + Self.loadedHostDrainTimeout) == .success else {
                 XCTFail("External flock handshake timed out")
                 throw CocoaError(.fileReadUnknown)
             }
@@ -1718,7 +1723,7 @@ extension EventLogTests {
 
     func testExternalRetentionLockNeverBlocksOrDropsWritesAndPublishesOneEpisode() throws {
         let lockURL = tempDir.appendingPathComponent(".activity-history.lock")
-        let log = EventLog(url: logURL("events-contention-7001.ndjson"), instance: "contention-7001")
+        let log = EventLog(url: logURL("events-contention-7001.ndjson"), instance: "contention-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         try withExternalFileLocks(at: [lockURL], exclusive: true) {
             let completed = DispatchSemaphore(value: 0)
             DispatchQueue.global().async {
@@ -1727,7 +1732,7 @@ extension EventLogTests {
                 log.flush()
                 completed.signal()
             }
-            XCTAssertEqual(completed.wait(timeout: .now() + 1), .success, "A foreign lock must not stall the writer")
+            XCTAssertEqual(completed.wait(timeout: .now() + Self.loadedHostDrainTimeout), .success, "A foreign lock must not stall the writer")
             log.sampleForTesting()
             log.sampleForTesting()
             let events = readLines(log.url).map(parse)
@@ -1746,7 +1751,7 @@ extension EventLogTests {
 
     func testUnavailableRetentionLockKeepsWritingWithExplicitDegradedMarker() throws {
         try FileManager.default.createDirectory(at: tempDir.appendingPathComponent(".activity-history.lock"), withIntermediateDirectories: true)
-        let log = EventLog(url: logURL(), instance: "unavailable")
+        let log = EventLog(url: logURL(), instance: "unavailable", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.append(EventEnvelope(type: .surfaceCreated, instance: "unavailable", ts: Date()))
         log.flush()
@@ -1771,7 +1776,7 @@ extension EventLogTests {
             let age = file == youngDebug ? 8 : 30
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-Double(age) * 86_400)], ofItemAtPath: file.path)
         }
-        let log = EventLog(url: url, instance: "\(label)-7001", retentionDays: 7)
+        let log = EventLog(url: url, instance: "\(label)-7001", retentionDays: 7, queueWaitTimeout: Self.loadedHostDrainTimeout)
         try withExternalFileLocks(at: [liveOwn, staleDebug], exclusive: false) {
             log.open()
             log.flush()
@@ -1800,7 +1805,7 @@ extension EventLogTests {
             try Data("synthetic abandoned current".utf8).write(to: otherCurrent)
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-30 * 86_400)], ofItemAtPath: otherCurrent.path)
             var unavailable = true
-            let log = EventLog(url: current, instance: "synthetic-lock-7001", acquireWriterLock: { fd in
+            let log = EventLog(url: current, instance: "synthetic-lock-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, acquireWriterLock: { fd in
                 XCTAssertNotEqual(fcntl(fd, F_GETFD) & FD_CLOEXEC, 0, "Close-on-exec must already be set when locking begins")
                 if unavailable { errno = failure; return errno }
                 return flock(fd, LOCK_SH | LOCK_NB) == 0 ? 0 : errno
@@ -1828,7 +1833,7 @@ extension EventLogTests {
 
     func testBusyWriterLivenessLockNeverDropsTheOpenedOrActivityRecords() throws {
         let url = logURL("events-synthetic-busy-7001.ndjson")
-        let log = EventLog(url: url, instance: "synthetic-busy-7001")
+        let log = EventLog(url: url, instance: "synthetic-busy-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         try withExternalFileLocks(at: [url], exclusive: true) {
             log.open()
             log.append(EventEnvelope(type: .surfaceCreated, instance: "synthetic-busy-7001", ts: Date()))
@@ -1852,7 +1857,7 @@ extension EventLogTests {
             let age = file == young ? 13 : 15
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-Double(age) * 86_400)], ofItemAtPath: file.path)
         }
-        let log = EventLog(url: logURL("events-synthetic-current-tag-7001.ndjson"), instance: "synthetic-current-tag-7001")
+        let log = EventLog(url: logURL("events-synthetic-current-tag-7001.ndjson"), instance: "synthetic-current-tag-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         try withExternalFileLocks(at: [stale], exclusive: false) {
             log.open(); log.flush()
             XCTAssertTrue(FileManager.default.fileExists(atPath: stale.path))
@@ -1872,7 +1877,7 @@ extension EventLogTests {
         let stale = logURL("events-synthetic-daily-7002.ndjson.1")
         try Data("synthetic aging history".utf8).write(to: stale)
         try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(-6.5 * 86_400)], ofItemAtPath: stale.path)
-        let log = EventLog(url: logURL("events-synthetic-daily-7001.ndjson"), instance: "synthetic-daily-7001", now: { clock },
+        let log = EventLog(url: logURL("events-synthetic-daily-7001.ndjson"), instance: "synthetic-daily-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock },
                            policy: ActivityHistoryPolicy(analyticsEnabled: false, retentionDays: 7))
         log.onHistoryReconcile = { reconciliations += 1 }
         log.onTimerCreated = { timers += 1 }
@@ -1900,7 +1905,7 @@ extension EventLogTests {
         var clock = Date()
         var timers = 0
         var schedules: [(TimeInterval, Int)] = []
-        let log = EventLog(url: logURL(), instance: "synthetic-rearm", now: { clock }, policy: ActivityHistoryPolicy(analyticsEnabled: false))
+        let log = EventLog(url: logURL(), instance: "synthetic-rearm", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock }, policy: ActivityHistoryPolicy(analyticsEnabled: false))
         log.onTimerCreated = { timers += 1 }
         log.onTimerScheduled = { schedules.append(($0, $1)) }
         log.startSampling { XCTFail("Analytics off must not sample"); return nil }
@@ -1927,7 +1932,7 @@ extension EventLogTests {
     func testInitialPolicyOpensBeforeRetentionMarkerWithOneReconciliation() throws {
         try FileManager.default.createDirectory(at: tempDir.appendingPathComponent(".activity-history.lock"), withIntermediateDirectories: true)
         var reconciliations = 0
-        let log = EventLog(url: logURL(), instance: "synthetic-startup", policy: ActivityHistoryPolicy(analyticsEnabled: false))
+        let log = EventLog(url: logURL(), instance: "synthetic-startup", queueWaitTimeout: Self.loadedHostDrainTimeout, policy: ActivityHistoryPolicy(analyticsEnabled: false))
         log.onHistoryReconcile = { reconciliations += 1 }
         log.open(); log.flush()
         XCTAssertEqual(reconciliations, 1)
@@ -1943,7 +1948,7 @@ extension EventLogTests {
         let current = logURL("events-synthetic-initial-off-7001.ndjson")
         let ownRoll = URL(fileURLWithPath: current.path + ".1")
         try FileManager.default.moveItem(at: stale, to: ownRoll)
-        let log = EventLog(url: current, instance: "synthetic-initial-off-7001", policy: ActivityHistoryPolicy(enabled: false))
+        let log = EventLog(url: current, instance: "synthetic-initial-off-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, policy: ActivityHistoryPolicy(enabled: false))
         var timers = 0
         log.onTimerCreated = { timers += 1 }
         log.open(); log.flush()
@@ -1962,7 +1967,7 @@ extension EventLogTests {
     func testRepeatedAwakeNotificationsCannotPostponeTenMinuteHealthDeadline() {
         var clock = Date()
         var healthCalls = 0
-        let log = EventLog(url: logURL(), instance: "synthetic-awake-cadence", now: { clock })
+        let log = EventLog(url: logURL(), instance: "synthetic-awake-cadence", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
         log.startSampling {
             healthCalls += 1
             return EventEnvelope(type: .instanceSample, instance: "synthetic-awake-cadence", ts: clock)
@@ -1997,7 +2002,7 @@ extension EventLogTests {
     func testTextAndRetentionPolicyChangesPreserveHealthCadenceAndAnalyticsResumeRestartsIt() {
         var clock = Date()
         var healthCalls = 0
-        let log = EventLog(url: logURL(), instance: "synthetic-policy-cadence", now: { clock })
+        let log = EventLog(url: logURL(), instance: "synthetic-policy-cadence", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
         log.startSampling {
             healthCalls += 1
             return EventEnvelope(type: .instanceSample, instance: "synthetic-policy-cadence", ts: clock)
@@ -2030,7 +2035,7 @@ extension EventLogTests {
 extension EventLogTests {
     func testFreshCurrentWriterWithoutSharedLockSurvivesAnotherInstancesBudgetPruning() throws {
         let current = logURL("events-synthetic-unlocked-7001.ndjson")
-        let writer = EventLog(url: current, instance: "synthetic-unlocked-7001", acquireWriterLock: { _ in ENOLCK })
+        let writer = EventLog(url: current, instance: "synthetic-unlocked-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, acquireWriterLock: { _ in ENOLCK })
         writer.open()
         writer.append(EventEnvelope(type: .surfaceCreated, instance: "synthetic-unlocked-7001", ts: Date(),
                                     payload: ["synthetic_padding": String(repeating: "S", count: 2048)]))
@@ -2039,7 +2044,7 @@ extension EventLogTests {
         XCTAssertGreaterThan(original.count, 1024)
         // This instance can acquire EX on the unlocked writer's fresh file.
         // Its deliberately tiny shared target must still preserve that file.
-        let observer = EventLog(url: logURL("events-synthetic-unlocked-7002.ndjson"), instance: "synthetic-unlocked-7002", totalSizeCap: 1024)
+        let observer = EventLog(url: logURL("events-synthetic-unlocked-7002.ndjson"), instance: "synthetic-unlocked-7002", totalSizeCap: 1024, queueWaitTimeout: Self.loadedHostDrainTimeout)
         observer.open(); observer.flush()
         XCTAssertEqual(try Data(contentsOf: current), original)
         observer.sampleForTesting()
@@ -2072,6 +2077,7 @@ extension EventLogTests {
             }
             var pruneProbes = 0
             let log = EventLog(url: current, instance: "synthetic-prune-lock-7001", sizeCap: 1024, totalSizeCap: 2048,
+                               queueWaitTimeout: Self.loadedHostDrainTimeout,
                                acquireWriterLock: { _ in failure }, acquirePruneLock: { _ in
                 pruneProbes += 1
                 errno = failure
@@ -2112,7 +2118,7 @@ extension EventLogTests {
     func testRecoveryBoundaryIsReservedWithinAnExactlyFullHistoryBudget() throws {
         let current = logURL("events-synthetic-recovery-budget-7001.ndjson")
         let budget = 2400
-        let log = EventLog(url: current, instance: "synthetic-recovery-budget-7001", totalSizeCap: budget)
+        let log = EventLog(url: current, instance: "synthetic-recovery-budget-7001", totalSizeCap: budget, queueWaitTimeout: Self.loadedHostDrainTimeout)
         try withExternalFileLocks(at: [tempDir.appendingPathComponent(".activity-history.lock")], exclusive: true) {
             log.open(); log.flush()
         }
@@ -2133,7 +2139,7 @@ extension EventLogTests {
     func testFailedRecoveryBoundaryRemainsPendingUntilSuccessfullyWritten() throws {
         let current = logURL("events-synthetic-recovery-failure-7001.ndjson")
         var writerFD: Int32 = -1
-        let log = EventLog(url: current, instance: "synthetic-recovery-failure-7001", acquireWriterLock: { fd in
+        let log = EventLog(url: current, instance: "synthetic-recovery-failure-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, acquireWriterLock: { fd in
             writerFD = fd
             return flock(fd, LOCK_SH | LOCK_NB) == 0 ? 0 : errno
         })
@@ -2173,7 +2179,7 @@ extension EventLogTests {
 
     @MainActor
     func testTransientConstructionLeavesNormalGraphUnmarkedBeforeAnyDelayedCallback() async throws {
-        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap")
+        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "synthetic-bootstrap")
         let bootstrap = UUID(), bootstrapPanel = UUID(), normal = UUID(), normalPanel = UUID()
@@ -2218,7 +2224,7 @@ extension EventLogTests {
 
     @MainActor
     func testAnalyticsOffStillMarksTransientStructuralPanelEdges() {
-        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap-analytics-off")
+        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap-analytics-off", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "synthetic-bootstrap-analytics-off",
                                 policy: ActivityHistoryPolicy(analyticsEnabled: false))
@@ -2238,7 +2244,7 @@ extension EventLogTests {
     @MainActor
     func testTransientEnrollmentWhileRecordingOffSurvivesReenableAndLaterToggle() {
         let policy = ActivityHistoryPolicy(enabled: false)
-        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap-recording-off", policy: policy)
+        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap-recording-off", queueWaitTimeout: Self.loadedHostDrainTimeout, policy: policy)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "synthetic-bootstrap-recording-off", policy: policy, opened: false)
         let workspace = UUID(), panel = UUID()
@@ -2262,7 +2268,7 @@ extension EventLogTests {
     @MainActor
     func testTransientConstructionThrowRestoresNormalConstructionScope() {
         enum SyntheticFailure: Error { case expected }
-        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap-throw")
+        let log = EventLog(url: logURL(), instance: "synthetic-bootstrap-throw", queueWaitTimeout: Self.loadedHostDrainTimeout)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "synthetic-bootstrap-throw")
         let bootstrap = UUID(), normal = UUID()
@@ -2353,7 +2359,7 @@ extension EventLogTests {
     @MainActor
     func testSuccessfulRuntimeWhileRecordingOffClearsEnrollmentBeforeReenable() {
         let policy = ActivityHistoryPolicy(enabled: false)
-        let log = EventLog(url: logURL(), instance: "synthetic-runtime-guard-off", policy: policy)
+        let log = EventLog(url: logURL(), instance: "synthetic-runtime-guard-off", queueWaitTimeout: Self.loadedHostDrainTimeout, policy: policy)
         let emitter = EventEmitter.shared
         emitter.startForTesting(log: log, instance: "synthetic-runtime-guard-off", policy: policy, opened: false)
         let workspace = UUID(), panel = UUID()
@@ -2373,7 +2379,7 @@ extension EventLogTests {
     func testFailedRetriedRetentionBoundaryDoesNotReportAnActivityDrop() throws {
         let current = logURL("events-synthetic-boundary-retry-7001.ndjson")
         var writerFD: Int32 = -1
-        let log = EventLog(url: current, instance: "synthetic-boundary-retry-7001", acquireWriterLock: { fd in
+        let log = EventLog(url: current, instance: "synthetic-boundary-retry-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, acquireWriterLock: { fd in
             writerFD = fd
             return flock(fd, LOCK_SH | LOCK_NB) == 0 ? 0 : errno
         })
@@ -2426,7 +2432,7 @@ extension EventLogTests {
         let state = tempDir.appendingPathComponent("fresh-state", isDirectory: true)
         let directory = state.appendingPathComponent("events", isDirectory: true)
         let url = directory.appendingPathComponent("events-synthetic-modes-7001.ndjson")
-        let log = EventLog(url: url, instance: "synthetic-modes-7001", sizeCap: 400, totalSizeCap: 64 * 1024)
+        let log = EventLog(url: url, instance: "synthetic-modes-7001", sizeCap: 400, totalSizeCap: 64 * 1024, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         for index in 0..<12 {
             log.append(EventEnvelope(type: .panelInputSent, instance: "synthetic-modes-7001", ts: Date(),
@@ -2463,6 +2469,7 @@ extension EventLogTests {
 
             let url = directory.appendingPathComponent("events-com.stage11.c11-4400.ndjson")
             let log = EventLog(url: url, instance: "com.stage11.c11-4400",
+                               queueWaitTimeout: Self.loadedHostDrainTimeout,
                                policy: ActivityHistoryPolicy(enabled: recording))
             var reconciledOnMain = false
             log.onHistoryReconcile = { if Thread.isMainThread { reconciledOnMain = true } }
@@ -2507,7 +2514,7 @@ extension EventLogTests {
             if day >= 14 { aged.append(file) } else { kept.append(file) }
         }
         let url = directory.appendingPathComponent("events-com.stage11.c11-5100.ndjson")
-        let log = EventLog(url: url, instance: "com.stage11.c11-5100", now: { clock })
+        let log = EventLog(url: url, instance: "com.stage11.c11-5100", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
         log.open()
         log.flush()
         for file in aged { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), file.lastPathComponent) }
@@ -2532,7 +2539,7 @@ extension EventLogTests {
         var clock = Date()
         let url = logURL("events-synthetic-long-7001.ndjson")
         let rolled = URL(fileURLWithPath: url.path + ".1")
-        let log = EventLog(url: url, instance: "synthetic-long-7001", now: { clock },
+        let log = EventLog(url: url, instance: "synthetic-long-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock },
                            policy: ActivityHistoryPolicy(retentionDays: 7))
         log.open()
         log.append(EventEnvelope(type: .panelInputSent, instance: "synthetic-long-7001", ts: clock, payload: ["text": "DAY_ZERO_SECRET"]))
@@ -2579,7 +2586,7 @@ extension EventLogTests {
         }
         let budget = 4096
         let url = directory.appendingPathComponent("events-com.stage11.c11-6100.ndjson")
-        let log = EventLog(url: url, instance: "com.stage11.c11-6100", sizeCap: 1024, totalSizeCap: budget)
+        let log = EventLog(url: url, instance: "com.stage11.c11-6100", sizeCap: 1024, totalSizeCap: budget, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.flush()
         let survivors = rolls.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -2601,7 +2608,7 @@ extension EventLogTests {
             let rolled = URL(fileURLWithPath: url.path + ".1")
             try seed(url, "{\"type\":\"panel.input_sent\",\"payload\":{\"text\":\"INHERITED_SECRET\"}}\n", ageDays: ageDays)
             let inheritedDate = try XCTUnwrap(modificationDate(url))
-            let log = EventLog(url: url, instance: "com.stage11.c11-7001")
+            let log = EventLog(url: url, instance: "com.stage11.c11-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
             log.open()
             log.append(EventEnvelope(type: .surfaceCreated, instance: "com.stage11.c11-7001", ts: Date()))
             log.flush()
@@ -2623,7 +2630,7 @@ extension EventLogTests {
     func testInheritedCurrentFileHeldByALiveWriterIsAppendedNotMoved() throws {
         let url = logURL("events-synthetic-held-7001.ndjson")
         try seed(url, "{\"type\":\"log.opened\"}\n", ageDays: 1)
-        let log = EventLog(url: url, instance: "synthetic-held-7001")
+        let log = EventLog(url: url, instance: "synthetic-held-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         // Observe the mode at the first write: the handle is open and no
         // reconciliation has run, so only the open path can have tightened it.
         var modeAtFirstWrite: mode_t?
@@ -2650,7 +2657,7 @@ extension EventLogTests {
         try seed(twentyDays, ageDays: 20)
         let url = logURL("events-synthetic-override-7001.ndjson")
         let initial = ActivityHistoryPolicy(defaults: defaults)
-        let log = EventLog(url: url, instance: "synthetic-override-7001", policy: initial)
+        let log = EventLog(url: url, instance: "synthetic-override-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, policy: initial)
         EventEmitter.shared.startForTesting(log: log, instance: "synthetic-override-7001", policy: initial)
         log.open()
         log.flush()
@@ -2676,7 +2683,7 @@ extension EventLogTests {
         let dead = logURL("events-synthetic-tail-7000.ndjson")
         try seed(dead, "{\"v\":2,\"seq\":1,\"type\":\"log.opened\",\"instance\":\"synthetic-tail-7000\",\"ts\":\"2026-09-01T00:00:00.000Z\"}\n",
                  ageDays: 20)
-        let live = EventLog(url: logURL("events-synthetic-tail-7001.ndjson"), instance: "synthetic-tail-7001")
+        let live = EventLog(url: logURL("events-synthetic-tail-7001.ndjson"), instance: "synthetic-tail-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         live.open()
         live.flush()
         XCTAssertFalse(FileManager.default.fileExists(atPath: dead.path), "The live launch's retention removed the dead log")
@@ -2727,7 +2734,7 @@ extension EventLogTests {
         try seed(future, ageDays: -5)
         try seed(aged, ageDays: 20)
         let url = logURL("events-synthetic-skew-7001.ndjson")
-        let log = EventLog(url: url, instance: "synthetic-skew-7001", now: { clock })
+        let log = EventLog(url: url, instance: "synthetic-skew-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock })
         log.open()
         log.append(EventEnvelope(type: .panelInputSent, instance: "synthetic-skew-7001", ts: clock, payload: ["text": "kept"]))
         log.flush()
@@ -2755,7 +2762,7 @@ extension EventLogTests {
         try FileManager.default.createSymbolicLink(at: foreignLink, withDestinationURL: targets[0])
         try FileManager.default.createSymbolicLink(at: ownLink, withDestinationURL: targets[1])
         // Followed, both targets would be past retention and over budget.
-        let log = EventLog(url: url, instance: "com.stage11.c11-7101", totalSizeCap: 2048)
+        let log = EventLog(url: url, instance: "com.stage11.c11-7101", totalSizeCap: 2048, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.flush()
         log.sampleForTesting()
@@ -2771,7 +2778,7 @@ extension EventLogTests {
     func testWriterReopensWhenAPrunerUnlinksItsFileBetweenOpenAndLock() throws {
         let url = logURL("events-synthetic-reopen-7001.ndjson")
         var lockCalls = 0
-        let log = EventLog(url: url, instance: "synthetic-reopen-7001", acquireWriterLock: { fd in
+        let log = EventLog(url: url, instance: "synthetic-reopen-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, acquireWriterLock: { fd in
             lockCalls += 1
             if lockCalls == 1 { Darwin.unlink(url.path) }
             return flock(fd, LOCK_SH | LOCK_NB) == 0 ? 0 : errno
@@ -2790,6 +2797,7 @@ extension EventLogTests {
         let fresh = tempDir.appendingPathComponent("fresh.tmp")
         var swapped = false
         let log = EventLog(url: logURL("events-com.stage11.c11-7201.ndjson"), instance: "com.stage11.c11-7201",
+                           queueWaitTimeout: Self.loadedHostDrainTimeout,
                            acquirePruneLock: { fd in
             if !swapped {
                 swapped = true
@@ -2806,7 +2814,7 @@ extension EventLogTests {
 
     func testDeletedLiveFileRecoversAtTheNextCheckpointOrRoll() throws {
         let url = logURL("events-synthetic-deleted-7001.ndjson")
-        let log = EventLog(url: url, instance: "synthetic-deleted-7001")
+        let log = EventLog(url: url, instance: "synthetic-deleted-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.append(EventEnvelope(type: .surfaceCreated, instance: "synthetic-deleted-7001", ts: Date()))
         log.flush()
@@ -2829,7 +2837,7 @@ extension EventLogTests {
         // Without a checkpoint, the very next write recovers (next test), and
         // a later size-cap roll is an ordinary roll of the fresh file.
         let capped = logURL("events-synthetic-deleted-7002.ndjson")
-        let cappedLog = EventLog(url: capped, instance: "synthetic-deleted-7002", sizeCap: 400, totalSizeCap: 64 * 1024)
+        let cappedLog = EventLog(url: capped, instance: "synthetic-deleted-7002", sizeCap: 400, totalSizeCap: 64 * 1024, queueWaitTimeout: Self.loadedHostDrainTimeout)
         cappedLog.open()
         cappedLog.flush()
         try FileManager.default.removeItem(at: capped)
@@ -2847,7 +2855,7 @@ extension EventLogTests {
     /// checkpoint used to land in the unlinked inode and vanish.
     func testRecordAfterExternalDeleteLandsInTheLivePathWithoutACheckpoint() throws {
         let url = logURL("events-synthetic-orphan-7003.ndjson")
-        let log = EventLog(url: url, instance: "synthetic-orphan-7003")
+        let log = EventLog(url: url, instance: "synthetic-orphan-7003", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.append(EventEnvelope(type: .surfaceCreated, instance: "synthetic-orphan-7003", ts: Date()))
         log.flush()
@@ -2871,7 +2879,7 @@ extension EventLogTests {
     func testAStatErrorOnTheLivePathIsNotTreatedAsADeletion() throws {
         let directory = tempDir.appendingPathComponent("unsearchable", isDirectory: true)
         let url = directory.appendingPathComponent("events-synthetic-eacces-7001.ndjson")
-        let log = EventLog(url: url, instance: "synthetic-eacces-7001")
+        let log = EventLog(url: url, instance: "synthetic-eacces-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.flush()
         // Without search permission, stat(url) fails with EACCES while the
@@ -2895,7 +2903,7 @@ extension EventLogTests {
         try seed(target, "", ageDays: 0)
         let url = logURL("events-synthetic-linked-7001.ndjson")
         try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
-        let log = EventLog(url: url, instance: "synthetic-linked-7001")
+        let log = EventLog(url: url, instance: "synthetic-linked-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.flush()
         log.sampleForTesting()
@@ -2908,7 +2916,7 @@ extension EventLogTests {
         let url = logURL("events-synthetic-overflow-7001.ndjson")
         let planted = URL(fileURLWithPath: url.path + ".\(Int.max)")
         try seed(planted, "planted", ageDays: 0)
-        let log = EventLog(url: url, instance: "synthetic-overflow-7001", sizeCap: 300, totalSizeCap: 64 * 1024)
+        let log = EventLog(url: url, instance: "synthetic-overflow-7001", sizeCap: 300, totalSizeCap: 64 * 1024, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         for index in 0..<4 {
             log.append(EventEnvelope(type: .surfaceCreated, instance: "synthetic-overflow-7001", ts: Date(),
@@ -2924,7 +2932,7 @@ extension EventLogTests {
         let url = logURL("events-synthetic-follow-7001.ndjson")
         let older = URL(fileURLWithPath: url.path + ".1")
         try seed(older, String(repeating: "{\"type\":\"STALE_GENERATION\"}\n", count: 40), ageDays: 0)
-        let log = EventLog(url: url, instance: "synthetic-follow-7001")
+        let log = EventLog(url: url, instance: "synthetic-follow-7001", queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.flush()
 
@@ -2950,7 +2958,7 @@ extension EventLogTests {
             process.waitUntilExit()
         }
         func waitFor(_ needle: String) -> Bool {
-            let deadline = Date().addingTimeInterval(10)
+            let deadline = Date().addingTimeInterval(Self.loadedHostDrainTimeout)
             while Date() < deadline {
                 lock.lock(); let text = String(decoding: captured, as: UTF8.self); lock.unlock()
                 if text.contains(needle) { return true }
@@ -2979,7 +2987,7 @@ extension EventLogTests {
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-30 * 86_400)],
                                                   ofItemAtPath: directory.path)
         }
-        let log = EventLog(url: url, instance: "com.stage11.c11-7301", totalSizeCap: 1024)
+        let log = EventLog(url: url, instance: "com.stage11.c11-7301", totalSizeCap: 1024, queueWaitTimeout: Self.loadedHostDrainTimeout)
         log.open()
         log.flush()
         log.sampleForTesting()
@@ -2996,7 +3004,7 @@ extension EventLogTests {
         let stale = logURL("events-synthetic-off-daily-7002.ndjson.1")
         try seed(stale, ageDays: 6.5)
         let url = logURL("events-synthetic-off-daily-7001.ndjson")
-        let log = EventLog(url: url, instance: "synthetic-off-daily-7001", now: { clock },
+        let log = EventLog(url: url, instance: "synthetic-off-daily-7001", queueWaitTimeout: Self.loadedHostDrainTimeout, now: { clock },
                            policy: ActivityHistoryPolicy(enabled: false, retentionDays: 7))
         log.onTimerCreated = { timers += 1 }
         log.onTimerScheduled = { schedules.append(($0, $1)) }

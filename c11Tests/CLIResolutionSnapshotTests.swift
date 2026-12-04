@@ -203,15 +203,15 @@ class CLIResolutionTestCase: XCTestCase {
             return false
         }
         guard result.status == 0 else {
-            XCTFail("Expected \(command) to succeed, got stderr=\(result.stderr.debugDescription)", file: file, line: line)
+            XCTFail("Expected \(command) to succeed, got stderr=\(result.stderr.debugDescription); fake socket: \(socket.serveDiagnostics)", file: file, line: line)
             return false
         }
         guard !result.stderr.localizedCaseInsensitiveContains("unknown flag") else {
             XCTFail("Preflight rejected \(command): \(result.stderr)", file: file, line: line)
             return false
         }
-        guard socket.waitUntilFinished() else {
-            XCTFail("Expected \(command) to reach the fake socket", file: file, line: line)
+        guard socket.waitUntilServed() else {
+            XCTFail("Expected \(command) to reach the fake socket; fake socket: \(socket.serveDiagnostics)", file: file, line: line)
             return false
         }
         guard !socket.requests.isEmpty else {
@@ -238,15 +238,15 @@ class CLIResolutionTestCase: XCTestCase {
         }
         guard let result = runCLI(command, socketPath: socket.path, file: file, line: line) else { return false }
         guard result.status == 0 else {
-            XCTFail("Expected (command) to succeed, got stderr=\(result.stderr.debugDescription)", file: file, line: line)
+            XCTFail("Expected \(command) to succeed, got stderr=\(result.stderr.debugDescription); fake socket: \(socket.serveDiagnostics)", file: file, line: line)
             return false
         }
-        guard socket.waitUntilFinished() else {
-            XCTFail("fake socket did not finish serving (command)", file: file, line: line)
+        guard socket.waitUntilServed() else {
+            XCTFail("fake socket did not finish serving \(command): \(socket.serveDiagnostics)", file: file, line: line)
             return false
         }
         guard let request = socket.requests.first(where: { $0["method"] as? String == method }) else {
-            XCTFail("Expected (method) request, got \(socket.requests)", file: file, line: line)
+            XCTFail("Expected \(method) request, got \(socket.requests)", file: file, line: line)
             return false
         }
         let params = request["params"] as? [String: Any]
@@ -329,6 +329,8 @@ class CLIResolutionTestCase: XCTestCase {
         private let finished = DispatchSemaphore(value: 0)
         private var capturedRequests: [[String: Any]] = []
         private var capturedLegacyCommands: [String] = []
+        private var acceptedConnections = 0
+        private var serveFailure: String?
         private let panelID = "ddd11111-2222-3333-4444-555566667777"
         var panelIDForAssertions: String { panelID }
 
@@ -370,6 +372,9 @@ class CLIResolutionTestCase: XCTestCase {
                 Darwin.unlink(path)
                 throw Self.posixError("listen")
             }
+            // Non-blocking, so an accept that finds nothing returns instead of
+            // holding the lock `connectionMade` reads under.
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             listenerFD = fd
             // Its own thread, not a GCD worker: hundreds of these in one test
             // must not exhaust the shared pool.
@@ -383,8 +388,47 @@ class CLIResolutionTestCase: XCTestCase {
             Darwin.unlink(path)
         }
 
-        func waitUntilFinished(timeout: TimeInterval = 2) -> Bool {
+        /// Bounds only a fake whose client never comes; serving one CLI
+        /// takes milliseconds.
+        static let backstop: TimeInterval = 20
+
+        func waitUntilFinished(timeout: TimeInterval) -> Bool {
             finished.wait(timeout: .now() + timeout) == .success
+        }
+
+        /// Whether a client connected. Exact once the CLI has exited: a
+        /// connection it made is then queued on the listener or already
+        /// accepted, and accepting happens under the lock read here.
+        var connectionMade: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if acceptedConnections > 0 { return true }
+            var descriptor = pollfd(fd: listenerFD, events: Int16(POLLIN), revents: 0)
+            return Darwin.poll(&descriptor, 1, 0) > 0 && descriptor.revents & Int16(POLLIN) != 0
+        }
+
+        /// For use after the CLI has exited: false at once when it never
+        /// connected, else true once the fake has read and answered all it sent.
+        func waitUntilServed() -> Bool {
+            connectionMade && waitUntilFinished(timeout: Self.backstop)
+        }
+
+        /// Why serving ended early, if it did, for failure messages.
+        var serveDiagnostics: String {
+            lock.lock()
+            defer { lock.unlock() }
+            return serveFailure ?? "accepted \(acceptedConnections) connection(s)"
+        }
+
+        private func noteFailure(_ operation: String) {
+            let code = errno
+            lock.lock()
+            if serveFailure == nil { serveFailure = "\(operation) failed: errno \(code) (\(String(cString: strerror(code))))" }
+            lock.unlock()
+        }
+
+        private static func isTransient(_ code: Int32) -> Bool {
+            code == EINTR || code == EAGAIN || code == ECONNABORTED
         }
 
         private var resultOverrides: [String: [String: Any]] = [:]
@@ -404,21 +448,47 @@ class CLIResolutionTestCase: XCTestCase {
             lock.unlock()
         }
 
+        /// An interrupted or failed-for-now poll, accept or read is retried:
+        /// giving up on one left the CLI's connection unanswered in the backlog
+        /// until its own 10 s deadline ("Command timed out"), or cut it off mid
+        /// conversation.
         private func serveOneClient() {
             defer { finished.signal() }
             // A CLI that never connects (a preflight rejection) must not hold
             // this thread forever.
-            var descriptor = pollfd(fd: listenerFD, events: Int16(POLLIN), revents: 0)
-            guard Darwin.poll(&descriptor, 1, 20_000) > 0 else { return }
-            var clientAddress = sockaddr_un()
-            var clientAddressLength = socklen_t(MemoryLayout<sockaddr_un>.size)
-            let clientFD = withUnsafeMutablePointer(to: &clientAddress) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
-                    Darwin.accept(listenerFD, sockaddrPointer, &clientAddressLength)
+            let deadline = Date().addingTimeInterval(Self.backstop)
+            var clientFD: Int32 = -1
+            while clientFD < 0 {
+                let remaining = deadline.timeIntervalSinceNow
+                guard remaining > 0 else { return }
+                var descriptor = pollfd(fd: listenerFD, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&descriptor, 1, Int32(remaining * 1000) + 1)
+                if ready < 0 {
+                    if Self.isTransient(errno) { continue }
+                    return noteFailure("poll")
+                }
+                if ready == 0 { continue }
+                var clientAddress = sockaddr_un()
+                var clientAddressLength = socklen_t(MemoryLayout<sockaddr_un>.size)
+                lock.lock()
+                clientFD = withUnsafeMutablePointer(to: &clientAddress) { pointer in
+                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                        Darwin.accept(listenerFD, sockaddrPointer, &clientAddressLength)
+                    }
+                }
+                let acceptError = errno
+                // An aborted accept is a client that connected and closed: it still counts.
+                if clientFD >= 0 || acceptError == ECONNABORTED { acceptedConnections += 1 }
+                lock.unlock()
+                if clientFD < 0 {
+                    if Self.isTransient(acceptError) { continue }
+                    errno = acceptError
+                    return noteFailure("accept")
                 }
             }
-            guard clientFD >= 0 else { return }
             defer { Darwin.close(clientFD) }
+            // An accepted socket inherits the listener's O_NONBLOCK on Darwin.
+            _ = fcntl(clientFD, F_SETFL, fcntl(clientFD, F_GETFL) & ~O_NONBLOCK)
 
             var pending = Data()
             var bytes = [UInt8](repeating: 0, count: 4096)
@@ -426,7 +496,11 @@ class CLIResolutionTestCase: XCTestCase {
                 let count = bytes.withUnsafeMutableBufferPointer { buffer in
                     Darwin.read(clientFD, buffer.baseAddress, buffer.count)
                 }
-                if count <= 0 { return }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    return noteFailure("read")
+                }
+                if count == 0 { return }
                 pending.append(contentsOf: bytes[0..<count])
                 while let newline = pending.firstIndex(of: 0x0A) {
                     let line = Data(pending[..<newline])
@@ -493,7 +567,8 @@ class CLIResolutionTestCase: XCTestCase {
                 let written = output.withUnsafeBytes { raw in
                     Darwin.write(clientFD, raw.baseAddress, raw.count)
                 }
-                if written <= 0 { return }
+                if written < 0, errno == EINTR { continue }
+                if written <= 0 { return noteFailure("write") }
                 output.removeFirst(written)
             }
         }
@@ -553,7 +628,7 @@ extension CLIResolutionTestCase {
     }
 
     fileprivate func assertLinkInventoryOnly(_ socket: CapturedCLISocket, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(socket.waitUntilFinished(), file: file, line: line)
+        XCTAssertTrue(socket.waitUntilServed(), file: file, line: line)
         let allowed: Set<String> = ["system.capabilities", "window.list", "workspace.list", "panel.list"]
         let unexpected = socket.requests.filter { !allowed.contains($0["method"] as? String ?? "") }
         XCTAssertTrue(unexpected.isEmpty, "Unexpected link requests: \(unexpected)", file: file, line: line)
@@ -831,8 +906,8 @@ extension CLIResolutionTestCase {
         if expectRejection {
             // A rejected argv never connects. The CLI has exited, so a
             // connection it did make is already queued: wait for the server
-            // to finish reading it, or a short moment when there is none.
-            _ = socket.waitUntilFinished(timeout: 0.1)
+            // to read all of it, so a request it sent is never missed.
+            _ = socket.waitUntilServed()
             return .success(DeclarationRun(stderr: errorText, queried: [], accepted: [], arity: "", positionals: 0, requests: socket.requests))
         }
         if errorText.localizedCaseInsensitiveContains("unknown flag")
@@ -934,7 +1009,7 @@ extension CLIResolutionSnapshotTests {
 
         XCTAssertEqual(run.result.status, 0, run.result.stderr)
         XCTAssertEqual(run.result.stdout, "OK \(panelRef) workspace:1 \(panelID) \"Theme \\\"Engine\\\"\\nLead\"\n")
-        XCTAssertTrue(run.socket.waitUntilFinished())
+        XCTAssertTrue(run.socket.waitUntilServed())
         let close = run.socket.requests.first(where: { $0["method"] as? String == "panel.close" })
         let params = close?["params"] as? [String: Any]
         XCTAssertEqual(params?["expected_title"] as? String, title)
@@ -961,7 +1036,7 @@ extension CLIResolutionSnapshotTests {
 
         XCTAssertEqual(run.result.status, 0, run.result.stderr)
         XCTAssertEqual(run.result.stdout, "OK \(panelID) \(workspaceID) \"\(title)\"\n")
-        XCTAssertTrue(run.socket.waitUntilFinished())
+        XCTAssertTrue(run.socket.waitUntilServed())
     }
 
     func testStatusOkWhenBundledAndPathAgree() {
@@ -1183,7 +1258,7 @@ extension CLIResolutionSnapshotTests {
                 environmentOverrides: ["C11_TRACE": "1"]
             ) else { return }
             XCTAssertEqual(result.status, 0, "\(result.stderr) requests=\(socket.requests)")
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving")
             let read = socket.requests.first(where: { $0["method"] as? String == "panel.read_text" })
             let params = read?["params"] as? [String: Any]
             XCTAssertEqual(params?["panel_id"] as? String, item.expectedPanelID)
@@ -1204,7 +1279,7 @@ extension CLIResolutionSnapshotTests {
             ]
         ) else { return }
         XCTAssertEqual(result.status, 0, "\(result.stderr) requests=\(socket.requests)")
-        XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving")
+        XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving")
         let read = socket.requests.first(where: { $0["method"] as? String == "panel.read_text" })
         let params = read?["params"] as? [String: Any]
         XCTAssertEqual(params?["panel_id"] as? String, codexID)
@@ -1221,7 +1296,7 @@ extension CLIResolutionSnapshotTests {
             socketPath: socket.path
         ) else { return }
         XCTAssertEqual(result.status, 0, "\(result.stderr) requests=\(socket.requests)")
-        XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving")
+        XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving")
         let eval = socket.requests.first(where: { $0["method"] as? String == "browser.eval" })
         let evalParams = eval?["params"] as? [String: Any]
         XCTAssertEqual(evalParams?["panel_id"] as? String, "panel:1")
@@ -1375,7 +1450,7 @@ extension CLIResolutionSnapshotTests {
             }
             guard let result = runCLI(item.command, socketPath: socket.path) else { return }
             XCTAssertEqual(result.status, 0, "\(item.command): \(result.stderr)")
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving \(item.command)")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving \(item.command)")
             guard let request = socket.requests.first(where: { $0["method"] as? String == item.method }) else {
                 XCTFail("Expected \(item.method) for \(item.command), got \(socket.requests)")
                 continue
@@ -1426,7 +1501,7 @@ extension CLIResolutionSnapshotTests {
                 environmentOverrides: environmentOverrides
             ) else { return }
             XCTAssertEqual(result.status, 0, "\(item.command): \(result.stderr)")
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving \(item.command)")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving \(item.command)")
             XCTAssertTrue(
                 socket.requests.contains(where: { $0["method"] as? String == item.method }),
                 "Expected \(item.method) for \(item.command), got \(socket.requests)"
@@ -1470,7 +1545,7 @@ extension CLIResolutionSnapshotTests {
             ) else { return }
             XCTAssertEqual(result.status, 0, "\(command): \(result.stderr)")
             XCTAssertFalse(result.stderr.localizedCaseInsensitiveContains("unknown flag"), result.stderr)
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving \(command)")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving \(command)")
             if let legacyText {
                 XCTAssertTrue(
                     socket.legacyCommands.contains(where: { $0.contains(legacyText) }),
@@ -1600,7 +1675,7 @@ extension CLIResolutionSnapshotTests {
             socketPath: socket.path
         ) else { return }
         XCTAssertFalse(result.stderr.localizedCaseInsensitiveContains("unknown flag"), result.stderr)
-        XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving tmux compatibility request")
+        XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving tmux compatibility request")
         XCTAssertTrue(
             socket.requests.contains(where: { $0["method"] as? String == "workspace.create" }),
             "Expected tmux new-window to reach workspace.create, got \(socket.requests)"
@@ -1700,7 +1775,7 @@ extension CLIResolutionSnapshotTests {
                   line: line
               )
         else { return nil }
-        _ = socket.waitUntilFinished()
+        _ = socket.waitUntilServed()
         let requests = socket.requests.map { request -> String in
             var request = request
             request.removeValue(forKey: "id")
@@ -1812,7 +1887,7 @@ extension CLIResolutionSnapshotTests {
         else { return }
         XCTAssertFalse(result.stderr.localizedCaseInsensitiveContains("unknown flag"), result.stderr)
         XCTAssertFalse(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"), result.stdout)
-        _ = socket.waitUntilFinished()
+        _ = socket.waitUntilServed()
         let params = try XCTUnwrap(
             socket.requests.first(where: { $0["method"] as? String == "workspace.create" })?["params"] as? [String: Any],
             "\(socket.requests) \(result.stderr)"
@@ -1888,7 +1963,7 @@ extension CLIResolutionSnapshotTests {
             guard let socket = try? CapturedCLISocket(),
                   let result = runCLI(argv, socketPath: socket.path) else { return }
             XCTAssertEqual(result.status, 0, "\(argv): \(result.stderr)")
-            _ = socket.waitUntilFinished()
+            _ = socket.waitUntilServed()
             guard let params = socket.requests.first(where: { $0["method"] as? String == method })?["params"] as? [String: Any] else {
                 XCTFail("\(argv): expected \(method), got \(socket.requests)")
                 continue
@@ -1917,7 +1992,7 @@ extension CLIResolutionSnapshotTests {
                   let result = runCLI(argv, socketPath: socket.path, environmentOverrides: ["C11_PANEL_ID": caller])
             else { return }
             XCTAssertEqual(result.status, 0, "\(argv): \(result.stderr)")
-            _ = socket.waitUntilFinished()
+            _ = socket.waitUntilServed()
             guard let params = socket.requests.first(where: { $0["method"] as? String == method })?["params"] as? [String: Any] else {
                 XCTFail("\(argv): expected \(method), got \(socket.requests)")
                 continue
@@ -1955,7 +2030,7 @@ extension CLIResolutionSnapshotTests {
         for (argv, amount) in [(["resize-pane", "--pane", "area:1", "-L", "500"], 500), (["resize-pane", "--pane", "area:1", "-R", "--amount", "7"], 7)] {
             guard let run = runClose(argv) else { return }
             XCTAssertEqual(run.result.status, 0, "\(argv): \(run.result.stderr)")
-            _ = run.socket.waitUntilFinished()
+            _ = run.socket.waitUntilServed()
             let params = run.socket.requests.first(where: { $0["method"] as? String == "area.resize" })?["params"] as? [String: Any]
             XCTAssertEqual(params?["amount"] as? Int, amount, "\(argv): \(run.socket.requests)")
         }
@@ -2670,7 +2745,7 @@ extension CLIHandlerRoutingTests {
             XCTAssertEqual(result.status, 1)
             XCTAssertEqual(result.stdout, "")
             XCTAssertEqual(result.stderr, "Error: A mailbox envelope needs --to or --topic.\n")
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving")
             XCTAssertTrue(socket.requests.isEmpty, "mailbox send should reject before writing to the socket")
         }
     }
@@ -2736,7 +2811,7 @@ extension CLIHandlerRoutingTests {
         ) else { return }
         XCTAssertNotEqual(missingKind.status, 0)
         // The CLI has exited, so a connection it made is already queued.
-        XCTAssertFalse(socket.waitUntilFinished(timeout: 0.2), "a missing --kind value must fail before socket I/O")
+        XCTAssertFalse(socket.connectionMade, "a missing --kind value must fail before socket I/O")
         XCTAssertTrue(socket.requests.isEmpty)
 
         guard let adHocSocket = try? CapturedCLISocket() else {
@@ -2824,7 +2899,7 @@ extension CLIHandlerRoutingTests {
             guard let result = runCLI(command, socketPath: socket.path) else { return }
             XCTAssertEqual(result.status, 0, "\(command): \(result.stderr)")
             XCTAssertFalse(result.stderr.localizedCaseInsensitiveContains("unknown flag"), result.stderr)
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving \(command)")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving \(command)")
             XCTAssertTrue(socket.requests.isEmpty, "no-op issued a request: \(socket.requests)")
         }
     }
@@ -2843,7 +2918,7 @@ extension CLIHandlerRoutingTests {
             }
             guard let result = runCLI(command, socketPath: socket.path) else { return }
             XCTAssertEqual(result.status, 0, "\(command): \(result.stderr)")
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving \(command)")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving \(command)")
             XCTAssertTrue(
                 socket.requests.contains(where: { $0["method"] as? String == method }),
                 "Expected \(method) for \(command), got \(socket.requests)"
@@ -2945,7 +3020,7 @@ extension CLIHandlerRoutingTests {
             guard let socket = try? CapturedCLISocket(),
                   let result = runCLI(argv, socketPath: socket.path) else { return nil }
             XCTAssertEqual(result.status, 0, "\(argv): \(result.stderr)")
-            XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving \(argv)")
+            XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving \(argv)")
             return socket.requests.first(where: { $0["method"] as? String == "panel.get_metadata" })?["params"] as? [String: Any]
         }
         let panel = Self.declPanelID
@@ -2963,7 +3038,7 @@ extension CLIHandlerRoutingTests {
               let result = runCLI(["respawn-pane", "--panel", Self.declPanelID, "ls", "-la"], socketPath: socket.path)
         else { return }
         XCTAssertEqual(result.status, 0, result.stderr)
-        XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish serving respawn-pane")
+        XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish serving respawn-pane")
         let text = socket.requests.first(where: { $0["method"] as? String == "panel.send_text" })?["params"]
             .flatMap { ($0 as? [String: Any])?["text"] as? String }
         XCTAssertTrue(text?.hasSuffix("ls -la\n") ?? false, String(describing: text))
@@ -2984,7 +3059,7 @@ extension CLIHandlerRoutingTests {
         for (argv, method, key, value) in cases {
             guard let run = runClose(argv) else { return }
             XCTAssertEqual(run.result.status, 0, "\(argv): \(run.result.stderr)")
-            _ = run.socket.waitUntilFinished()
+            _ = run.socket.waitUntilServed()
             let params = run.socket.requests.first(where: { $0["method"] as? String == method })?["params"] as? [String: Any]
             XCTAssertEqual(params?[key] as? String, value, "\(argv): \(run.socket.requests)")
         }
@@ -2996,7 +3071,7 @@ extension CLIHandlerRoutingTests {
             $0.reply(to: "system.identify", with: ["caller": ["window_id": window]])
         }) else { return }
         XCTAssertEqual(run.result.status, 0, run.result.stderr)
-        _ = run.socket.waitUntilFinished()
+        _ = run.socket.waitUntilServed()
         let identify = run.socket.requests.first(where: { $0["method"] as? String == "system.identify" })?["params"] as? [String: Any]
         XCTAssertEqual((identify?["caller"] as? [String: Any])?["workspace_id"] as? String, Self.closeWorkspace)
         XCTAssertEqual(run.socket.legacyCommands, ["close_window \(window)"])
@@ -3156,7 +3231,7 @@ final class CLIThemesWithTerminalTests: CLIResolutionTestCase {
     }
 
     private func methods(_ socket: CapturedCLISocket) -> [String] {
-        XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish")
+        XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish")
         return socket.requests.compactMap { $0["method"] as? String }.filter { $0.hasPrefix("theme.") }
     }
 
@@ -3359,7 +3434,7 @@ extension CLIResolutionSnapshotTests {
         let socket = try CapturedCLISocket()
         let result = try XCTUnwrap(runCLI(args, socketPath: socket.path), file: file, line: line)
         XCTAssertEqual(result.status, 0, result.stderr, file: file, line: line)
-        XCTAssertTrue(socket.waitUntilFinished(), "fake socket did not finish", file: file, line: line)
+        XCTAssertTrue(socket.waitUntilServed(), "fake socket did not finish", file: file, line: line)
         let launch = socket.requests.first { $0["method"] as? String == "config.launch" }
         let params = launch?["params"] as? [String: Any]
         return try XCTUnwrap(params, "no config.launch in \(socket.requests)", file: file, line: line)
@@ -3505,9 +3580,7 @@ extension CLISocketOverrideTests {
                 "C11_SOCKET_PATH": other, "CMUX_SOCKET_PATH": socket.path,
             ]) else { return }
             XCTAssertEqual(result.status, 0, "\(other): \(result.stderr)")
-            // The CLI has exited, so the fake server finishes at once; the bound
-            // only absorbs a loaded host's thread scheduling.
-            XCTAssertTrue(socket.waitUntilFinished(timeout: 10), other)
+            XCTAssertTrue(socket.waitUntilServed(), other)
             XCTAssertEqual(socket.legacyCommands.filter { $0 == "ping" }.count, 1, "\(other): \(socket.legacyCommands)")
             XCTAssertFalse(result.stderr.contains("is not a c11 socket"), result.stderr)
         }
@@ -3520,7 +3593,7 @@ extension CLISocketOverrideTests {
             "C11_SOCKET_PATH": "/tmp/mine-\(UUID().uuidString).sock",
         ]) else { return }
         XCTAssertEqual(result.status, 0, result.stderr)
-        XCTAssertTrue(socket.waitUntilFinished(timeout: 10))
+        XCTAssertTrue(socket.waitUntilServed())
         XCTAssertEqual(socket.legacyCommands.filter { $0 == "ping" }.count, 1, "\(socket.legacyCommands)")
     }
 

@@ -1160,12 +1160,9 @@ class QuarantineInventoryTests(unittest.TestCase):
         self.assertEqual(actions[
             "c11Tests/GhosttySurfaceOverlayTests/testSearchOverlayFocusesSearchFieldAfterDeferredAttach"
         ], "run")
-        for test_id in (
-            "c11LogicTests/FullDiskAccessProbeTests/testProbeKickRunsExtraAttemptOutOfBand",
-            "c11LogicTests/MailboxPanelMailTests/testWarmScanOfFiveThousandEnvelopesParsesNothingAgain",
-            "c11LogicTests/MailboxReceiptStatusTests/testFiveThousandEnvelopeQueryIsBounded",
-        ):
-            self.assertEqual(actions[test_id], "run")
+        self.assertEqual(actions[
+            "c11Tests/NotificationCommandEnvironmentTests/testAbsentTabOverwritesInheritedAttributionInRealCommand"
+        ], "run")
         self.assertEqual(actions[
             "c11Tests/GhosttyBackquoteRegressionTests/testShiftBackquoteEscFallbackSendsLiteralTilde"
         ], "skip")

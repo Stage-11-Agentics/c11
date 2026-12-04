@@ -1661,7 +1661,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         }, close: {})
         defer { broker.disconnect(reg) }
         broker.deliver(reg, timeout: 30, inlineText: "<c11-msg/>", inlineIDs: ["01M6HZ7FRRAB13BQZTPFRJXV76"]) { _, _ in }
-        wait(for: [sent], timeout: 1)
+        wait(for: [sent], timeout: 10)
     }
 
     func testAcceptedDeliverySettlesOnlyAfterWorkspaceCallback() {
@@ -1684,12 +1684,12 @@ final class MailboxNativeDoorbellTests: XCTestCase {
             XCTAssertEqual(result, .accepted(late: false))
             settlement = finish
         }
-        wait(for: [sent], timeout: 1)
+        wait(for: [sent], timeout: 10)
         broker.resolve(reg, requestID: request, result: .accepted(late: false))
         lock.lock(); let beforeWorkspace = settledCount; lock.unlock()
         XCTAssertEqual(beforeWorkspace, 0, "the acceptance frame alone cannot confirm Workspace coverage")
         settlement?()
-        wait(for: [settledFrame], timeout: 1)
+        wait(for: [settledFrame], timeout: 10)
         lock.lock(); let afterWorkspace = settledCount; lock.unlock()
         XCTAssertEqual(afterWorkspace, 1)
     }
@@ -1715,14 +1715,14 @@ final class MailboxNativeDoorbellTests: XCTestCase {
             settleCoverage = settle
             replayed.fulfill()
         }
-        wait(for: [sent], timeout: 1)
+        wait(for: [sent], timeout: 10)
         let frame = try JSONSerialization.data(withJSONObject: [
             "type": "accepted", "delivery_id": request.uuidString, "disposition": "already_admitted",
         ])
         broker.consume(frame, registration: reg)
-        wait(for: [replayed], timeout: 1)
+        wait(for: [replayed], timeout: 10)
         settleCoverage?()
-        wait(for: [settledFrame], timeout: 1)
+        wait(for: [settledFrame], timeout: 10)
     }
 
     private func inlineRegistration(inline: Bool = true) -> MailboxNativeDoorbell.Registration {
@@ -1751,7 +1751,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         let request = broker.deliver(reg, timeout: 0.1, inlineText: "the mail") { result, _ in
             lock.lock(); results.append(result); lock.unlock()
         }
-        wait(for: [sent], timeout: 1)
+        wait(for: [sent], timeout: 10)
         broker.consume(self.frame(["type": "queued", "delivery_id": request.uuidString]), registration: reg)
         try XCTUnwrap(fireDeadline)()
         broker.consume(self.frame(["type": "accepted", "delivery_id": request.uuidString]), registration: reg)
@@ -1770,7 +1770,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         }
         broker.consume(try JSONSerialization.data(withJSONObject: ["type": "queued", "delivery_id": request.uuidString]),
                        registration: reg)
-        wait(for: [failed], timeout: 1)
+        wait(for: [failed], timeout: 10)
     }
 
     func testReplacementWritesRetirementFrameBeforeClosingOldStream() {
@@ -1783,7 +1783,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         })
         let next = registration(panel: old.panelID)
         broker.register(next, write: { _ in true }, close: {})
-        wait(for: [retired], timeout: 1)
+        wait(for: [retired], timeout: 10)
         XCTAssertEqual(broker.registration(panelID: old.panelID), next)
         broker.disconnect(next)
     }
@@ -1801,7 +1801,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         }, close: {}))
         defer { releaseWriter.signal(); broker.disconnect(current) }
         broker.deliver(current, timeout: 3) { _ in }
-        wait(for: [writerBusy], timeout: 1)
+        wait(for: [writerBusy], timeout: 10)
 
         var sockets: [Int32] = [-1, -1]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), 0)
@@ -1884,7 +1884,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         var completion: MailboxNativeDoorbell.Result?
         broker.register(reg, write: { _ in sent.fulfill(); return true }, close: {})
         let request = broker.deliver(reg) { completion = $0 }
-        wait(for: [sent], timeout: 1)
+        wait(for: [sent], timeout: 10)
         broker.resolve(reg, requestID: request, result: .accepted(late: false))
         broker.disconnect(reg) // Before the queued main-actor callback executes.
         XCTAssertEqual(completion, .accepted(late: false))
@@ -2168,10 +2168,10 @@ final class MailboxNativeDoorbellTests: XCTestCase {
             case .queued: XCTFail("this route has no inline mail to queue")
             }
         }
-        wait(for: [dispatched, failed], timeout: 2)
+        wait(for: [dispatched, failed], timeout: 10)
         broker.resolve(reg, requestID: request, result: .accepted(late: false))
         broker.resolve(reg, requestID: request, result: .accepted(late: false))
-        wait(for: [accepted], timeout: 1)
+        wait(for: [accepted], timeout: 10)
         broker.disconnect(reg)
     }
 
@@ -2196,7 +2196,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
             var frame: [String: Any] = ["type": "rejected", "delivery_id": try offered.deliveryID()]
             if let reason { frame["reason"] = reason }
             broker.consume(try JSONSerialization.data(withJSONObject: frame), registration: reg)
-            wait(for: [failed], timeout: 1)
+            wait(for: [failed], timeout: 10)
             broker.disconnect(reg)
         }
     }
@@ -2212,7 +2212,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
             broker.consume(try JSONSerialization.data(withJSONObject: [
                 "type": "rejected", "delivery_id": try offered.deliveryID(), "reason": "refused",
             ]), registration: reg)
-            wait(for: [failed], timeout: 1)
+            wait(for: [failed], timeout: 10)
             broker.disconnect(reg)
         }
     }
@@ -2227,9 +2227,9 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         }
         let id = try offered.deliveryID()
         broker.consume(try JSONSerialization.data(withJSONObject: ["type": "rejected", "delivery_id": id, "reason": "unconfirmed"]), registration: reg)
-        wait(for: [failed], timeout: 1)
+        wait(for: [failed], timeout: 10)
         broker.consume(try JSONSerialization.data(withJSONObject: ["type": "accepted", "delivery_id": id]), registration: reg)
-        wait(for: [accepted], timeout: 1)
+        wait(for: [accepted], timeout: 10)
         broker.disconnect(reg)
     }
 
@@ -2256,7 +2256,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
             return true
         }, close: {})
         broker.deliver(reg, timeout: 30) { result in offer.reply?(result) }
-        wait(for: [offer.sent], timeout: 1)
+        wait(for: [offer.sent], timeout: 10)
         return offer
     }
 
@@ -2266,15 +2266,16 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         let deadline = expectation(description: "second deadline is independent of writer")
         let release = DispatchSemaphore(value: 0)
         broker.register(first, write: { _ in
-            writing.fulfill(); _ = release.wait(timeout: .now() + 2); return true
+            // Held past the 10 s wait below, so a deadline that waited on this write fails.
+            writing.fulfill(); _ = release.wait(timeout: .now() + 30); return true
         }, close: {})
         broker.register(second, write: { _ in true }, close: {})
         broker.deliver(first, timeout: 5) { _ in }
-        wait(for: [writing], timeout: 1)
+        wait(for: [writing], timeout: 10)
         broker.deliver(second, timeout: 0.03) { result in
             XCTAssertEqual(result, .failed("native_timeout")); deadline.fulfill()
         }
-        wait(for: [deadline], timeout: 0.3)
+        wait(for: [deadline], timeout: 10)
         release.signal()
         broker.disconnect(first)
         broker.disconnect(second)
@@ -2288,13 +2289,13 @@ final class MailboxNativeDoorbellTests: XCTestCase {
             return true
         }, close: {})
         let request = broker.deliver(old) { result in XCTAssertEqual(result, .failed("native_replaced")); failed.fulfill() }
-        wait(for: [sent], timeout: 1)
+        wait(for: [sent], timeout: 10)
         let next = registration(panel: old.panelID)
         broker.register(next, write: { _ in true }, close: {})
         broker.disconnect(old)
         broker.resolve(old, requestID: request, result: .accepted(late: false))
         XCTAssertEqual(broker.registration(panelID: old.panelID), next)
-        wait(for: [failed], timeout: 1)
+        wait(for: [failed], timeout: 10)
         broker.disconnect(next)
     }
 
@@ -2386,14 +2387,14 @@ final class MailboxNativeDoorbellTests: XCTestCase {
 
         XCTAssertEqual(admit("first"), .doorbell(bytes: 4, effect: .ring))
         let first = offer(["first"])
-        wait(for: [sent[0]], timeout: 1)
+        wait(for: [sent[0]], timeout: 10)
         broker.resolve(reg, requestID: first, result: .failed("native_timeout"))
         XCTAssertFalse(nativeAvailable(), "rechecks must not retry the failed envelope")
         XCTAssertEqual(admit("first"), .buffered(bytes: 4), "redelivery of one ID is not new mail")
 
         XCTAssertEqual(admit("second"), .doorbell(bytes: 4, effect: .ring))
         let second = offer(["first", "second"])
-        wait(for: [sent[1]], timeout: 1)
+        wait(for: [sent[1]], timeout: 10)
         broker.resolve(reg, requestID: second, result: .failed("native_write_failed"))
         XCTAssertFalse(nativeAvailable(), "a failed retry must latch its new IDs too")
         XCTAssertEqual(admit("second"), .buffered(bytes: 4))

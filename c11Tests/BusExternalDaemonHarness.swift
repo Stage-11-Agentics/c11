@@ -461,8 +461,10 @@ final class BusExternalHarnessSelfTests: HostTransportConformanceSuite {
             let token = UUID().uuidString
             try! token.write(to: core.directory.appendingPathComponent(BusExternalConfiguration.leaseFile),
                              atomically: true, encoding: .utf8)
+            // The daemon's deadline is short so a silent peer is quick; the
+            // adapter's is A6's 2 s, which an answer under load never meets.
             let json: [String: Any] = ["hosts": hosts, "app_host": "laptop", "daemon_deadline_s": 0.18,
-                                       "adapter_deadline_s": 0.25, "sealed": false, "lease": token,
+                                       "adapter_deadline_s": HostTransportBounds.sendDeadline, "sealed": false, "lease": token,
                                        "shared_world": sharedWorld]
             let data = try! JSONSerialization.data(withJSONObject: json)
             external = try! BusExternalHarness.make(try! JSONDecoder().decode(BusExternalConfiguration.self, from: data))

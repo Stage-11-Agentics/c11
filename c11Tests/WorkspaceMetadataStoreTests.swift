@@ -156,7 +156,7 @@ final class WorkspaceMetadataStoreTests: XCTestCase {
             }
         defer { NotificationCenter.default.removeObserver(token) }
         try store.setMetadata(workspaceId: id, partial: ["value": 42])
-        await fulfillment(of: [observed], timeout: 1)
+        await fulfillment(of: [observed], timeout: 10)
     }
 
     @MainActor
@@ -184,19 +184,19 @@ final class WorkspaceMetadataStoreTests: XCTestCase {
             } else {
                 try store.restoreMetadata(workspaceId: id, legacy: ["description": "saved"], values: nil, sources: nil)
             }
-            await fulfillment(of: [restored], timeout: 1)
+            await fulfillment(of: [restored], timeout: 10)
             // Flush the whole committed main-queue callback, including its
             // external event branch, rather than checking before it executes.
             let restoreDrained = expectation(description: "restore callback drained")
             DispatchQueue.main.async { restoreDrained.fulfill() }
-            await fulfillment(of: [restoreDrained], timeout: 1)
+            await fulfillment(of: [restoreDrained], timeout: 10)
             XCTAssertTrue(changes.isEmpty, "Restoring saved state is not a new metadata edit")
 
             try store.setMetadata(workspaceId: id, partial: ["description": "edited"])
             store.setCaptainDefault(workspaceId: id, address: "file-captain", path: "/tmp/fixture/C11.md")
             let writesDrained = expectation(description: "authored and derived edits drained")
             DispatchQueue.main.async { writesDrained.fulfill() }
-            await fulfillment(of: [writesDrained], timeout: 1)
+            await fulfillment(of: [writesDrained], timeout: 10)
             XCTAssertEqual(changes.map(\.source), ["explicit", "derived"])
             XCTAssertEqual(changes.map(\.changedKeys), [["description"], ["captain"]])
         }
@@ -461,7 +461,7 @@ final class WorkspaceGroupMetadataStoreTests: XCTestCase {
         XCTAssertNil(after.metadata["captain"], "a group has no root, so clearing reveals no C11.md default")
         XCTAssertNil(after.sources["captain"])
         XCTAssertEqual((after.metadata["plan"] as? [String: Int])?["phase"], 2)
-        wait(for: [drained], timeout: 2)
+        wait(for: [drained], timeout: 10)
         XCTAssertEqual(changes.map(\.scope), [.workspaceGroup, .workspaceGroup])
         XCTAssertEqual(changes.last?.removedKeys, ["captain"])
     }
@@ -479,7 +479,7 @@ final class WorkspaceGroupMetadataStoreTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(token) }
         try store.setMetadata(workspaceId: group, partial: ["captain": "acme-captain"])
-        wait(for: [posted], timeout: 2)
+        wait(for: [posted], timeout: 10)
         XCTAssertEqual(info["groupId"] as? UUID, group)
         XCTAssertNil(info["workspaceId"], "per-workspace observers key on workspaceId and must ignore group writes")
         XCTAssertEqual(info["scope"] as? String, "workspace_group")

@@ -80,7 +80,7 @@ final class HCInputAdmissionTests: XCTestCase {
         let input = coordinator(writer, encoder: encoder)
         let operation = request()
         let task = Task { await input.submit(operation) }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         input.invalidate(generation: 3, reason: .inputFault)
         await encoder.release()
         guard case .refused = await task.value else { return XCTFail("stale body written") }
@@ -121,9 +121,9 @@ final class HCInputAdmissionTests: XCTestCase {
             displayRevision: { revision }, report: { _ in })
         let operation = request()
         let task = Task { await input.submit(operation) }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         task.cancel()
-        await fulfillment(of: [cancelled], timeout: 2)
+        await fulfillment(of: [cancelled], timeout: 10)
         writer.releaseForCleanup()
         guard case .uncertain(let receipt) = await task.value else { return XCTFail("partial write must stay uncertain") }
         XCTAssertEqual(receipt.bodyBytesWritten, 3)
@@ -364,9 +364,9 @@ final class HCInputAdmissionTests: XCTestCase {
             source: .mailbox, payload: Data("invitation".utf8), submitReturn: true, returnGuard: { _ in false },
             returnGuardLooks: 3)
         let task = Task { await input.submit(operation) }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         task.cancel()
-        await fulfillment(of: [cancelled], timeout: 2)
+        await fulfillment(of: [cancelled], timeout: 10)
         held.releaseForCleanup()
         guard case .uncertain(let receipt) = await task.value else { return XCTFail("a partial write must stay uncertain") }
         XCTAssertNil(receipt.returnWithheld, "a write cancelled mid-body")
@@ -385,7 +385,7 @@ final class HCInputAdmissionTests: XCTestCase {
         input.receiveRaw(Data("\u{1b}[O".utf8), kind: .key, generation: 3)
         input.receiveRaw(size, kind: .query, generation: 3)
         input.receiveRaw(Data("x".utf8), kind: .key, generation: 3)
-        await fulfillment(of: [completed], timeout: 2)
+        await fulfillment(of: [completed], timeout: 10)
         let batches = writer.frames
         XCTAssertEqual(batches.count, 2)
         guard batches.count == 2, batches[0].count == 2, case .resize(let grid) = batches[0][0],
@@ -408,7 +408,7 @@ final class HCInputAdmissionTests: XCTestCase {
             claimInBandGrid: { _, _ in false })
         let bytes = Data("\u{1b}[48;24;80;480;800t".utf8)
         input.receiveRaw(bytes, kind: .query, generation: 3)
-        await fulfillment(of: [completed], timeout: 2)
+        await fulfillment(of: [completed], timeout: 10)
         XCTAssertEqual(writer.frames.first?.count, 1)
         XCTAssertEqual(writer.received, bytes)
     }
@@ -568,7 +568,7 @@ final class HCInputAdmissionTests: XCTestCase {
             encoder: HCAdmissionEncoder(), screen: HCAdmissionScreen(receipt: nil),
             displayRevision: { self.revision }, report: { reports.add($0); done.fulfill() }, reportedSources: [])
         raw.receiveRaw(Data("x".utf8), kind: .key, generation: 3)
-        await fulfillment(of: [done], timeout: 2)
+        await fulfillment(of: [done], timeout: 10)
         XCTAssertEqual(reports.all.count, 2)
     }
 
@@ -667,7 +667,7 @@ final class HCInputAdmissionTests: XCTestCase {
         XCTAssertTrue(runtime.bind(firstPort, display: display(3).revision))
         XCTAssertEqual(first.writeCount, 0, "nothing may be sent before the owner drains")
         pending.drain(runtime: runtime, panelID: panel)
-        await fulfillment(of: [completed], timeout: 2)
+        await fulfillment(of: [completed], timeout: 10)
         guard case .written(let receipt)? = results.all.first else { return XCTFail("launcher not written") }
         XCTAssertTrue(receipt.returnWritten)
         XCTAssertEqual(first.received, Data("claude".utf8) + Data([13]))
@@ -1166,7 +1166,7 @@ final class HCResumeInputFaultTests: XCTestCase {
             return third
         }
         runtime.connectionLost(.connectionLost)
-        await fulfillment(of: [resolving], timeout: 2)
+        await fulfillment(of: [resolving], timeout: 10)
         let obsoleteAttempt = try XCTUnwrap(runtime.reconnectAttemptForTesting)
 
         let bodyWritten = expectation(description: "body written before Return")
@@ -1180,7 +1180,7 @@ final class HCResumeInputFaultTests: XCTestCase {
         let request = HCInputRequest(operationID: UUID(), panelID: panel, key: key, attachmentGeneration: 2,
             source: .socket, payload: Data("echo survived".utf8), submitReturn: true)
         let send = Task { @MainActor in await runtime.submitInput(request) }
-        await fulfillment(of: [bodyWritten], timeout: 2)
+        await fulfillment(of: [bodyWritten], timeout: 10)
 
         await resolution.release(())
         await obsoleteAttempt.value
@@ -1520,7 +1520,8 @@ final class HCInputReadyQueueTests: XCTestCase {
         .written(HCWriteReceipt(operationID: UUID(), attachmentGeneration: 1, bodyBytesWritten: 1, returnWritten: true))
     }
 
-    private func submit(_ queue: HCInputReadyQueue, _ state: State, _ label: String, wait: TimeInterval = 3,
+    /// The default wait outlasts `until`'s 10 s backstop, so only a broken queue waits it out.
+    private func submit(_ queue: HCInputReadyQueue, _ state: State, _ label: String, wait: TimeInterval = 30,
                         screen: (@MainActor (any HCAttachment, UInt64) async -> Bool)? = nil) -> Task<HCInputOutcome, Never> {
         let attachment = attachment
         let outcome = written()
@@ -1540,8 +1541,9 @@ final class HCInputReadyQueueTests: XCTestCase {
         }
     }
 
+    /// Polls `condition` every 2 ms, up to a 10 s backstop.
     private func until(_ condition: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(nanoseconds: 2_000_000) }
+        for _ in 0..<5000 where !condition() { try? await Task.sleep(nanoseconds: 2_000_000) }
         XCTAssertTrue(condition(), "condition not reached", file: file, line: line)
     }
 
@@ -1576,12 +1578,14 @@ final class HCInputReadyQueueTests: XCTestCase {
     }
 
     func testAWaitThatTimesOutRefusesWithItsReasonAndSendsNothing() async {
-        let queue = HCInputReadyQueue(), state = State()
-        let started = Date()
+        let clock = HCReadyQueueClock()
+        let queue = clock.queue(), state = State()
+        let started = clock.now
         let outcome = await submit(queue, state, "late", wait: 0.15).value
         guard case .refused(.unavailable) = outcome else { return XCTFail("want refused(unavailable), got \(outcome)") }
-        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.14, "it waited its bound")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        // Measured on the queue's own clock, which only its polls advance.
+        XCTAssertGreaterThanOrEqual(clock.now - started, 140_000_000, "it waited its bound")
+        XCTAssertLessThanOrEqual(clock.now - started, 150_000_000 + HCInputReadyQueue.pollNanoseconds, "and no longer")
         XCTAssertEqual(state.sent, [])
     }
 
@@ -1606,12 +1610,12 @@ final class HCInputReadyQueueTests: XCTestCase {
     }
 
     func testZeroWaitAnswersAtOnceAsBefore() async {
-        let queue = HCInputReadyQueue(), state = State()
-        let started = Date()
+        let clock = HCReadyQueueClock()
+        let queue = clock.queue(), state = State()
         guard case .refused(.unavailable) = await submit(queue, state, "now", wait: 0).value else {
             return XCTFail("a zero wait refuses at once")
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.1)
+        XCTAssertEqual(clock.sleeps, 0, "a zero wait refuses at once: it never polls")
         state.ready = true
         let outcome = await submit(queue, state, "ready", wait: 0, screen: { _, _ in
             state.screenAsks += 1; return false
@@ -1621,12 +1625,12 @@ final class HCInputReadyQueueTests: XCTestCase {
     }
 
     func testAFailedTerminalRefusesWithoutWaiting() async {
-        let queue = HCInputReadyQueue()
-        let started = Date()
+        let clock = HCReadyQueueClock()
+        let queue = clock.queue()
         let outcome = await queue.submit(waitSeconds: 3, readiness: { .failed(.unavailable) },
                                          screenReady: nil, send: { _ in XCTFail("sent"); return .refused(.cancelled) })
         guard case .refused(.unavailable) = outcome else { return XCTFail("got \(outcome)") }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+        XCTAssertEqual(clock.sleeps, 0, "a failed terminal refuses without one poll of its 3 s wait")
     }
 
     func testCancellingAWaitRefusesCancelledAndSendsNothing() async {
@@ -1805,7 +1809,7 @@ final class HCInputReadyQueueTests: XCTestCase {
 
     func testATurnThatNeverReachesTheHeadReportsWhatTheHeadWaitsFor() async {
         let queue = HCInputReadyQueue(), state = State()
-        let head = submit(queue, state, "head", wait: 2)
+        let head = submit(queue, state, "head", wait: 30)   // outlasts `behind`; cancelled below
         await until { queue.count == 1 }
         let behind = await submit(queue, state, "behind", wait: 0.1).value
         guard case .refused(.unavailable) = behind else { return XCTFail("want unavailable, got \(behind)") }
@@ -1815,13 +1819,16 @@ final class HCInputReadyQueueTests: XCTestCase {
     }
 
     func testTheScreenCheckIsBoundedByTheCallersDeadline() async {
-        let slow = Attachment(screenDelayNanoseconds: 1_500_000_000)
+        // The slow screen answers after 30 s: only the 50 ms bound can answer
+        // within the 10 s backstop.
+        let slow = Attachment(screenDelayNanoseconds: 30_000_000_000)
         let revision = HCDisplayRevision(attachmentGeneration: 1, displayGeneration: 1)
         let started = Date()
         let late = await HCInputReadyQueue.screenCurrent(slow, after: revision, within: 50_000_000)
         XCTAssertFalse(late)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
-        let current = await HCInputReadyQueue.screenCurrent(attachment, after: revision, within: 1_000_000_000)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        // A screen that answers at once, inside a 10 s bound.
+        let current = await HCInputReadyQueue.screenCurrent(attachment, after: revision, within: 10_000_000_000)
         XCTAssertTrue(current)
     }
 
@@ -1985,6 +1992,21 @@ final class HCInputReadyQueueTests: XCTestCase {
         pending.submit(item, runtime: runtime, panelID: runtime.identity.panelID, allowQueue: true,
                        demandStart: { asks.count += 1 })
         XCTAssertEqual(asks.count, 1, "a bound panel sends at once and asks nothing")
+    }
+}
+
+/// The ready queue's clock for tests that count its polls: each sleep advances
+/// the clock by what was asked and returns at once, so a wait is measured in
+/// the queue's own polls, never in scheduling.
+private final class HCReadyQueueClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nanoseconds: UInt64 = 1_000_000_000
+    private var count = 0
+    var now: UInt64 { lock.lock(); defer { lock.unlock() }; return nanoseconds }
+    var sleeps: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func sleep(_ duration: UInt64) { lock.lock(); nanoseconds &+= duration; count += 1; lock.unlock() }
+    func queue() -> HCInputReadyQueue {
+        HCInputReadyQueue(now: { self.now }, sleep: { self.sleep($0) })
     }
 }
 

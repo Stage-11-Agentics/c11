@@ -51,6 +51,33 @@ final class PanelLivenessDeriverTests: XCTestCase {
         return cond()
     }
 
+    /// Returns once every block already on the main queue has run (the deriver's mirrors hop there).
+    private func drainMainQueue() {
+        var reached = false
+        DispatchQueue.main.async { reached = true }
+        XCTAssertTrue(poll { reached })
+    }
+
+    /// The app's detector sweep (every 10 s while any terminal in this process holds a TTY) forgets the
+    /// deriver's shell-working marks and the prompt-cache slots of every panel it does not know.
+    /// Runs `round` (which makes its own fresh panels) until one ran with no sweep inside it: the round still
+    /// finds its own state (it returns nil when not), and a sentinel's mark, set before the round and read
+    /// after it, is still there. At most three rounds; nil when every round was swept.
+    private func roundWithoutDetectorSweep<Round>(_ ws: UUID, _ round: () -> Round?) -> Round? {
+        for _ in 0..<3 {
+            let sentinel = UUID()
+            defer { store.removeSurface(workspaceId: ws, surfaceId: sentinel) }
+            PanelLivenessDeriver.onShellActivityChanged(surfaceId: sentinel, workspaceId: ws, state: .commandRunning,
+                                                        mirror: { _ in })
+            let result = round()
+            // Past the shell-only window, the sentinel's working decays only while its mark stands.
+            PanelLivenessDeriver.reconcile(surfaceId: sentinel, workspaceId: ws, detectedTerminalType: "claude-code",
+                                           now: Date().addingTimeInterval(10_000))
+            if let result, activityValue(ws, sentinel) == nil { return result }
+        }
+        return nil
+    }
+
     // MARK: - Mapping (pure)
 
     func testActivityStateMapping() {
@@ -446,8 +473,8 @@ final class PanelLivenessDeriverTests: XCTestCase {
         PanelLivenessDeriver.onShellActivityChanged(
             surfaceId: surface, workspaceId: ws, state: .promptIdle, workspace: workspace
         )
-        // Give the async write a beat, then assert the explicit value survived.
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        // Once the derived write has run on the deriver, the explicit value survived it.
+        PanelLivenessDeriver.drainForTesting()
         XCTAssertEqual(activityValue(ws, surface), SidebarActivityState.working.rawValue)
         XCTAssertEqual(activitySource(ws, surface), .explicit)
     }
@@ -503,40 +530,46 @@ final class PanelLivenessDeriverTests: XCTestCase {
     /// hours. With nothing newer for the window, that working decays to
     /// unknown. Working an agent edge wrote is never decayed.
     func testShellWorkingOnAnAgentDecaysToUnknownAndAgentWorkingDoesNot() {
-        let ws = UUID(); let shellOnly = UUID(); let reported = UUID()
-        defer {
-            store.removeSurface(workspaceId: ws, surfaceId: shellOnly)
-            store.removeSurface(workspaceId: ws, surfaceId: reported)
-        }
+        let ws = UUID()
         XCTAssertEqual(PanelLivenessDeriver.agentShellWorkingDecay, 120)
 
-        PanelLivenessDeriver.onShellActivityChanged(
-            surfaceId: shellOnly, workspaceId: ws, state: .commandRunning, mirror: { _ in }
-        )
-        XCTAssertTrue(poll { self.activityValue(ws, shellOnly) == SidebarActivityState.working.rawValue })
+        let seen = roundWithoutDetectorSweep(ws) { () -> (inside: String?, past: String?, reported: String?)? in
+            let shellOnly = UUID(); let reported = UUID()
+            defer {
+                store.removeSurface(workspaceId: ws, surfaceId: shellOnly)
+                store.removeSurface(workspaceId: ws, surfaceId: reported)
+            }
+            PanelLivenessDeriver.onShellActivityChanged(
+                surfaceId: shellOnly, workspaceId: ws, state: .commandRunning, mirror: { _ in }
+            )
+            XCTAssertTrue(poll { self.activityValue(ws, shellOnly) == SidebarActivityState.working.rawValue })
 
-        PanelLivenessDeriver.onShellActivityChanged(
-            surfaceId: reported, workspaceId: ws, state: .commandRunning, mirror: { _ in }
-        )
-        PanelLivenessDeriver.onAgentLifecycleChanged(
-            surfaceId: reported, workspaceId: ws, activity: .working, source: .reported
-        )
-        XCTAssertTrue(poll { self.activityValue(ws, reported) == SidebarActivityState.working.rawValue })
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            PanelLivenessDeriver.onShellActivityChanged(
+                surfaceId: reported, workspaceId: ws, state: .commandRunning, mirror: { _ in }
+            )
+            PanelLivenessDeriver.onAgentLifecycleChanged(
+                surfaceId: reported, workspaceId: ws, activity: .working, source: .reported
+            )
+            XCTAssertTrue(poll { self.activityValue(ws, reported) == SidebarActivityState.working.rawValue })
 
-        let now = Date()
-        PanelLivenessDeriver.reconcile(surfaceId: shellOnly, workspaceId: ws,
-                                       detectedTerminalType: "claude-code", now: now.addingTimeInterval(60))
-        XCTAssertEqual(activityValue(ws, shellOnly), SidebarActivityState.working.rawValue, "inside the window")
-
-        PanelLivenessDeriver.reconcile(surfaceId: shellOnly, workspaceId: ws,
-                                       detectedTerminalType: "claude-code", now: now.addingTimeInterval(121))
-        XCTAssertNil(activityValue(ws, shellOnly), "past the window the shell's working is unknown")
-
-        PanelLivenessDeriver.reconcile(surfaceId: reported, workspaceId: ws,
-                                       detectedTerminalType: "claude-code", now: now.addingTimeInterval(10_000))
-        XCTAssertEqual(activityValue(ws, reported), SidebarActivityState.working.rawValue,
-                       "an agent edge owns its working")
+            // Each reconcile runs on the deriver's queue, after every write queued there before it.
+            let now = Date()
+            PanelLivenessDeriver.reconcile(surfaceId: shellOnly, workspaceId: ws,
+                                           detectedTerminalType: "claude-code", now: now.addingTimeInterval(60))
+            let inside = activityValue(ws, shellOnly)
+            PanelLivenessDeriver.reconcile(surfaceId: shellOnly, workspaceId: ws,
+                                           detectedTerminalType: "claude-code", now: now.addingTimeInterval(121))
+            let past = activityValue(ws, shellOnly)
+            PanelLivenessDeriver.reconcile(surfaceId: reported, workspaceId: ws,
+                                           detectedTerminalType: "claude-code", now: now.addingTimeInterval(10_000))
+            return (inside: inside, past: past, reported: activityValue(ws, reported))
+        }
+        guard let seen else {
+            return XCTFail("no clean round: a detector sweep landed in each, or the shell mark never decays (the behaviour under test)")
+        }
+        XCTAssertEqual(seen.inside, SidebarActivityState.working.rawValue, "inside the window")
+        XCTAssertNil(seen.past, "past the window the shell's working is unknown")
+        XCTAssertEqual(seen.reported, SidebarActivityState.working.rawValue, "an agent edge owns its working")
     }
 
     // MARK: - C11H-323: hc's word is a survivor's lifecycle
@@ -554,9 +587,14 @@ final class PanelLivenessDeriverTests: XCTestCase {
     /// word (the agent's own last OSC 7501 report, kept while c11 was down)
     /// fills it and follows it, and hc's later silence withdraws only its own.
     func testHCsWordFollowsASurvivorWithNoNewerLifecycle() throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let ws = UUID(); let survivor = UUID()
-        defer { store.removeSurface(workspaceId: ws, surfaceId: survivor) }
+        // An open panel is in the journal's registry, as the app registers every terminal; the detector sweep
+        // keeps hc's word and claim only for such panels.
+        JournalCoordinator.shared.register(panelID: survivor, workspaceID: ws)
+        defer {
+            JournalCoordinator.shared.remove(panelID: survivor)
+            store.removeSurface(workspaceId: ws, surfaceId: survivor)
+        }
         var mirrored: [SidebarActivityState?] = []
         let mirror: @MainActor (SidebarActivityState?) -> Void = { mirrored.append($0) }
 
@@ -576,7 +614,9 @@ final class PanelLivenessDeriverTests: XCTestCase {
         PanelLivenessDeriver.onHCStatus(surfaceId: survivor, workspaceId: ws, word: hcWord("done"), mirror: mirror)
         PanelLivenessDeriver.onHCStatus(surfaceId: survivor, workspaceId: ws, word: hcWord("done"), mirror: mirror)
         XCTAssertTrue(poll { mirrored.count == 5 })
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        // Both words have run on the deriver, and every mirror either sent has reached main.
+        PanelLivenessDeriver.drainForTesting()
+        drainMainQueue()
         XCTAssertEqual(mirrored.count, 5, "\(mirrored)")
 
         // hc's working is the agent's own report: the sweep never decays it.
@@ -597,7 +637,7 @@ final class PanelLivenessDeriverTests: XCTestCase {
         PanelLivenessDeriver.onAgentLifecycleChanged(surfaceId: reported, workspaceId: ws, activity: .working, source: .reported)
         XCTAssertTrue(poll { self.activityValue(ws, reported) == SidebarActivityState.working.rawValue })
         PanelLivenessDeriver.onHCStatus(surfaceId: reported, workspaceId: ws, word: hcWord("done"), mirror: { _ in })
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        PanelLivenessDeriver.drainForTesting()
         XCTAssertEqual(activityValue(ws, reported), SidebarActivityState.working.rawValue, "the agent's edge owns it")
 
         // hc wrote it, then the agent reported: hc no longer owns it.
@@ -605,23 +645,29 @@ final class PanelLivenessDeriverTests: XCTestCase {
         XCTAssertTrue(poll { self.activityValue(ws, shellOnly) == SidebarActivityState.working.rawValue })
         PanelLivenessDeriver.onAgentLifecycleChanged(surfaceId: shellOnly, workspaceId: ws, activity: .working, source: .reported)
         PanelLivenessDeriver.onHCStatus(surfaceId: shellOnly, workspaceId: ws, word: nil, mirror: { _ in })
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        PanelLivenessDeriver.drainForTesting()
         XCTAssertEqual(activityValue(ws, shellOnly), SidebarActivityState.working.rawValue)
         store.removeSurface(workspaceId: ws, surfaceId: shellOnly)
 
         _ = store.setInternal(workspaceId: ws, surfaceId: explicit, key: MetadataKey.activity,
                               value: SidebarActivityState.working.rawValue, source: .explicit)
         PanelLivenessDeriver.onHCStatus(surfaceId: explicit, workspaceId: ws, word: hcWord("done"), mirror: { _ in })
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        PanelLivenessDeriver.drainForTesting()
         XCTAssertEqual(activityValue(ws, explicit), SidebarActivityState.working.rawValue)
         XCTAssertEqual(activitySource(ws, explicit), .explicit)
 
-        PanelLivenessDeriver.onShellActivityChanged(surfaceId: shellOnly, workspaceId: ws, state: .commandRunning,
-                                                    mirror: { _ in })
-        XCTAssertTrue(poll { self.activityValue(ws, shellOnly) == SidebarActivityState.working.rawValue })
-        PanelLivenessDeriver.onHCStatus(surfaceId: shellOnly, workspaceId: ws, word: hcWord("done"), mirror: { _ in })
-        XCTAssertTrue(poll { self.activityValue(ws, shellOnly) == SidebarActivityState.idle.rawValue },
-                      "the shell's working is no turn; hc's done is the agent's word")
+        // The shell's mark is what a detector sweep forgets: a round it landed in runs again on a fresh panel.
+        let replaced = roundWithoutDetectorSweep(ws) { () -> Bool? in
+            let shell = UUID()
+            defer { store.removeSurface(workspaceId: ws, surfaceId: shell) }
+            PanelLivenessDeriver.onShellActivityChanged(surfaceId: shell, workspaceId: ws, state: .commandRunning,
+                                                        mirror: { _ in })
+            XCTAssertTrue(poll { self.activityValue(ws, shell) == SidebarActivityState.working.rawValue })
+            PanelLivenessDeriver.onHCStatus(surfaceId: shell, workspaceId: ws, word: hcWord("done"), mirror: { _ in })
+            PanelLivenessDeriver.drainForTesting()
+            return activityValue(ws, shell) == SidebarActivityState.idle.rawValue
+        }
+        XCTAssertEqual(replaced, true, "the shell's working is no turn; hc's done is the agent's word")
     }
 
     private func hcWord(_ status: String, at stampMs: Int64? = 1) -> PanelLivenessDeriver.HCStatusWord {
@@ -726,6 +772,9 @@ final class PanelLivenessDeriverTests: XCTestCase {
                     coordinator.remove(panelID: id)
                     store.removeSurface(workspaceId: ws, surfaceId: id)
                 }
+                // An open panel is in the journal's registry from the start, as the app registers every terminal;
+                // the detector sweep keeps hc's word only for such panels.
+                coordinator.register(panelID: id, workspaceID: ws)
                 let label = "\(name) [\(order.map { "\($0)" }.joined(separator: " → "))]"
                 func claudeHook(_ subcommand: String) throws -> JournalDraft {
                     var draft = try XCTUnwrap(ClaudeHookMapping.map(subcommand: subcommand, object: ["session_id": session]))
@@ -809,92 +858,111 @@ final class PanelLivenessDeriverTests: XCTestCase {
     /// sweep never read its expired prompt cache and 55 cold agents drew idle.
     /// The cache is fed through the socket report store and read by the sweep.
     func testAPanelWithNoLifecycleGoesColdWhenItsPromptCacheExpired() {
-        let ws = UUID(); let expired = UUID(); let warm = UUID(); let touched = UUID(); let noCache = UUID()
-        let panels = [expired, warm, touched, noCache]
-        var verdicts: [UUID: (cold: Bool, cacheExpired: Bool)] = [:]
-        PanelLivenessDeriver.coldVerdictObserver = { id, cold, cacheExpired in
-            if panels.contains(id) { verdicts[id] = (cold, cacheExpired) }
-        }
-        defer {
-            PanelLivenessDeriver.coldVerdictObserver = nil
-            panels.forEach { PromptCacheReportStore.shared.remove(panelId: $0) }
-        }
+        let ws = UUID()
+        defer { PanelLivenessDeriver.coldVerdictObserver = nil }
         let now = Date()
         func request(_ at: Date) -> PromptCacheReport {
             .request(.init(at: at, provider: "anthropic", model: "claude-opus-5-5", inputTokens: 100,
                            cacheReadTokens: 10, cacheWriteTokens: 0, ttl: nil))
         }
-        PromptCacheReportStore.shared.record(request(now.addingTimeInterval(-7_200)), panelId: expired,
-                                             receivedAt: now.addingTimeInterval(-7_200))
-        PromptCacheReportStore.shared.record(request(now.addingTimeInterval(-30)), panelId: warm,
-                                             receivedAt: now.addingTimeInterval(-30))
-        PromptCacheReportStore.shared.record(request(now.addingTimeInterval(-7_200)), panelId: touched,
-                                             receivedAt: now.addingTimeInterval(-7_200))
-        // Input or a lifecycle edge newer than the evidence: the cache may be in use again.
-        PanelActivityTracker.shared.recordActivity(surfaceId: touched.uuidString, at: now)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        typealias Verdict = (cold: Bool, cacheExpired: Bool)
+        // A round whose report slots a detector sweep forgot (see `roundWithoutDetectorSweep`) runs again.
+        let seen = roundWithoutDetectorSweep(ws) { () -> [String: Verdict]? in
+            let expired = UUID(); let warm = UUID(); let touched = UUID(); let noCache = UUID()
+            let panels = [expired, warm, touched, noCache]
+            var verdicts: [UUID: Verdict] = [:]
+            PanelLivenessDeriver.coldVerdictObserver = { id, cold, cacheExpired in
+                if panels.contains(id) { verdicts[id] = (cold, cacheExpired) }
+            }
+            defer { panels.forEach { PromptCacheReportStore.shared.remove(panelId: $0) } }
+            PromptCacheReportStore.shared.record(request(now.addingTimeInterval(-7_200)), panelId: expired,
+                                                 receivedAt: now.addingTimeInterval(-7_200))
+            PromptCacheReportStore.shared.record(request(now.addingTimeInterval(-30)), panelId: warm,
+                                                 receivedAt: now.addingTimeInterval(-30))
+            PromptCacheReportStore.shared.record(request(now.addingTimeInterval(-7_200)), panelId: touched,
+                                                 receivedAt: now.addingTimeInterval(-7_200))
+            // Input or a lifecycle edge newer than the evidence: the cache may be in use again. The tracker
+            // reads on the queue it writes on, so the sweep below sees this touch.
+            PanelActivityTracker.shared.recordActivity(surfaceId: touched.uuidString, at: now)
 
-        for panel in panels {
-            XCTAssertNil(activityValue(ws, panel), "no lifecycle truth")
-            PanelLivenessDeriver.reconcile(surfaceId: panel, workspaceId: ws,
-                                           detectedTerminalType: "claude-code", now: now)
+            for panel in panels {
+                XCTAssertNil(activityValue(ws, panel), "no lifecycle truth")
+                PanelLivenessDeriver.reconcile(surfaceId: panel, workspaceId: ws,
+                                               detectedTerminalType: "claude-code", now: now)
+            }
+            var named: [String: Verdict] = [:]
+            for (name, panel) in zip(["expired", "warm", "touched", "noCache"], panels) { named[name] = verdicts[panel] }
+            for panel in panels { XCTAssertNil(activityValue(ws, panel), "the sweep writes no lifecycle") }
+
+            // The warm one turns cold on time, on a later sweep.
+            PanelLivenessDeriver.reconcile(surfaceId: warm, workspaceId: ws, detectedTerminalType: "claude-code",
+                                           now: now.addingTimeInterval(3_600))
+            named["warm later"] = verdicts[warm]
+            let intact = [expired, warm, touched].allSatisfy { PromptCacheReportStore.shared.slot(forPanel: $0) != nil }
+            return intact ? named : nil
         }
-
-        XCTAssertEqual(verdicts[expired]?.cold, true, "an expired cache draws cold at once")
-        XCTAssertEqual(verdicts[expired]?.cacheExpired, true, "the cold mark carries the cache's blue")
-        XCTAssertEqual(verdicts[warm]?.cold, false, "a warm cache stays idle until it expires")
-        XCTAssertEqual(verdicts[touched]?.cold, false, "a touch newer than the cache evidence fails warm")
-        XCTAssertEqual(verdicts[noCache]?.cold, false, "no cache evidence stays warm")
-        for panel in panels { XCTAssertNil(activityValue(ws, panel), "the sweep writes no lifecycle") }
-
-        // The warm one turns cold on time, on a later sweep.
-        PanelLivenessDeriver.reconcile(surfaceId: warm, workspaceId: ws, detectedTerminalType: "claude-code",
-                                       now: now.addingTimeInterval(3_600))
-        XCTAssertEqual(verdicts[warm]?.cold, true)
+        guard let seen else {
+            return XCTFail("no clean round: a detector sweep landed in each, or the shell mark never decays (the behaviour under test)")
+        }
+        XCTAssertEqual(seen["expired"]?.cold, true, "an expired cache draws cold at once")
+        XCTAssertEqual(seen["expired"]?.cacheExpired, true, "the cold mark carries the cache's blue")
+        XCTAssertEqual(seen["warm"]?.cold, false, "a warm cache stays idle until it expires")
+        XCTAssertEqual(seen["touched"]?.cold, false, "a touch newer than the cache evidence fails warm")
+        XCTAssertEqual(seen["noCache"]?.cold, false, "no cache evidence stays warm")
+        XCTAssertEqual(seen["warm later"]?.cold, true)
     }
 
     /// C11H-321: the resume c11 types after a reboot is the shell's working, not a turn. A cache read cold after
     /// that touch ends it at once, well inside C11-398's window, and draws cold; a warm cache keeps the window.
     func testAnExpiredCacheEndsAShellOnlyWorkingAtOnce() {
-        let ws = UUID(); let expired = UUID(); let warm = UUID()
-        var verdicts: [UUID: Bool] = [:]
-        PanelLivenessDeriver.coldVerdictObserver = { id, cold, _ in
-            if id == expired || id == warm { verdicts[id] = cold }
-        }
-        defer {
-            PanelLivenessDeriver.coldVerdictObserver = nil
-            for panel in [expired, warm] {
-                PromptCacheReportStore.shared.remove(panelId: panel)
-                store.removeSurface(workspaceId: ws, surfaceId: panel)
-            }
-        }
-        for panel in [expired, warm] {
-            PanelLivenessDeriver.onShellActivityChanged(surfaceId: panel, workspaceId: ws, state: .commandRunning,
-                                                        mirror: { _ in })
-            XCTAssertTrue(poll { self.activityValue(ws, panel) == SidebarActivityState.working.rawValue })
-        }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        // The next sweep, 15 s after the typed resume.
-        let sweep = Date().addingTimeInterval(15)
+        let ws = UUID()
+        defer { PanelLivenessDeriver.coldVerdictObserver = nil }
         func request(_ at: Date) -> PromptCacheReport {
             .request(.init(at: at, provider: "anthropic", model: "claude-opus-5-5", inputTokens: 100,
                            cacheReadTokens: 10, cacheWriteTokens: 0, ttl: nil))
         }
-        PromptCacheReportStore.shared.record(request(sweep.addingTimeInterval(-7_200)), panelId: expired,
-                                             receivedAt: sweep.addingTimeInterval(-7_200))
-        PromptCacheReportStore.shared.record(request(sweep.addingTimeInterval(-30)), panelId: warm,
-                                             receivedAt: sweep.addingTimeInterval(-30))
+        // A round whose shell marks or report slots a detector sweep forgot (see `roundWithoutDetectorSweep`)
+        // runs again.
+        let seen = roundWithoutDetectorSweep(ws) {
+            () -> (expired: String?, expiredCold: Bool?, warm: String?, warmCold: Bool?)? in
+            let expired = UUID(); let warm = UUID()
+            var verdicts: [UUID: Bool] = [:]
+            PanelLivenessDeriver.coldVerdictObserver = { id, cold, _ in
+                if id == expired || id == warm { verdicts[id] = cold }
+            }
+            defer {
+                for panel in [expired, warm] {
+                    PromptCacheReportStore.shared.remove(panelId: panel)
+                    store.removeSurface(workspaceId: ws, surfaceId: panel)
+                }
+            }
+            for panel in [expired, warm] {
+                PanelLivenessDeriver.onShellActivityChanged(surfaceId: panel, workspaceId: ws, state: .commandRunning,
+                                                            mirror: { _ in })
+                XCTAssertTrue(poll { self.activityValue(ws, panel) == SidebarActivityState.working.rawValue })
+            }
+            // The next sweep, 15 s after the typed resume.
+            let sweep = Date().addingTimeInterval(15)
+            PromptCacheReportStore.shared.record(request(sweep.addingTimeInterval(-7_200)), panelId: expired,
+                                                 receivedAt: sweep.addingTimeInterval(-7_200))
+            PromptCacheReportStore.shared.record(request(sweep.addingTimeInterval(-30)), panelId: warm,
+                                                 receivedAt: sweep.addingTimeInterval(-30))
 
-        for panel in [expired, warm] {
-            PanelLivenessDeriver.reconcile(surfaceId: panel, workspaceId: ws, detectedTerminalType: "claude-code",
-                                           now: sweep)
+            for panel in [expired, warm] {
+                PanelLivenessDeriver.reconcile(surfaceId: panel, workspaceId: ws, detectedTerminalType: "claude-code",
+                                               now: sweep)
+            }
+            guard [expired, warm].allSatisfy({ PromptCacheReportStore.shared.slot(forPanel: $0) != nil }) else { return nil }
+            return (expired: activityValue(ws, expired), expiredCold: verdicts[expired],
+                    warm: activityValue(ws, warm), warmCold: verdicts[warm])
         }
-
-        XCTAssertNil(activityValue(ws, expired), "an expired cache: the shell's working was not a turn")
-        XCTAssertEqual(verdicts[expired], true, "and it draws cold")
-        XCTAssertEqual(activityValue(ws, warm), SidebarActivityState.working.rawValue,
-                       "a warm cache keeps C11-398's window")
-        XCTAssertNotEqual(verdicts[warm], true)
+        guard let seen else {
+            return XCTFail("no clean round: a detector sweep landed in each, or the shell mark never decays (the behaviour under test)")
+        }
+        XCTAssertNil(seen.expired, "an expired cache: the shell's working was not a turn")
+        XCTAssertEqual(seen.expiredCold, true, "and it draws cold")
+        XCTAssertEqual(seen.warm, SidebarActivityState.working.rawValue, "a warm cache keeps C11-398's window")
+        XCTAssertNotEqual(seen.warmCold, true)
     }
 
     func testReconcileLeavesFreshWorkingAlone() {

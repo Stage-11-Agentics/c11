@@ -63,12 +63,19 @@ class HostTransportConformanceSuite: XCTestCase {
                      hasBodyRef: bodyRef)
     }
 
-    /// Everything one stream hands over until it is quiet: envelopes are
-    /// acknowledged; refusals are collected.
-    func drainAll(_ inbox: any HostTransportInbox, quiet: TimeInterval = 0.15)
+    /// How long a test waits for one arrival it expects. A backstop for a
+    /// loaded host, never the thing measured: the wait ends at the arrival.
+    static let arrivalBackstop: TimeInterval = 10
+
+    /// Everything one stream hands over: each of the `expecting` arrivals
+    /// (envelopes and refusals) is awaited up to the backstop, then the stream
+    /// is read until it is `quiet`, so an extra or repeated arrival still
+    /// shows. Envelopes are acknowledged; refusals are collected.
+    func drainAll(_ inbox: any HostTransportInbox, expecting: Int, quiet: TimeInterval = 0.15)
         async -> (envelopes: [HostEnvelope], refused: [(id: String, code: HostTransportRefusal)]) {
         var envelopes: [HostEnvelope] = [], refused: [(id: String, code: HostTransportRefusal)] = []
-        while let incoming = await inbox.next(timeout: quiet) {
+        while let incoming = await inbox.next(
+            timeout: envelopes.count + refused.count < expecting ? Self.arrivalBackstop : quiet) {
             switch incoming {
             case .envelope(let envelope):
                 envelopes.append(envelope)
@@ -80,10 +87,13 @@ class HostTransportConformanceSuite: XCTestCase {
         return (envelopes, refused)
     }
 
-    /// Drain one stream, acknowledging each envelope, until it is quiet.
-    func drain(_ inbox: any HostTransportInbox, quiet: TimeInterval = 0.15, acknowledge: Bool = true) async -> [HostEnvelope] {
+    /// Drain one stream, acknowledging each envelope: each of the `expecting`
+    /// envelopes is awaited up to the backstop, then the stream is read until
+    /// it is `quiet`, so an extra or repeated envelope still shows.
+    func drain(_ inbox: any HostTransportInbox, expecting: Int, quiet: TimeInterval = 0.15,
+               acknowledge: Bool = true) async -> [HostEnvelope] {
         var out: [HostEnvelope] = []
-        while let incoming = await inbox.next(timeout: quiet) {
+        while let incoming = await inbox.next(timeout: out.count < expecting ? Self.arrivalBackstop : quiet) {
             if case .envelope(let envelope) = incoming {
                 out.append(envelope)
                 if acknowledge { await inbox.acknowledge(envelope.id) }
@@ -92,17 +102,9 @@ class HostTransportConformanceSuite: XCTestCase {
         return out
     }
 
-    /// Skips a case on the subclasses where it flaked on the loaded CI runner;
-    /// every other transport still runs it (C11H-431).
-    func skipIfQuarantined(in classes: Set<String>) throws {
-        try XCTSkipIf(classes.contains(String(describing: type(of: self))),
-                      "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
-    }
-
     // MARK: T1 order
 
     func testT1EnvelopesArriveInTheSendersOrderAndTwoSendersKeepTheirOwn() async throws {
-        try skipIfQuarantined(in: ["BusHostTransportSealedConformanceTests", "RelayHostTransportSealedConformanceTests"])
         let h = try harness()
         let a = h.endpoint("studio"), c = h.endpoint("prime"), b = h.endpoint("laptop")
         var fromA: [String] = [], fromC: [String] = []
@@ -116,8 +118,8 @@ class HostTransportConformanceSuite: XCTestCase {
                 XCTAssertEqual(r2, .delivered)
             }
         }
-        let gotA = await drain(b.receive(from: "studio")).map(\.id)
-        let gotC = await drain(b.receive(from: "prime")).map(\.id)
+        let gotA = await drain(b.receive(from: "studio"), expecting: fromA.count).map(\.id)
+        let gotC = await drain(b.receive(from: "prime"), expecting: fromC.count).map(\.id)
         XCTAssertEqual(gotA, fromA)
         XCTAssertEqual(gotC, fromC)
     }
@@ -148,7 +150,7 @@ class HostTransportConformanceSuite: XCTestCase {
         var acknowledged: Set<String> = []
         for (step, id) in ids.enumerated() {
             var inbox = b.receive(from: "studio")
-            guard case .envelope(let first)? = await inbox.next(timeout: 1) else { return XCTFail("step \(step): nothing") }
+            guard case .envelope(let first)? = await inbox.next(timeout: Self.arrivalBackstop) else { return XCTFail("step \(step): nothing") }
             XCTAssertEqual(first.id, id, "order holds through faults")
             switch step % 3 {
             case 0:
@@ -166,14 +168,14 @@ class HostTransportConformanceSuite: XCTestCase {
                 continue
             }
             inbox = b.receive(from: "studio")
-            guard case .envelope(let again)? = await inbox.next(timeout: 1) else { return XCTFail("step \(step): no redelivery") }
+            guard case .envelope(let again)? = await inbox.next(timeout: Self.arrivalBackstop) else { return XCTFail("step \(step): no redelivery") }
             XCTAssertEqual(again.id, id, "an unacknowledged envelope comes again, in order")
             consumer.apply(again)
             await inbox.acknowledge(again.id)
             acknowledged.insert(again.id)
         }
         h.reconnect("studio", "laptop")
-        let rest = await drain(b.receive(from: "studio"))
+        let rest = await drain(b.receive(from: "studio"), expecting: 0)
         redeliveredAfterAck = rest.filter { acknowledged.contains($0.id) }.count
         XCTAssertEqual(redeliveredAfterAck, 0, "never again after a recorded acknowledgement")
         XCTAssertEqual(Set(consumer.effects.keys), Set(ids))
@@ -198,7 +200,7 @@ class HostTransportConformanceSuite: XCTestCase {
         let after = envelope(body: "after the return")
         let r4 = await h.endpoint("studio").send(after, to: "laptop")
         XCTAssertEqual(r4, .delivered)
-        let got = await drain(h.endpoint("laptop").receive(from: "studio")).map(\.id)
+        let got = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: held.count + 1).map(\.id)
         XCTAssertEqual(got, held + [after.id])
         _ = b
     }
@@ -214,7 +216,7 @@ class HostTransportConformanceSuite: XCTestCase {
         guard case .away = await a.send(e, to: "laptop") else { return XCTFail("not away") }
         XCTAssertLessThan(Date().timeIntervalSince(started), HostTransportBounds.sendDeadline)
         h.setAway("laptop", false)
-        let got = await drain(b.receive(from: "studio"))
+        let got = await drain(b.receive(from: "studio"), expecting: 0)
         XCTAssertFalse(got.contains { $0.id == e.id }, "away keeps nothing")
     }
 
@@ -233,7 +235,7 @@ class HostTransportConformanceSuite: XCTestCase {
         h.setSilent("laptop", false)
         // The peer really tries to accept it late.
         XCTAssertEqual(h.releaseLateAccepts(), 1, "the late accept was attempted")
-        let got = await drain(b.receive(from: "studio")).filter { $0.id == e.id }
+        let got = await drain(b.receive(from: "studio"), expecting: delivery == .unknown ? 1 : 0).filter { $0.id == e.id }
         switch delivery {
         case .none:
             XCTAssertTrue(got.isEmpty, "delivery: none is never applied, even when the peer accepts late")
@@ -241,7 +243,7 @@ class HostTransportConformanceSuite: XCTestCase {
             XCTAssertEqual(got.count, 1, "an accepted unknown delivery arrives exactly once")
             let again = await a.send(e, to: "laptop")
             XCTAssertEqual(again, .delivered, "a resend under the same id is safe")
-            let more = await drain(b.receive(from: "studio")).filter { $0.id == e.id }
+            let more = await drain(b.receive(from: "studio"), expecting: 0).filter { $0.id == e.id }
             XCTAssertTrue(more.isEmpty, "the resend adds nothing")
         }
     }
@@ -261,7 +263,7 @@ class HostTransportConformanceSuite: XCTestCase {
         let third = await a.hold(envelope(), for: "laptop")
         XCTAssertEqual(third, .refused(.holdFull), "a new id still finds the queue full")
         h.setAway("laptop", false)
-        let got = await drain(b.receive(from: "studio")).map(\.id)
+        let got = await drain(b.receive(from: "studio"), expecting: 2).map(\.id)
         XCTAssertEqual(got, [first.id, second.id], "each held id arrives once")
     }
 
@@ -280,7 +282,7 @@ class HostTransportConformanceSuite: XCTestCase {
             XCTAssertEqual(invalid, .refused(.invalidEnvelope))
         }
         h.setAway("laptop", false)
-        let got = await drain(b.receive(from: "studio"))
+        let got = await drain(b.receive(from: "studio"), expecting: 0)
         XCTAssertTrue(got.isEmpty)
     }
 
@@ -293,14 +295,14 @@ class HostTransportConformanceSuite: XCTestCase {
         let sent = await a.send(e, to: "laptop")
         XCTAssertEqual(sent, .delivered)
         h.setTamper { body, _ in body.append(Data(count: HostTransportBounds.maximumBodyBytes + 512)) }
-        let first = await drainAll(b.receive(from: "studio"))
+        let first = await drainAll(b.receive(from: "studio"), expecting: 1)
         XCTAssertTrue(first.envelopes.isEmpty)
         XCTAssertEqual(first.refused.map(\.id), [e.id])
         XCTAssertEqual(first.refused.map(\.code), [.envelopeTooLarge])
         h.setTamper(nil)
         h.restart("laptop")
         XCTAssertEqual(h.quarantined(by: "laptop").map(\.id), [e.id], "quarantine survives a restart")
-        let after = await drainAll(h.endpoint("laptop").receive(from: "studio"))
+        let after = await drainAll(h.endpoint("laptop").receive(from: "studio"), expecting: 0)
         XCTAssertTrue(after.envelopes.isEmpty && after.refused.isEmpty, "never handed over later")
     }
 
@@ -313,12 +315,12 @@ class HostTransportConformanceSuite: XCTestCase {
         let e = envelope(body: "to prime")
         let sent = await studio.send(e, to: "laptop")
         XCTAssertEqual(sent, .delivered)
-        let atLaptop = await drain(laptop.receive(from: "studio"))
+        let atLaptop = await drain(laptop.receive(from: "studio"), expecting: 1)
         let received = try XCTUnwrap(atLaptop.first)
         h.setAway("prime", true)
         guard case .held = await laptop.hold(received, for: "prime") else { return XCTFail("not held") }
         h.setAway("prime", false)
-        let atPrime = await drain(prime.receive(from: "laptop"))
+        let atPrime = await drain(prime.receive(from: "laptop"), expecting: 1)
         let arrived = try XCTUnwrap(atPrime.first)
         XCTAssertEqual(arrived.id, e.id)
         XCTAssertEqual(arrived.stamps["origin_host"], "studio")
@@ -334,7 +336,7 @@ class HostTransportConformanceSuite: XCTestCase {
         let a = h.endpoint("studio"), b = h.endpoint("laptop")
         let e = envelope()
         _ = await a.send(e, to: "laptop")
-        let first = await drain(b.receive(from: "studio"))
+        let first = await drain(b.receive(from: "studio"), expecting: 1)
         XCTAssertEqual(first.map(\.id), [e.id])
         // The contract's 7 days, literally: never derived from the constant under test.
         h.advanceClock(by: 7 * 24 * 3600 - 60)
@@ -342,7 +344,7 @@ class HostTransportConformanceSuite: XCTestCase {
         XCTAssertTrue(h.isAcknowledged(e.id, by: "laptop"))
         let retried = await a.send(e, to: "laptop")
         XCTAssertEqual(retried, .delivered)
-        let again = await drain(h.endpoint("laptop").receive(from: "studio"))
+        let again = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 0)
         XCTAssertTrue(again.isEmpty, "a retry inside the retention is never delivered again")
     }
 
@@ -376,7 +378,7 @@ class HostTransportConformanceSuite: XCTestCase {
         let r12 = await a.hold(overflow, for: "laptop")
         XCTAssertEqual(r12, .refused(.holdFull))
         h.setAway("laptop", false)
-        let drainedT5 = await drain(b.receive(from: "studio"))
+        let drainedT5 = await drain(b.receive(from: "studio"), expecting: 1 + kept.count)
         let got = Set(drainedT5.map(\.id))
         XCTAssertEqual(got, Set([atBound.id] + kept.map(\.id)))
     }
@@ -421,7 +423,7 @@ class HostTransportConformanceSuite: XCTestCase {
         h.setAway("laptop", false)
         let sentAt = await a.send(atBound, to: "laptop")
         XCTAssertEqual(sentAt, .delivered, "65,536 bytes is within the bound")
-        let first = await drainAll(b.receive(from: "studio"))
+        let first = await drainAll(b.receive(from: "studio"), expecting: 1)
         XCTAssertEqual(first.envelopes.map(\.id), [atBound.id])
         XCTAssertEqual(first.envelopes.first?.originalBytes, 65_536, "a hop never changes the original size")
         XCTAssertTrue(first.refused.isEmpty, "a refused send never crossed, so nothing is quarantined")
@@ -429,7 +431,7 @@ class HostTransportConformanceSuite: XCTestCase {
         h.reconnect("studio", "laptop")
         h.restart("studio")
         h.restart("laptop")
-        let after = await drainAll(h.endpoint("laptop").receive(from: "studio"))
+        let after = await drainAll(h.endpoint("laptop").receive(from: "studio"), expecting: 0)
         XCTAssertTrue(after.envelopes.isEmpty && after.refused.isEmpty, "nothing delivered or retried later")
         XCTAssertFalse(h.isAcknowledged(over.id, by: "laptop"))
     }
@@ -467,7 +469,7 @@ class HostTransportConformanceSuite: XCTestCase {
             XCTAssertEqual(sent, .delivered, "256 characters is within the bound")
         }
         h.reconnect("studio", "laptop")
-        let got = await drainAll(b.receive(from: "studio"))
+        let got = await drainAll(b.receive(from: "studio"), expecting: admitted.count)
         XCTAssertEqual(got.envelopes.map(\.id), admitted.map(\.id))
         XCTAssertTrue(got.refused.isEmpty, "a refused send never crossed")
     }
@@ -477,8 +479,6 @@ class HostTransportConformanceSuite: XCTestCase {
     /// differently by different sides, so it is refused at admission, on
     /// send and hold, in every implementation; a safe integer is delivered.
     func testT5UnsafeNumbersAreRefusedSafeIntegersDelivered() async throws {
-        try skipIfQuarantined(in: ["BusHostTransportSealedConformanceTests", "BusHostTransportConformanceTests",
-                                   "BusExternalHarnessSelfTests"])
         let h = try harness()
         let a = h.endpoint("studio"), b = h.endpoint("laptop")
         func make(_ n: String) -> HostEnvelope {
@@ -498,7 +498,7 @@ class HostTransportConformanceSuite: XCTestCase {
         h.setAway("laptop", false)
         let sent = await a.send(safe, to: "laptop")
         XCTAssertEqual(sent, .delivered)
-        let got = await drainAll(b.receive(from: "studio"))
+        let got = await drainAll(b.receive(from: "studio"), expecting: 1)
         XCTAssertEqual(got.envelopes.map(\.id), [safe.id])
         XCTAssertTrue(got.refused.isEmpty)
     }
@@ -506,12 +506,11 @@ class HostTransportConformanceSuite: XCTestCase {
     // MARK: T6 stamps
 
     func testT6EveryCarriedEnvelopeIsStampedWithItsOriginOnly() async throws {
-        try skipIfQuarantined(in: ["BusHostTransportConformanceTests"])
         let h = try harness()
         let a = h.endpoint("studio"), b = h.endpoint("laptop")
         let r13 = await a.send(envelope(), to: "laptop")
         XCTAssertEqual(r13, .delivered)
-        let drained = await drain(b.receive(from: "studio"))
+        let drained = await drain(b.receive(from: "studio"), expecting: 1)
         let got = try XCTUnwrap(drained.first)
         XCTAssertEqual(got.stamps["origin_host"], "studio")
         XCTAssertEqual(got.stamps["machine"], "studio")
@@ -530,12 +529,12 @@ class HostTransportConformanceSuite: XCTestCase {
         let sameIdOtherBytes = envelope(id, body: "two, different", topic: "other.topic")
         let x = envelope(body: "zzz", topic: "a"), y = envelope(body: "", topic: "b")
         for e in [first, sameIdOtherBytes, x, y] { _ = await a.send(e, to: "laptop") }
-        let got = await drain(b.receive(from: "studio"))
+        let got = await drain(b.receive(from: "studio"), expecting: 3)
         XCTAssertEqual(got.map(\.id), [id, x.id, y.id], "the same id with other bytes is the same envelope")
         XCTAssertEqual(got.first?.body, first.body)
         let r14 = await a.send(sameIdOtherBytes, to: "laptop")
         XCTAssertEqual(r14, .delivered)
-        let r15 = await drain(b.receive(from: "studio")).isEmpty
+        let r15 = await drain(b.receive(from: "studio"), expecting: 0).isEmpty
         XCTAssertTrue(r15, "an acknowledged id never comes again")
         let r16 = await a.send(envelope(to: nil, topic: "ci.status"), to: "laptop")
         XCTAssertEqual(r16, .refused(.topicOnlyCrossHost))
@@ -551,12 +550,12 @@ class HostTransportConformanceSuite: XCTestCase {
         let e = envelope(body: "route me", topic: "t")
         let r17 = await a.send(e, to: "laptop")
         XCTAssertEqual(r17, .delivered)
-        let got = await drain(b.receive(from: "studio"))
+        let got = await drain(b.receive(from: "studio"), expecting: 1)
         XCTAssertEqual(got.map(\.routingKey), [e.routingKey], "same destination, same id")
         h.setTamper(nil)
         let r18 = await a.send(e, to: "laptop")
         XCTAssertEqual(r18, .delivered)
-        let r19 = await drain(b.receive(from: "studio")).isEmpty
+        let r19 = await drain(b.receive(from: "studio"), expecting: 0).isEmpty
         XCTAssertTrue(r19, "dedupe is by id, not by bytes")
     }
 
@@ -581,13 +580,13 @@ class HostTransportConformanceSuite: XCTestCase {
         let heldOnes = try (0..<3).map { try sealed("held-\($0)") }
         for e in heldOnes { guard case .held = await a.hold(e, for: "laptop") else { return XCTFail("not held") } }
         h.setAway("laptop", false)
-        let got = await drain(b.receive(from: "studio"))
+        let got = await drain(b.receive(from: "studio"), expecting: 1 + heldOnes.count)
         XCTAssertEqual(got.map(\.id), [live.id] + heldOnes.map(\.id))
         XCTAssertEqual(try got.map { try open($0.body) }, ["live", "held-0", "held-1", "held-2"])
         XCTAssertEqual(try open(XCTUnwrap(got.last?.topic)), "topic:held-2")
         let r21 = await a.send(live, to: "laptop")
         XCTAssertEqual(r21, .delivered)
-        let r22 = await drain(b.receive(from: "studio")).isEmpty
+        let r22 = await drain(b.receive(from: "studio"), expecting: 0).isEmpty
         XCTAssertTrue(r22)
     }
 
@@ -612,10 +611,10 @@ class HostTransportConformanceSuite: XCTestCase {
             let r = await a.send(e, to: "laptop")
             XCTAssertEqual(r, .delivered)
         }
-        let got = await drain(b.receive(from: "studio")).map(\.id)
+        let got = await drain(b.receive(from: "studio"), expecting: 5).map(\.id)
         XCTAssertEqual(got, [newer.id, lower8.id, otherKey.id, otherPanel.id, mail.id],
                        "the late seq 5 and the late raise are dropped; other keys, panels and mail are untouched")
-        let again = await drain(b.receive(from: "studio"))
+        let again = await drain(b.receive(from: "studio"), expecting: 0)
         XCTAssertTrue(again.isEmpty, "a dropped envelope is acknowledged, never handed over later")
         XCTAssertTrue(h.isAcknowledged(older.id, by: "laptop"), "the stale write is acknowledged")
         XCTAssertTrue(h.isAcknowledged(raise7.id, by: "laptop"), "the late raise is acknowledged")
@@ -634,14 +633,22 @@ class HostTransportConformanceSuite: XCTestCase {
         h.setSilent("laptop", false)
         let sent = await a.send(newer, to: "laptop")
         XCTAssertEqual(sent, .delivered)
-        let first = await drain(b.receive(from: "studio")).map(\.id)
+        let first = await drain(b.receive(from: "studio"), expecting: 1).map(\.id)
         XCTAssertEqual(first, [newer.id])
         XCTAssertEqual(h.releaseLateAccepts(), 1, "the late completion was attempted")
-        let late = await drain(b.receive(from: "studio")).map(\.id)
-        XCTAssertTrue(late.isEmpty, "the late seq 5 never reaches the consumer")
+        let lateInbox = b.receive(from: "studio")
+        var late = await drain(lateInbox, expecting: 0).map(\.id)
         if h.timeoutDelivery == .unknown {
+            // The acknowledgement follows the drop: read on until it lands, so a
+            // stale write that arrives after the quiet tail is still seen.
+            let deadline = Date().addingTimeInterval(Self.arrivalBackstop)
+            while !h.isAcknowledged(older.id, by: "laptop"), Date() < deadline {
+                // Each read may also have to subscribe the stream, so it gets a second, not a tick.
+                if case .envelope(let envelope)? = await lateInbox.next(timeout: 1) { late.append(envelope.id) }
+            }
             XCTAssertTrue(h.isAcknowledged(older.id, by: "laptop"), "an applied-late stale write is acknowledged and dropped")
         }
+        XCTAssertTrue(late.isEmpty, "the late seq 5 never reaches the consumer")
     }
 
     /// A multi-key clear split into tombstones (title at 5, description at 6)
@@ -653,14 +660,14 @@ class HostTransportConformanceSuite: XCTestCase {
         let titleSet = state(panel, "metadata.title", 7)
         let titleClear = state(panel, "metadata.title", 5), descriptionClear = state(panel, "metadata.description", 6)
         for e in [titleSet, titleClear, descriptionClear] { _ = await a.send(e, to: "laptop") }
-        let got = await drain(b.receive(from: "studio")).map(\.id)
+        let got = await drain(b.receive(from: "studio"), expecting: 2).map(\.id)
         XCTAssertEqual(got, [titleSet.id, descriptionClear.id])
         // Reversed roles: the description is the newer one.
         let panel2 = UUID()
         let descriptionSet = state(panel2, "metadata.description", 7)
         let titleClear2 = state(panel2, "metadata.title", 5), descriptionClear2 = state(panel2, "metadata.description", 6)
         for e in [descriptionSet, titleClear2, descriptionClear2] { _ = await a.send(e, to: "laptop") }
-        let got2 = await drain(b.receive(from: "studio")).map(\.id)
+        let got2 = await drain(b.receive(from: "studio"), expecting: 2).map(\.id)
         XCTAssertEqual(got2, [descriptionSet.id, titleClear2.id])
     }
 
@@ -672,7 +679,7 @@ class HostTransportConformanceSuite: XCTestCase {
         let custom = state(panel, "metadata.delegate", 8, body: "reviewer")
         let undelegate = state(panel, "delegate", 7, body: "undelegate")
         for e in [custom, undelegate] { _ = await a.send(e, to: "laptop") }
-        let got = await drain(b.receive(from: "studio")).map(\.id)
+        let got = await drain(b.receive(from: "studio"), expecting: 2).map(\.id)
         XCTAssertEqual(got, [custom.id, undelegate.id])
     }
 
@@ -683,11 +690,11 @@ class HostTransportConformanceSuite: XCTestCase {
         let first = state(panel, "flag", 3), twin = state(panel, "flag", 3)
         for e in [first, twin] { _ = await a.send(e, to: "laptop") }
         var inbox = b.receive(from: "studio")
-        guard case .envelope(let handed)? = await inbox.next(timeout: 1) else { return XCTFail("nothing") }
+        guard case .envelope(let handed)? = await inbox.next(timeout: Self.arrivalBackstop) else { return XCTFail("nothing") }
         XCTAssertEqual(handed.id, first.id)
         h.reconnect("studio", "laptop")
         inbox = b.receive(from: "studio")
-        let rest = await drain(inbox).map(\.id)
+        let rest = await drain(inbox, expecting: 1).map(\.id)
         XCTAssertEqual(rest, [first.id], "the same id comes again before its acknowledgement; the equal-seq twin never does")
     }
 }

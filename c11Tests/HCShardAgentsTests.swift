@@ -120,8 +120,14 @@ final class HCShardAgentsTests: XCTestCase {
         state.observations.first { $0.panelID == panel }.map { HCAgentRecoveryController.Applied(workspaceID: panel, observation: $0) }
     }
 
+    /// The merged view once the pool's observer has absorbed every snapshot the
+    /// shards published so far, so the read never interleaves with it.
+    private func settled(_ pool: HCShardPool) async -> HCInventorySnapshot {
+        pool.drainObserverQueueForTesting()
+        return await pool.snapshot()
+    }
+
     func testEachShardsTerminalIsLearnedOnItsOwnTTY() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let all = cores()
         let k1 = await all[1].seed(pid: 501, panel: p1)
         let k2 = await all[2].seed(pid: 502, panel: p2)
@@ -129,7 +135,7 @@ final class HCShardAgentsTests: XCTestCase {
         let reads = HCAgentsReads()
         var state = recovery(reads)
         state.setClaims([p1: k1, p2: k2])
-        let merged1 = await pool.snapshot()
+        let merged1 = await settled(pool)
         XCTAssertTrue(state.accept(merged1))
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: state.observations.map { ($0.panelID, $0.ttyName) }),
                        [p1: "ttys501", p2: "ttys502"])
@@ -137,7 +143,6 @@ final class HCShardAgentsTests: XCTestCase {
     }
 
     func testAShardsReconnectReLearnsOnlyThatShardsTerminals() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let all = cores()
         let k1 = await all[1].seed(pid: 501, panel: p1)
         let k2 = await all[2].seed(pid: 502, panel: p2)
@@ -145,7 +150,7 @@ final class HCShardAgentsTests: XCTestCase {
         let reads = HCAgentsReads()
         var state = recovery(reads)
         state.setClaims([p1: k1, p2: k2])
-        let merged2 = await pool.snapshot()
+        let merged2 = await settled(pool)
         XCTAssertTrue(state.accept(merged2))
         let before1 = applied(state, p1), before2 = applied(state, p2)
         XCTAssertEqual(reads.take(), [501, 502])
@@ -232,7 +237,7 @@ final class HCShardAgentsTests: XCTestCase {
 
         let stranger = HCProcessIdentity(pid: 901, startTimeMicroseconds: 20)
         var check = await engine.check(peer: stranger)
-        for _ in 0..<200 where check.decision == .pending {
+        for _ in 0..<5000 where check.decision == .pending {
             try await Task.sleep(nanoseconds: 2_000_000)
             check = await engine.check(peer: stranger)
         }

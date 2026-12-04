@@ -1459,7 +1459,8 @@ final class MailboxAdmissionCLITests: XCTestCase {
         let ready = ((try? FileManager.default.contentsOfDirectory(atPath: layout.spool.path)) ?? []).filter { $0.hasSuffix(".ready") }
         XCTAssertEqual(ready.count, 1, "the CLI spooled outside the folder the app opens")
         var store: JournalStore? = try JournalStore(layout: layout)
-        let counts = JournalSpool(layout: layout).drain(now: now) {
+        // A ten-second drain window, so a loaded host can't end it before the file.
+        let counts = JournalSpool(layout: layout).drain(durationMs: 10_000, now: now) {
             _ = try store!.append(draft: $0, context: JournalContext(eligible: true, historical: true))
         }
         XCTAssertEqual(counts.committed, 1)
@@ -1719,10 +1720,15 @@ final class MailboxAdmissionCLITests: XCTestCase {
 
         private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
+        /// An interrupted poll or read is retried: giving up on one left the
+        /// CLI's connection unanswered until its own deadline, which a journal
+        /// append answers by spooling.
         private func acceptLoop() {
             while !isStopped {
                 var descriptor = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-                guard Darwin.poll(&descriptor, 1, 200) >= 0 else { return }
+                let ready = Darwin.poll(&descriptor, 1, 200)
+                if ready < 0, errno == EINTR || errno == EAGAIN { continue }
+                guard ready >= 0 else { return }
                 guard descriptor.revents & Int16(POLLIN) != 0, !isStopped else { continue }
                 let client = Darwin.accept(listener, nil, nil)
                 guard client >= 0 else { continue }
@@ -1738,6 +1744,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
             var bytes = [UInt8](repeating: 0, count: 4096)
             while true {
                 let count = Darwin.read(client, &bytes, bytes.count)
+                if count < 0, errno == EINTR { continue }
                 if count <= 0 { return }
                 pending.append(contentsOf: bytes[0..<count])
                 while let newline = pending.firstIndex(of: 0x0A) {
@@ -1775,6 +1782,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
             var offset = 0
             while offset < data.count {
                 let written = data[offset...].withUnsafeBytes { Darwin.write(client, $0.baseAddress, $0.count) }
+                if written < 0, errno == EINTR { continue }
                 if written <= 0 { return }
                 offset += written
             }

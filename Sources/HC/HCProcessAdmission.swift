@@ -102,7 +102,8 @@ enum HCAdmissionStop: Equatable, Sendable {
     var text: String {
         switch self {
         case .backendNotInstalled: return "stop=backend_not_installed"
-        case .inventoryTimeout: return "stop=inventory_timeout budget_ms=50"
+        case .inventoryTimeout:
+            return "stop=inventory_timeout budget_ms=\(HCProcessAdmission.socketWorkerInventoryBudgetMilliseconds)"
         case .callerUnknown: return "stop=caller_identity_unknown"
         case .inventoryNotReady: return "stop=inventory_not_ready"
         case .coreUnknown: return "stop=core_identity_unknown"
@@ -155,6 +156,8 @@ struct HCAdmissionCheck: Sendable {
 /// a UI surface, remote pids, or a coalesced UI observation.
 final class HCProcessAdmission: @unchecked Sendable {
     static let shared = HCProcessAdmission()
+    /// How long a socket worker waits on async inventory before it answers pending.
+    static let socketWorkerInventoryBudgetMilliseconds = 50
     private let lock = NSLock()
     private var engine: HCAdmissionEngine?
     private var identities: [UUID: HCPanelIdentity] = [:]
@@ -182,7 +185,7 @@ final class HCProcessAdmission: @unchecked Sendable {
     }
 
     /// The existing line server owns a worker thread per connection. Only that
-    /// worker bridges to async inventory, for at most 50 ms; the accept loop,
+    /// worker bridges to async inventory, for at most the budget; the accept loop,
     /// main, inventory reducer and output lanes never wait. Slow inventory gets
     /// an explicit pre-dispatch pending response within short hook budgets.
     func checkOnSocketWorker(peer: HCProcessIdentity?, requiresOwnership: Bool) -> HCAdmissionCheck {
@@ -201,7 +204,7 @@ final class HCProcessAdmission: @unchecked Sendable {
             reply.set(result)
             done.signal()
         }
-        guard done.wait(timeout: .now() + .milliseconds(50)) == .success else {
+        guard done.wait(timeout: .now() + .milliseconds(Self.socketWorkerInventoryBudgetMilliseconds)) == .success else {
             task.cancel()
             return requiresOwnership ? HCAdmissionCheck(decision: .pending, inventory: nil, stop: .inventoryTimeout)
                 : HCAdmissionCheck(decision: .admitted, inventory: nil)

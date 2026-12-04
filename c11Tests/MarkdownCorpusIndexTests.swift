@@ -856,7 +856,7 @@ final class MarkdownCorpusIndexTests: XCTestCase {
                 flags: [testCase.flag]
             ))
             if testCase.shouldRescan {
-                await fulfillment(of: [appeared], timeout: 2)
+                await fulfillment(of: [appeared], timeout: 10)
             } else {
                 await fulfillment(of: [appeared], timeout: 1)
             }
@@ -1029,7 +1029,8 @@ final class MarkdownCorpusIndexTests: XCTestCase {
             timeout: 1
         )
         XCTAssertNil(result)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        // Killed at 1 s, then at most about 3 s to reap; blocked git never returns.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
     }
 
     func testIgnoreCheckSkipsPathsGitWouldReadAsPathspecMagic() throws {

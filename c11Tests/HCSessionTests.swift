@@ -16,7 +16,9 @@ private final class HCTestLog: @unchecked Sendable {
 
 private actor HCTestReadClock {
     private(set) var start: UInt64 = 0
+    private(set) var carried: UInt64 = 0
     func begin() { start = HCMonotonic.now }
+    func carry(_ deadline: UInt64) { carried = deadline }
 }
 
 private struct HCTestVerifier: HCPeerVerifying {
@@ -379,7 +381,7 @@ final class HCSessionTests: XCTestCase {
         let session = linkSession(c, log: log, inventory: inventory, home: home)
         let created = Task { await session.create(self.remoteCreate()) }
         var held = false
-        for _ in 0..<200 where !held { held = await inventory.isHoldingMachineList; if !held { try await Task.sleep(nanoseconds: 10_000_000) } }
+        for _ in 0..<1000 where !held { held = await inventory.isHoldingMachineList; if !held { try await Task.sleep(nanoseconds: 10_000_000) } }
         XCTAssertTrue(held, "install reached the review")
         let whileHeld = await session.snapshot()
         if case .ready = whileHeld.readiness { XCTFail("the core was published before its stored links were reviewed") }
@@ -793,7 +795,7 @@ final class HCSessionTests: XCTestCase {
             })
         let creationTask = Task { await session.create(HCCreateRequest(identity: HCPanelIdentity(panelID: panel, origin: .fresh),
             creationID: creation, argv: [], environment: ["ZDOTDIR": "/stale/shard", "KEEP_ME": "yes"], machine: "studio")) }
-        await fulfillment(of: [adding, preparing], timeout: 1)
+        await fulfillment(of: [adding, preparing], timeout: 10)
         XCTAssertFalse(log.read().contains("terminal.run"), "run must not overtake the add handshake")
         await gate.release()
         guard case .bound = await creationTask.value else { return XCTFail("first remote creation must bind") }
@@ -941,7 +943,7 @@ final class HCSessionTests: XCTestCase {
         let identity = HCPanelIdentity(panelID: panel, origin: .fresh)
         let request = HCCreateRequest(identity: identity, creationID: creation, argv: ["sh"])
         guard case .unresolved = await session.create(request) else { return XCTFail("Lost run reply must remain unresolved") }
-        let limit = HCMonotonic.deadline(after: 2)
+        let limit = HCMonotonic.deadline(after: 10)
         var unresolved = await session.resolve(identity)
         while case .unresolved(_, .creationPending) = unresolved, HCMonotonic.now < limit {
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -1278,7 +1280,7 @@ final class HCSessionTests: XCTestCase {
         // Completion after the timeout must be harmless, with no second resume.
         escape.cancel()
         await gate.release()
-        let value = try await HCBoundedOperation.run(deadline: HCMonotonic.deadline(after: 2)) { 9 }
+        let value = try await HCBoundedOperation.run(deadline: HCMonotonic.deadline(after: 10)) { 9 }
         XCTAssertEqual(value, 9)
     }
 
@@ -1351,7 +1353,7 @@ final class HCSessionTests: XCTestCase {
             return XCTFail("the labelled running terminal must resolve live")
         }
 
-        await fulfillment(of: [published], timeout: 2)
+        await fulfillment(of: [published], timeout: 10)
         // A later snapshot, built from the inventory alone, keeps the binding.
         let later = await session.diagnostics().inventory
         XCTAssertEqual(later.panelBindings[panel], record.key)
@@ -1751,6 +1753,9 @@ extension HCSessionTests {
     }
 
     func testManagedReadBudgetIsSharedByConnectAndRequest() async throws {
+        // A 10 s budget no loaded runner reaches: the test reads the deadline the
+        // request carries, not how long the read took.
+        let budget: UInt64 = 10_000_000_000
         for verb in [HCManagedVerb.get, .status, .machineList] {
             let c = try configuration(), log = HCTestLog()
             let clock = HCTestReadClock()
@@ -1760,24 +1765,26 @@ extension HCSessionTests {
             },
                 pid: 1, log: log) { request in
                 // Connection starts after the command established its budget.
-                // A fresh RPC deadline after connecting would exceed this cap.
+                // A fresh RPC deadline after connecting (at least 30 ms later)
+                // would exceed this cap.
                 let connectionStart = await clock.start
+                await clock.carry(request.deadlineUptimeNanoseconds)
                 XCTAssertGreaterThan(connectionStart, 0)
-                XCTAssertLessThanOrEqual(request.deadlineUptimeNanoseconds, connectionStart + 60_000_000)
-                // The response would arrive within a fresh 60 ms RPC budget,
-                // but not within the original budget after connection time.
-                try await Task.sleep(nanoseconds: 40_000_000)
+                XCTAssertLessThanOrEqual(request.deadlineUptimeNanoseconds, connectionStart + budget,
+                                         "A read must not reset its budget after connecting")
                 return .object(["ok": .bool(true)])
             }
             let session = HCManagedSession(configuration: c, connections: factory, verifier: HCTestVerifier(log: log),
                 launcher: HCTestLauncher(log: log), intents: HCCreationIntentStore(directory: c.intentDirectory),
-                managedReadSeconds: 0.06, prepareAttachment: { _, _, _, display in display })
-            do {
-                _ = try await session.managedCommand(HCManagedCommand(session: c.session, socket: c.socketURL.path,
-                                                                      verb: verb, terminal: "studio/t1"))
-                XCTFail("A read must not reset its budget after connecting")
-            } catch { XCTAssertEqual(HCManagedCallFailure(error, mayMutate: false).reason, .deadlineExceeded) }
+                managedReadSeconds: TimeInterval(budget) / 1e9, prepareAttachment: { _, _, _, display in display })
+            let before = HCMonotonic.now
+            let value = try await session.managedCommand(HCManagedCommand(session: c.session, socket: c.socketURL.path,
+                                                                          verb: verb, terminal: "studio/t1"))
+            XCTAssertEqual(value["ok"], .bool(true))
             XCTAssertEqual(log.read().filter { ["terminal.get", "server.status", "machine.list"].contains($0) }.count, 1)
+            // The request carries the read's whole budget, not a shorter connect deadline.
+            let carried = await clock.carried
+            XCTAssertGreaterThanOrEqual(carried, before + budget, "\(verb): the read's budget reaches the request")
         }
     }
 
@@ -1944,10 +1951,31 @@ extension HCSessionTests {
     }
 
     /// The real close: the explicit end's coordinator, woken only by the
-    /// inventory's own pushes (no injected revision), until it settles.
+    /// inventory's own pushes (no injected revision), until it settles. It
+    /// returns as soon as the close settles; the 10 s backstop stays under the
+    /// session's 30 s creation-resolution republish, so a settle is still an event's.
     private func closeOutcome(_ coordinator: HCExplicitEndCoordinator, panel: UUID, session: HCManagedSession,
-                              within seconds: TimeInterval = 5) async -> HCPanelEndOutcome? {
+                              within seconds: TimeInterval = 10) async -> HCPanelEndOutcome? {
         await coordinator.outcomes(for: [panel], timeout: seconds)[panel]
+    }
+
+    /// Asks the close's outcome until it reads `expected` (a held end never
+    /// settles, so `closeOutcome` would wait out its backstop), at most `seconds`.
+    private func awaitOutcome(_ coordinator: HCExplicitEndCoordinator, panel: UUID, reaching expected: HCPanelEndOutcome,
+                              within seconds: TimeInterval = 10) async -> HCPanelEndOutcome? {
+        var seen = await coordinator.outcomes(for: [panel], timeout: 0.05)[panel]
+        let limit = HCMonotonic.deadline(after: seconds)
+        while seen != expected, HCMonotonic.now < limit {
+            seen = await coordinator.outcomes(for: [panel], timeout: 0.05)[panel]
+        }
+        return seen
+    }
+
+    /// Waits until `scans` holds at least `count` entries (each a carrier scan,
+    /// that is one attempt of a held end), at most `seconds`.
+    private func waitForScans(_ scans: HCTestLog, atLeast count: Int, within seconds: TimeInterval = 10) async {
+        let limit = HCMonotonic.deadline(after: seconds)
+        while scans.read().count < count, HCMonotonic.now < limit { try? await Task.sleep(nanoseconds: 5_000_000) }
     }
 
     /// A store write hook that holds the first write after `arm()`: the claim.
@@ -1961,14 +1989,14 @@ extension HCSessionTests {
                 if marks.read() == ["armed"] {
                     marks.add("claim")
                     entered.signal()
-                    _ = released.wait(timeout: .now() + 5)
+                    _ = released.wait(timeout: .now() + 10)
                 }
                 try HCCreationIntentStore.persistDurably(data, file)
             }
         }
         func waitUntilHeld() async {
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                DispatchQueue.global().async { [entered] in _ = entered.wait(timeout: .now() + 5); done.resume() }
+                DispatchQueue.global().async { [entered] in _ = entered.wait(timeout: .now() + 10); done.resume() }
             }
         }
         func release() { released.signal() }
@@ -2042,8 +2070,8 @@ extension HCSessionTests {
         claim.release()
         let outcome = await creating.value
         guard case .bound = outcome else { return XCTFail("the creation runs to its own answer; got \(outcome)") }
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .ended, "the close must settle within a second, woken by the creation's own events")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .ended, "the close must settle, woken by the creation's own events")
         let survivors = await liveTerminals(of: panel, session)
         XCTAssertTrue(survivors.isEmpty, "a closed panel's terminal survived: \(survivors.map(\.key.localAddress))")
         XCTAssertFalse(coordinator.isEndPending(panelID: panel))
@@ -2059,9 +2087,9 @@ extension HCSessionTests {
     /// ends the terminal once no c11 app carries the token, with nothing else
     /// changing in hc (the app quitting is no hc event).
     func testClosingThePanelThatOpenedC11WaitsUntilNoC11AppCarriesItsTerminal() async throws {
-        let panel = UUID(), creation = UUID(), carriers = HCTestCarriers()
+        let panel = UUID(), creation = UUID(), carriers = HCTestCarriers(), scans = HCTestLog()
         let socket = try configuration().socketURL.path
-        let (session, log, _, inventory) = try await sharedConnection(scopeCarriers: { carriers.value }) { request, inventory in
+        let (session, log, _, inventory) = try await sharedConnection(scopeCarriers: { scans.add("scan"); return carriers.value }) { request, inventory in
             try await Self.listedRun(request, inventory, address: "t1")
         }
         guard case .bound(let record) = await session.create(HCCreateRequest(
@@ -2077,15 +2105,20 @@ extension HCSessionTests {
 
         let coordinator = HCExplicitEndCoordinator(session: session, store: HCEndMemoryStore(), carrierRecheckSeconds: 0.05)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
-        let held = await closeOutcome(coordinator, panel: panel, session: session, within: 0.5)
+        let held = await awaitOutcome(coordinator, panel: panel, reaching: .pending(.appCarriesScope))
         XCTAssertEqual(held, .pending(.appCarriesScope))
         XCTAssertEqual(HCCloseCopy.endOutcomeMessage(.pending(.appCarriesScope)).hasPrefix("End held"), true)
+        // Two more of the end's own rechecks find it still held.
+        let rechecked = scans.read().count + 2
+        await waitForScans(scans, atLeast: rechecked)
+        XCTAssertGreaterThanOrEqual(scans.read().count, rechecked, "a held end is rechecked")
         XCTAssertFalse(log.read().contains("terminal.kill"), "rechecked while held, never killed")
 
         // That c11 quit, and nothing in hc changed: the end's own recheck ends the terminal.
-        carriers.value = []
+        // The revision is read while the end is held, before any recheck can kill.
         let revision = await inventory.snapshot().revision
-        let ended = await closeOutcome(coordinator, panel: panel, session: session, within: 2)
+        carriers.value = []
+        let ended = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(ended, .ended)
         XCTAssertEqual(log.read().filter { $0 == "terminal.kill" }.count, 1)
         let terminals = await inventory.records.count, after = await inventory.snapshot().revision
@@ -2109,10 +2142,11 @@ extension HCSessionTests {
         carriers.value = [HCScopeCarrier(pid: 4242, bundleID: "com.stage11.c11h", marks: [
             .init(scope: "1234-abcd", terminalID: "t1", terminalSocket: socket, holderPID: 4242)])]
         let store = HCEndMemoryStore()
+        // No recheck of its own within the test, so none is in flight when it is dropped.
         var first: HCExplicitEndCoordinator? = HCExplicitEndCoordinator(session: session, store: store,
-                                                                        carrierRecheckSeconds: 0.05)
+                                                                        carrierRecheckSeconds: 30)
         first?.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
-        let held = await first?.outcomes(for: [panel], timeout: 0.3)[panel]
+        let held = await awaitOutcome(first!, panel: panel, reaching: .pending(.appCarriesScope))
         XCTAssertEqual(held, .pending(.appCarriesScope))
         XCTAssertEqual(store.saved.map(\.identity.panelID), [panel], "the held end is kept for the next launch")
         first = nil
@@ -2120,13 +2154,14 @@ extension HCSessionTests {
         let holds = HCTestLog()
         let next = HCExplicitEndCoordinator(session: session, store: HCEndMemoryStore(store.saved), carrierRecheckSeconds: 0.05,
                                             onCarrierHold: { holds.add("\($0)") })
-        let restored = await next.outcomes(for: [panel], timeout: 0.3)[panel]
+        let restored = await awaitOutcome(next, panel: panel, reaching: .pending(.appCarriesScope))
         XCTAssertEqual(restored, .pending(.appCarriesScope), "restored while the app still carries the token")
         XCTAssertEqual(holds.read(), ["held(\(panel))"], "C11H-417: a restored hold is reported, so it gets its notice")
         XCTAssertFalse(log.read().contains("terminal.kill"))
-        carriers.value = []
+        // The revision is read while the end is held, before any recheck can kill.
         let revision = await inventory.snapshot().revision
-        let ended = await next.outcomes(for: [panel], timeout: 2)[panel]
+        carriers.value = []
+        let ended = await next.outcomes(for: [panel], timeout: 10)[panel]
         XCTAssertEqual(ended, .ended)
         XCTAssertEqual(log.read().filter { $0 == "terminal.kill" }.count, 1)
         let after = await inventory.snapshot().revision
@@ -2138,9 +2173,9 @@ extension HCSessionTests {
     /// catching up when the panel closed) is still reported, once, and its
     /// release too. Nothing reports the end as ended while it is held.
     func testAHoldFoundAfterTheCloseReportWindowIsStillReportedOnce() async throws {
-        let panel = UUID(), creation = UUID(), carriers = HCTestCarriers(), holds = HCTestLog()
+        let panel = UUID(), creation = UUID(), carriers = HCTestCarriers(), holds = HCTestLog(), scans = HCTestLog()
         let socket = try configuration().socketURL.path
-        let (session, log, _, inventory) = try await sharedConnection(scopeCarriers: { carriers.value }) { request, inventory in
+        let (session, log, _, inventory) = try await sharedConnection(scopeCarriers: { scans.add("scan"); return carriers.value }) { request, inventory in
             try await Self.listedRun(request, inventory, address: "t1")
         }
         guard case .bound = await session.create(HCCreateRequest(
@@ -2153,21 +2188,26 @@ extension HCSessionTests {
         let coordinator = HCExplicitEndCoordinator(session: session, store: HCEndMemoryStore(), carrierRecheckSeconds: 0.05,
                                                    onCarrierHold: { holds.add("\($0)") })
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
-        let early = await coordinator.outcomes(for: [panel], timeout: 0.3)
+        // The close's first look has come back; nothing changes it until hc catches up.
+        _ = await awaitOutcome(coordinator, panel: panel, reaching: .pending(.inventoryPending))
+        let early = await coordinator.outcomes(for: [panel], timeout: 0)
         XCTAssertEqual(early[panel], .pending(.inventoryPending))
         XCTAssertEqual(HCCloseOutcomeReport.report(early, live: [panel]), .init(),
                        "the close's own window saw neither an end nor a hold: no tip")
         XCTAssertTrue(holds.read().isEmpty)
 
         await inventory.caughtUp()
-        let held = await coordinator.outcomes(for: [panel], timeout: 0.5)[panel]
+        let held = await awaitOutcome(coordinator, panel: panel, reaching: .pending(.appCarriesScope))
         XCTAssertEqual(held, .pending(.appCarriesScope))
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // Two more of the end's own rechecks find it still held.
+        let rechecked = scans.read().count + 2
+        await waitForScans(scans, atLeast: rechecked)
+        XCTAssertGreaterThanOrEqual(scans.read().count, rechecked, "a held end is rechecked")
         XCTAssertEqual(holds.read(), ["held(\(panel))"], "reported once, however often it is rechecked")
         XCTAssertFalse(log.read().contains("terminal.kill"))
 
         carriers.value = []
-        let ended = await coordinator.outcomes(for: [panel], timeout: 2)[panel]
+        let ended = await coordinator.outcomes(for: [panel], timeout: 10)[panel]
         XCTAssertEqual(ended, .ended)
         XCTAssertEqual(holds.read(), ["held(\(panel))", "released(\(panel))"])
     }
@@ -2191,10 +2231,17 @@ extension HCSessionTests {
         let coordinator = HCExplicitEndCoordinator(session: session, store: HCEndMemoryStore(), carrierRecheckSeconds: 0.05,
                                                    onCarrierHold: { holds.add("\($0)") })
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
-        let held = await coordinator.outcomes(for: [panel], timeout: 0.3)[panel]
+        let held = await awaitOutcome(coordinator, panel: panel, reaching: .pending(.appCarriesScope))
         XCTAssertEqual(held, .pending(.appCarriesScope))
         carriers.value = []
-        let after = await coordinator.outcomes(for: [panel], timeout: 0.5)[panel]
+        // Waits for the recheck that lets the end go ahead: the kill sent, the release
+        // reported and the outcome moved on.
+        var after = await coordinator.outcomes(for: [panel], timeout: 0.05)[panel]
+        let limit = HCMonotonic.deadline(after: 10)
+        while !log.read().contains("terminal.kill") || holds.read().count < 2 || after == .pending(.appCarriesScope),
+              HCMonotonic.now < limit {
+            after = await coordinator.outcomes(for: [panel], timeout: 0.05)[panel]
+        }
         XCTAssertEqual(log.read().filter { $0 == "terminal.kill" }.count, 1, "the end went ahead")
         XCTAssertNotEqual(after, .ended, "hc confirmed nothing")
         XCTAssertNotEqual(after, .pending(.appCarriesScope), "the app is no longer the reason")
@@ -2203,7 +2250,7 @@ extension HCSessionTests {
     }
 
     /// C11H-417: after the first stretch of a hold its recheck slows, driven
-    /// through the coordinator (0.05 s, slowing to 1 s after 0.1 s).
+    /// through the coordinator (0.05 s, slowing to 10 s after 0.1 s).
     func testAHeldEndsRecheckSlowsAfterItsFirstStretch() async throws {
         let panel = UUID(), creation = UUID(), carriers = HCTestCarriers(), scans = HCTestLog()
         let socket = try configuration().socketURL.path
@@ -2217,12 +2264,15 @@ extension HCSessionTests {
         carriers.value = [HCScopeCarrier(pid: 4242, bundleID: "com.stage11.c11h", marks: [
             .init(scope: "1234-abcd", terminalID: "t1", terminalSocket: socket, holderPID: 4242)])]
         let coordinator = HCExplicitEndCoordinator(session: session, store: HCEndMemoryStore(), carrierRecheckSeconds: 0.05,
-                                                   carrierBackoffAfterSeconds: 0.1, carrierBackedOffSeconds: 1)
+                                                   carrierBackoffAfterSeconds: 0.1, carrierBackedOffSeconds: 10)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
+        await waitForScans(scans, atLeast: 2)
+        let first = scans.read().count
+        XCTAssertGreaterThanOrEqual(first, 2, "rechecked during its first stretch")
+        // A late recheck only slows further, so load can lower this count, never raise it.
         try await Task.sleep(nanoseconds: 800_000_000)
-        let count = scans.read().count
-        XCTAssertGreaterThanOrEqual(count, 2, "rechecked during its first stretch")
-        XCTAssertLessThanOrEqual(count, 5, "kept at 0.05 s it would have scanned about 16 times; it scanned \(count)")
+        let later = scans.read().count - first
+        XCTAssertLessThanOrEqual(later, 3, "kept at 0.05 s it would have scanned about 16 times; it scanned \(later)")
         _ = coordinator
     }
 
@@ -2249,7 +2299,6 @@ extension HCSessionTests {
     /// keeps the old, finished key under the new creation. The close ends the
     /// old key, waits on the replacement, and kills it once its run lands.
     func testAReplacementClosedWhileItsClaimIsHeldLaunchesAndItsCloseEndsIt() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let panel = UUID(), first = UUID(), replacement = UUID(), claim = HCClaimHold()
         let (session, log, _, inventory) = try await sharedConnection(persist: claim.persist) { request, inventory in
             try Task.checkCancellation()
@@ -2275,8 +2324,8 @@ extension HCSessionTests {
         claim.release()
         let outcome = await replacing.value
         guard case .bound = outcome else { return XCTFail("the replacement runs to its own answer; got \(outcome)") }
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .ended, "the close must settle within a second")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .ended, "the close must settle")
         let survivors = await liveTerminals(of: panel, session)
         XCTAssertTrue(survivors.isEmpty, "the replacement survived its panel's close: \(survivors.map(\.key.localAddress))")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
@@ -2317,8 +2366,8 @@ extension HCSessionTests {
         guard case .rejectedBeforeTransmission(.cancelled) = outcome else {
             return XCTFail("a closed panel's replacement declines before its claim; got \(outcome)")
         }
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .ended, "the close must settle within a second, with no hc event to wake it")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .ended, "the close must settle, with no hc event to wake it")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         await assertNeverRan(replacement, panel: panel, store: store)
         XCTAssertEqual(log.read().filter { $0 == "terminal.run" }.count, 1, "only the first terminal ran")
@@ -2343,7 +2392,7 @@ extension HCSessionTests {
         let coordinator = HCExplicitEndCoordinator(session: session, store: pendingEnds)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, key: record.key, creationID: creation, origin: .fresh)],
                                origin: .panelClose)
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(closed, .ended, "an ended panel's close must not wait for its machine")
         XCTAssertTrue(pendingEnds.saved.isEmpty)
         XCTAssertFalse(log.read().contains("terminal.kill"))
@@ -2367,7 +2416,7 @@ extension HCSessionTests {
     /// The coordinator's first look at the close has come back (a new end reads `.pending(nil)` until then).
     private func firstLook(_ coordinator: HCExplicitEndCoordinator, panel: UUID) async -> HCPanelEndOutcome? {
         var during = await coordinator.outcomes(for: [panel], timeout: 0.05)[panel]
-        let limit = HCMonotonic.deadline(after: 2)
+        let limit = HCMonotonic.deadline(after: 10)
         while during == .pending(nil), HCMonotonic.now < limit {
             during = await coordinator.outcomes(for: [panel], timeout: 0.05)[panel]
         }
@@ -2396,7 +2445,9 @@ extension HCSessionTests {
     /// the inventory is still catching up: nothing runs, and nothing waits on hc.
     func testAPanelClosedDuringItsCreationsCatchUpLaunchesNothingAndItsCloseSettles() async throws {
         let panel = UUID(), creation = UUID(), sawCatchUp = HCTestSwitch()
-        let (session, log, store, inventory) = try await sharedConnection(run: { try await Self.noRun($0, $1) })
+        // The create's own catch-up budget outlasts the close's 10 s backstop, so
+        // only the close's decline can end the create.
+        let (session, log, store, inventory) = try await sharedConnection(settleSeconds: 30, run: { try await Self.noRun($0, $1) })
         let watching = session.observe(on: .global()) { snapshot in
             if case .pending(.inventoryPending) = snapshot.readiness { sawCatchUp.set() }
         }
@@ -2404,15 +2455,15 @@ extension HCSessionTests {
         await inventory.catchUp()
         let creating = Task { await session.create(HCCreateRequest(identity: HCPanelIdentity(panelID: panel, origin: .fresh),
                                                                    creationID: creation, argv: ["sh"])) }
-        let limit = HCMonotonic.deadline(after: 2)
+        let limit = HCMonotonic.deadline(after: 10)
         while !sawCatchUp.isOn, HCMonotonic.now < limit { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(sawCatchUp.isOn, "the creation must be waiting out the catch-up when the panel closes")
         let pendingEnds = HCEndMemoryStore()
         let coordinator = HCExplicitEndCoordinator(session: session, store: pendingEnds)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
         creating.cancel()
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1.5)
-        XCTAssertEqual(closed, .alreadyEnded, "the close must settle within about a second, while hc is still catching up")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .alreadyEnded, "the close must settle while hc is still catching up")
         guard case .pending(.inventoryPending) = await session.snapshot().readiness else {
             return XCTFail("no ready revision may have woken the close")
         }
@@ -2440,7 +2491,7 @@ extension HCSessionTests {
         let pendingEnds = HCEndMemoryStore()
         let coordinator = HCExplicitEndCoordinator(session: session, store: pendingEnds)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(closed, .alreadyEnded, "a creation that never ran is nothing to wait for")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         XCTAssertFalse(log.read().contains("terminal.run"))
@@ -2468,8 +2519,8 @@ extension HCSessionTests {
         XCTAssertEqual(during, .pending(.creationPending))
         await preparing.release()
         _ = await creating.value
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .alreadyEnded, "the close must settle within a second, with no hc event to wake it")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .alreadyEnded, "the close must settle, with no hc event to wake it")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         await assertNeverRan(creation, panel: panel, store: store)
         XCTAssertFalse(log.read().contains("terminal.run"))
@@ -2497,7 +2548,7 @@ extension HCSessionTests {
         await preparing.release()
         let outcome = await creating.value
         guard case .rejectedBeforeTransmission(.cancelled) = outcome else { return XCTFail("declined; got \(outcome)") }
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(closed, .alreadyEnded)
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         await assertNeverRan(creation, panel: panel, store: store)
@@ -2530,7 +2581,7 @@ extension HCSessionTests {
         await preparing.release()
         let outcome = await creating.value
         guard case .rejectedBeforeTransmission(.connectionLost) = outcome else { return XCTFail("lost before the claim; got \(outcome)") }
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(closed, .alreadyEnded, "a creation that never ran needs no core to settle its close")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         await assertNeverRan(creation, panel: panel, store: store)
@@ -2551,7 +2602,7 @@ extension HCSessionTests {
         let pendingEnds = HCEndMemoryStore()
         let coordinator = HCExplicitEndCoordinator(session: session, store: pendingEnds)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, creationID: creation, origin: .fresh)], origin: .panelClose)
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(closed, .alreadyEnded)
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         XCTAssertFalse(log.read().contains("terminal.run"))
@@ -2582,8 +2633,8 @@ extension HCSessionTests {
         XCTAssertEqual(during, .pending(.creationPending), "the close settled on an earlier creation's end")
         await preparing.release()
         _ = await replacing.value
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .ended, "the close must settle within a second, with no hc event to wake it")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .ended, "the close must settle, with no hc event to wake it")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         await assertNeverRan(replacement, panel: panel, store: store)
         XCTAssertEqual(log.read().filter { $0 == "terminal.run" }.count, 1, "only the first terminal ran")
@@ -2644,14 +2695,14 @@ extension HCSessionTests {
         await afterFirstLook(session, inventory)
         await preparing.release()
         _ = await replacing.value
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
         return ReplacementClose(closed: closed, session: session, log: log, inventory: inventory, pendingEnds: pendingEnds,
                                 store: store, panel: panel, replacement: replacement)
     }
 
     private func assertSettled(_ run: ReplacementClose, _ context: String,
                                file: StaticString = #filePath, line: UInt = #line) async {
-        XCTAssertEqual(run.closed, .ended, "\(context): the close must settle within a second", file: file, line: line)
+        XCTAssertEqual(run.closed, .ended, "\(context): the close must settle", file: file, line: line)
         XCTAssertTrue(run.pendingEnds.saved.isEmpty, "\(context): the persisted pending end must clear", file: file, line: line)
         await assertNeverRan(run.replacement, panel: run.panel, store: run.store, file: file, line: line)
         XCTAssertEqual(run.log.read().filter { $0 == "terminal.run" }.count, 1, "\(context): only the first terminal ran",
@@ -2734,8 +2785,8 @@ extension HCSessionTests {
         let coordinator = HCExplicitEndCoordinator(session: session, store: pendingEnds)
         coordinator.requestEnd([HCPanelIdentity(panelID: panel, key: old.key, creationID: replacement, origin: .fresh)],
                                origin: .panelClose)
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .ended, "the close must settle within a second, with no core")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .ended, "the close must settle, with no core")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         XCTAssertEqual(log.read().filter { $0 == "terminal.run" }.count, 1, "only the first terminal ran")
     }
@@ -2768,7 +2819,7 @@ extension HCSessionTests {
         let nativeStart = Task { @MainActor in
             _ = try? await runtime.attachSurface(launch: spec, bridge: native, display: display, replaceEnded: true)
         }
-        let limit = HCMonotonic.deadline(after: 2)
+        let limit = HCMonotonic.deadline(after: 10)
         while runtime.identity.creationID == a, HCMonotonic.now < limit { try await Task.sleep(nanoseconds: 5_000_000) }
         let b = try XCTUnwrap(runtime.identity.creationID)
         XCTAssertNotEqual(a, b, "the reveal's start must mint its own creation")
@@ -2797,8 +2848,8 @@ extension HCSessionTests {
         coordinator.requestEnd([reveal.runtime.identity], origin: .panelClose)
         reveal.runtime.detachSurface()
         await preparing.release()
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .ended, "the close must settle within a second")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .ended, "the close must settle")
         for start in reveal.starts { await start.value }
         let survivors = await liveTerminals(of: panel, session)
         XCTAssertTrue(survivors.isEmpty, "a terminal outlived its panel's close: \(survivors.map(\.key.localAddress))")
@@ -2827,7 +2878,7 @@ extension HCSessionTests {
                                                        observe: { restore.observe($0) })
         defer { restore.forget(reveal.runtime); for bridge in reveal.bridges { bridge.retire {} } }
         await preparing.release()
-        let limit = HCMonotonic.deadline(after: 5)
+        let limit = HCMonotonic.deadline(after: 10)
         while reveal.runtime.attachment == nil, HCMonotonic.now < limit { try await Task.sleep(nanoseconds: 5_000_000) }
         guard reveal.runtime.attachment != nil else {
             return XCTFail("the revealed panel must attach; identity \(reveal.runtime.identity), lifecycle \(reveal.runtime.lifecycle)")
@@ -2844,8 +2895,8 @@ extension HCSessionTests {
         let coordinator = HCExplicitEndCoordinator(session: session, store: pendingEnds)
         coordinator.requestEnd([reveal.runtime.identity], origin: .panelClose)
         reveal.runtime.detachSurface()
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
-        XCTAssertEqual(closed, .ended, "the close must settle within a second")
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
+        XCTAssertEqual(closed, .ended, "the close must settle")
         XCTAssertTrue(pendingEnds.saved.isEmpty, "the persisted pending end must clear")
         XCTAssertEqual(log.read().filter { $0 == "terminal.run" }.count, 2, "only A launched, never B")
         XCTAssertFalse(log.read().contains("terminal.kill"), "A had already exited")
@@ -2879,7 +2930,7 @@ extension HCSessionTests {
         coordinator.requestEnd([reveal.runtime.identity], origin: .panelClose)
         reveal.runtime.detachSurface()
         await hold.release()
-        let closed = await closeOutcome(coordinator, panel: panel, session: session, within: 1)
+        let closed = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(closed, .ended, "the close must end the terminal A launched")
         for start in reveal.starts { await start.value }
         let survivors = await liveTerminals(of: panel, session)

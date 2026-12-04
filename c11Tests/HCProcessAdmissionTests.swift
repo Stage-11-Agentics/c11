@@ -346,7 +346,7 @@ final class HCProcessAdmissionTests: XCTestCase {
         try assertReason(uninstalled, .backendNotInstalled, "stop=backend_not_installed")
 
         let slow = HCProcessAdmission()
-        slow.install(inventory: Inventory(snapshot([record()]), delay: 500_000_000))
+        slow.install(inventory: Inventory(snapshot([record()]), delay: 30_000_000_000))
         let timedOut = await Task.detached { slow.checkOnSocketWorker(peer: peer, requiresOwnership: true) }.value
         try assertReason(timedOut, .inventoryTimeout, "stop=inventory_timeout budget_ms=50")
     }
@@ -506,17 +506,24 @@ final class HCProcessAdmissionTests: XCTestCase {
     }
 
     func testSocketWorkerReturnsPendingBeforeSlowInventoryCompletes() async {
-        let source = Inventory(snapshot([record()]), delay: 500_000_000)
+        // The inventory answers after 30 s (sooner only when the timed-out
+        // check cancels it), so an inventory_timeout hold is the check's own
+        // deadline answering, whatever the host's load.
+        let source = Inventory(snapshot([record()]), delay: 30_000_000_000)
         let service = HCProcessAdmission()
         service.install(inventory: source)
         let peer = peer
-        let result = await Task.detached { () -> (HCAdmissionDecision, TimeInterval) in
+        let result = await Task.detached { () -> (HCAdmissionCheck, TimeInterval) in
             let start = ProcessInfo.processInfo.systemUptime
             let result = service.checkOnSocketWorker(peer: peer, requiresOwnership: true)
-            return (result.decision, ProcessInfo.processInfo.systemUptime - start)
+            return (result, ProcessInfo.processInfo.systemUptime - start)
         }.value
-        XCTAssertEqual(result.0, .pending)
-        XCTAssertLessThan(result.1, 0.3, "slow inventory must not consume a short hook's deadline")
+        XCTAssertEqual(result.0.decision, .pending)
+        XCTAssertEqual(result.0.stop, .inventoryTimeout, "slow inventory must not consume a short hook's deadline")
+        XCTAssertLessThan(result.1, 10, "a backstop")
+        // The wait and the stop reason both read this budget, so a longer wait
+        // fails here without a wall-clock bound.
+        XCTAssertEqual(HCProcessAdmission.socketWorkerInventoryBudgetMilliseconds, 50)
     }
 
     func testActualKernelProcessIdentity() {

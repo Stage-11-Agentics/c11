@@ -39,16 +39,17 @@ final class HCTransportTests: XCTestCase {
 
     func testDeadlineDoesNotWaitForUncooperativeWork() async {
         let start = DispatchTime.now().uptimeNanoseconds
+        let workFinished = HCCompletionFlag()
         do {
             let _: Int = try await HCDeadline.perform(until: start + 100_000_000, onTimeout: {}) {
                 // Deliberately ignores cancellation, like a blocking identity probe.
                 await withCheckedContinuation { continuation in
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) { continuation.resume(returning: 1) }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 10) { workFinished.mark(); continuation.resume(returning: 1) }
                 }
             }
             XCTFail("Deadline did not win")
         } catch { XCTAssertEqual(error as? HCUnavailableReason, .deadlineExceeded) }
-        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 0.5)
+        XCTAssertFalse(workFinished.isSet, "the deadline returned without waiting for the work")
     }
 
     func testFactsUsePinnedWireSchema() throws {
@@ -61,7 +62,7 @@ final class HCTransportTests: XCTestCase {
 }
 
 private final class HCWirePeer: @unchecked Sendable {
-    enum Behavior { case normal, trickle, wrongPID, slowRun, events, attachment, overlongHello, slowFirstMachine, gapEvents, malformedEvents, creditOverrun, heldPut, missedEvents, heldRun }
+    enum Behavior { case normal, trickle, wrongPID, events, attachment, overlongHello, slowFirstMachine, gapEvents, malformedEvents, creditOverrun, heldPut, missedEvents, heldRun }
     let url: URL
     private let listener: Int32
     private let lock = NSLock()
@@ -79,6 +80,12 @@ private final class HCWirePeer: @unchecked Sendable {
     /// `.heldRun`: a `terminal.run` reply waits for this while other calls are answered.
     private let runGate = DispatchSemaphore(value: 0)
     func releaseRun() { runGate.signal() }
+    /// `.slowFirstMachine`: the first `machine.list` reply waits for this.
+    private let machineGate = DispatchSemaphore(value: 0)
+    func releaseFirstMachine() { machineGate.signal() }
+    /// DATA bytes the client sent on terminal channels.
+    private var inputReceived = 0
+    var inputBytes: Int { lock.lock(); defer { lock.unlock() }; return inputReceived }
     func callCount(_ method: String) -> Int { lock.lock(); defer { lock.unlock() }; return calls[method, default: 0] }
     /// C11H-306: what an attach sends back. `attachPaint` is queued on a fresh channel before the reply, as hc
     /// queues its first paint; `attachEnds` closes that channel after it; `attachSilent` never replies.
@@ -125,6 +132,7 @@ private final class HCWirePeer: @unchecked Sendable {
         resubscribeGate.signal()
         putGate.signal()
         runGate.signal()
+        machineGate.signal()
         lock.lock(); let waiters = attachWaiters; lock.unlock()
         for _ in 0..<waiters { attachGate.signal() }
         if client >= 0 { Darwin.shutdown(client, SHUT_RDWR) }
@@ -174,7 +182,7 @@ private final class HCWirePeer: @unchecked Sendable {
         } else if behavior == .trickle {
             for byte in helloBytes {
                 guard send(Data([byte])) else { return }
-                Thread.sleep(forTimeInterval: 0.02)
+                Thread.sleep(forTimeInterval: 0.06)
             }
         } else if !send(helloBytes) { return }
         while true {
@@ -185,6 +193,7 @@ private final class HCWirePeer: @unchecked Sendable {
                         lock.lock(); credited += Int(payload.wireUInt32(at: 0)); lock.unlock()
                     }
                     if header[4] == 2 { lock.lock(); clientClosed.append(header.wireUInt32(at: 0)); lock.unlock() }
+                    if header[4] == 0 { lock.lock(); inputReceived += payload.count; lock.unlock() }
                     return true
                 }
                 guard let request = try? HCJSONValue.decode(payload) else { return false }
@@ -195,7 +204,7 @@ private final class HCWirePeer: @unchecked Sendable {
                     result = .object(["pid": .integer(Int64(getpid()) + (behavior == .wrongPID ? 1 : 0)),
                         "core": .object(["id": .string("fixture")]), "version": .string("0.1.16")])
                 } else if method == "machine.list" {
-                    if behavior == .slowFirstMachine, callCount("machine.list") == 1 { Thread.sleep(forTimeInterval: 0.4) }
+                    if behavior == .slowFirstMachine, callCount("machine.list") == 1 { _ = machineGate.wait(timeout: .now() + 10) }
                     result = .object(["machines": .array([])])
                 } else if method == "terminal.attach", let configured: (Data?, Bool, Bool, UInt32, Data?, TimeInterval) = {
                     lock.lock(); defer { lock.unlock() }
@@ -259,7 +268,7 @@ private final class HCWirePeer: @unchecked Sendable {
                 } else if method == "events.subscribe" {
                     let attempt = callCount("events.subscribe")
                     if attempt == 2, behavior == .gapEvents || behavior == .malformedEvents {
-                        _ = resubscribeGate.wait(timeout: .now() + 3)
+                        _ = resubscribeGate.wait(timeout: .now() + 10)
                     }
                     let channel = UInt32(attempt + 2)
                     let sequence = Int64(attempt * 10)
@@ -295,7 +304,6 @@ private final class HCWirePeer: @unchecked Sendable {
                     }
                     return true
                 } else if method == "terminal.run" {
-                    if behavior == .slowRun { Thread.sleep(forTimeInterval: HCTransportTests.scaledSlowRunSeconds) }
                     result = .object(["address": .string("t1")])
                 } else { result = .object([:]) }
                 let envelope: HCJSONValue = .object(["jsonrpc": .string("2.0"), "id": request["id"], "result": result])
@@ -308,7 +316,7 @@ private final class HCWirePeer: @unchecked Sendable {
 }
 
 extension HCTransportTests {
-    private func request(_ peer: HCWirePeer, deadlineSeconds: TimeInterval = 2) -> HCConnectionRequest {
+    private func request(_ peer: HCWirePeer, deadlineSeconds: TimeInterval = 10) -> HCConnectionRequest {
         let config = HCLaunchConfiguration(executableURL: URL(fileURLWithPath: "/fixture/not-launched"), session: "c11-test",
             socketURL: peer.url, stateDirectory: peer.url.deletingLastPathComponent(), intentDirectory: peer.url.deletingLastPathComponent(),
             environment: [:], pin: .current)
@@ -316,22 +324,25 @@ extension HCTransportTests {
             deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + UInt64(deadlineSeconds * 1e9))
     }
     func testTrickleHelloHasOneTotalDeadlineAndMainQueueStaysResponsive() async throws {
-        // The peer trickles its hello one byte every 20 ms (about 5 s in all);
-        // the 0.4 s connection deadline covers the whole handshake.
+        // The peer trickles its hello one byte every 60 ms (about 14 s in all);
+        // the 1 s connection deadline covers the whole handshake.
         let peer = try HCWirePeer(.trickle); defer { peer.close() }
         let heartbeat = expectation(description: "main queue remains live")
+        let connectReturned = HCCompletionFlag()
         let start = DispatchTime.now().uptimeNanoseconds
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 0.3)
+            XCTAssertFalse(connectReturned.isSet, "main ran while the handshake was still pending")
             heartbeat.fulfill()
         }
         do {
-            _ = try await HCLiveConnectionFactory().connect(request(peer, deadlineSeconds: 0.4), verify: { _ in XCTFail("Incomplete handshake reached verifier"); throw HCUnavailableReason.malformedResponse })
+            _ = try await HCLiveConnectionFactory().connect(request(peer, deadlineSeconds: 1), verify: { _ in XCTFail("Incomplete handshake reached verifier"); throw HCUnavailableReason.malformedResponse })
             XCTFail("Trickling peer connected")
         } catch { XCTAssertEqual(error as? HCUnavailableReason, .deadlineExceeded) }
-        await fulfillment(of: [heartbeat], timeout: 1)
+        connectReturned.mark()
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-        XCTAssertGreaterThan(elapsed, 0.3); XCTAssertLessThan(elapsed, 0.9)
+        await fulfillment(of: [heartbeat], timeout: 10)
+        // Well under the whole trickle (about 14 s): one deadline for the handshake, not one per read.
+        XCTAssertGreaterThan(elapsed, 0.9); XCTAssertLessThan(elapsed, 10)
     }
     func testKernelPeerMismatchNeverReachesVerifier() async throws {
         let peer = try HCWirePeer(.wrongPID); defer { peer.close() }
@@ -348,26 +359,37 @@ extension HCTransportTests {
         } catch { XCTAssertEqual(error as? HCUnavailableReason, .pinMismatch) }
     }
     /// Pathfinder saw valid runs take up to 16 s through hc. The production run
-    /// budget must exceed that; the transport rule below is proven at 1/50 scale.
+    /// budget must exceed that; the transport rule below is proven with a reply
+    /// held past the caller's deadline, under a run budget that is only a backstop.
     static let pathfinderWorstRunSeconds: TimeInterval = 16
-    static let scaledRunBudgetNanoseconds: UInt64 = 600_000_000
-    static let scaledSlowRunSeconds: TimeInterval = 0.3
+    static let scaledRunBudgetNanoseconds: UInt64 = 10_000_000_000
 
     func testRunMayOutliveFifteenSecondsWithoutHandshakeTimeout() async throws {
         XCTAssertGreaterThan(HCLimits.runSeconds, Self.pathfinderWorstRunSeconds,
                              "the run budget must cover pathfinder's slowest valid run")
-        let peer = try HCWirePeer(.slowRun); defer { peer.close() }
+        let peer = try HCWirePeer(.heldRun); defer { peer.close() }
         var scaled = request(peer)
         scaled.runBudgetNanoseconds = Self.scaledRunBudgetNanoseconds
         let connection = try await HCLiveConnectionFactory().connect(scaled, verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        // The caller's deadline is far shorter than the peer's reply; a transmitted
-        // run still keeps the full run budget, so the slow reply is accepted.
-        let value = try await connection.request(HCRPCRequest(method: "terminal.run", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 50_000_000))
+        // The peer replies only once the caller's deadline has passed; a transmitted
+        // run still keeps the full run budget, so the late reply is accepted.
+        // 2 s for the run to reach the engine, which refuses unsent a run that arrives past its deadline.
+        let callerDeadline = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+        let run = Task {
+            try await connection.request(HCRPCRequest(method: "terminal.run", params: .object([:]),
+                deadlineUptimeNanoseconds: callerDeadline))
+        }
+        let limit = callerDeadline + 10_000_000_000
+        while peer.callCount("terminal.run") == 0 || DispatchTime.now().uptimeNanoseconds <= callerDeadline,
+              DispatchTime.now().uptimeNanoseconds < limit {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        peer.releaseRun()
+        let value = try await run.value
         XCTAssertEqual(value["address"], .string("t1"))
         let status = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertEqual(status["pid"].integer, Int64(getpid()))
     }
 
@@ -380,15 +402,16 @@ extension HCTransportTests {
         let connection = try await HCLiveConnectionFactory().connect(scaled, verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
         do {
+            // Long enough that the run is sent before its deadline; then hc's silence outlasts it.
             _ = try await connection.request(HCRPCRequest(method: "terminal.run", params: .object([:]),
-                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 50_000_000))
+                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
             XCTFail("a run hc never answers must not report success")
         } catch let failure as HCRPCFailure {
             XCTAssertEqual(failure.reason, .deadlineExceeded)
         }
         do {
             _ = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
             XCTFail("a silent run must close the connection that sent it")
         } catch let failure as HCRPCFailure {
             XCTAssertEqual(failure.reason, .connectionLost)
@@ -406,7 +429,7 @@ extension HCTransportTests {
             try await connection.request(HCRPCRequest(method: "terminal.run", params: .object([:]),
                 deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 5_000_000_000))
         }
-        let limit = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
         while peer.callCount("terminal.run") == 0, DispatchTime.now().uptimeNanoseconds < limit {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -421,7 +444,7 @@ extension HCTransportTests {
         }
         peer.releaseRun()
         let status = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertEqual(status["pid"].integer, Int64(getpid()))
     }
 }
@@ -431,7 +454,7 @@ extension HCTransportTests {
         let peer = try HCWirePeer(.events); defer { peer.close() }
         let connection = try await HCLiveConnectionFactory().connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        let inventory = HCLiveInventorySource(connection: connection)
+        let inventory = HCLiveInventorySource(connection: connection, refreshTimeout: 10)
         let observerQueue = DispatchQueue(label: "c11.tests.blocked-observer")
         observerQueue.suspend()
         let initial = expectation(description: "initial pending")
@@ -449,7 +472,7 @@ extension HCTransportTests {
         XCTAssertEqual(snapshot.readiness, .ready(HCRevision(connectionGeneration: 1, sequence: 11)))
         XCTAssertEqual(snapshot.records.values.first?.pid, 99)
         observerQueue.resume()
-        await fulfillment(of: [initial, ready], timeout: 2, enforceOrder: true)
+        await fulfillment(of: [initial, ready], timeout: 10, enforceOrder: true)
         observation.cancel(); inventory.invalidate(.cancelled)
     }
     #if DEBUG
@@ -460,7 +483,8 @@ extension HCTransportTests {
             _ = try await HCLiveConnectionFactory(faults: HCDebugWireFaults(helloByteDelayNanoseconds: 100_000_000)).connect(request(peer, deadlineSeconds: 0.3), verify: { _ in XCTFail("Incomplete hello verified"); throw HCUnavailableReason.malformedResponse })
             XCTFail("Debug trickle escaped deadline")
         } catch { XCTAssertEqual(error as? HCUnavailableReason, .deadlineExceeded) }
-        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 0.8)
+        // Well under the whole trickled hello (over 20 s): the deadline ended it.
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 5)
     }
     #endif
 }
@@ -491,7 +515,7 @@ extension HCTransportTests {
         let connection = try await HCLiveConnectionFactory().connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
         let attached = try await connection.request(HCRPCRequest(method: "terminal.attach", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertEqual(attached["channel"].integer, 3)
         let received = expectation(description: "sink receives early output")
         let sink = HCBlockedSink(received: received)
@@ -503,16 +527,14 @@ extension HCTransportTests {
             try await channel.activate()
             registrationFinished.mark(); return channel
         }
-        await fulfillment(of: [received], timeout: 1)
+        await fulfillment(of: [received], timeout: 10)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(peer.creditBytes, 0)
         XCTAssertFalse(registrationFinished.isSet)
         sink.release()
         _ = try await registered.value
-        for _ in 0..<100 {
-            if peer.creditBytes == 6 { break }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while peer.creditBytes < 6, DispatchTime.now().uptimeNanoseconds < limit { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(peer.creditBytes, 6)
         channel.close()
     }
@@ -579,7 +601,7 @@ extension HCTransportTests {
         let factory = try HCLiveConnectionFactory(environment: ["C11_HC_FAULTS": "{\"fail\":{\"terminal.get\":{\"kind\":\"internal\",\"count\":1}},\"delay_ms\":{\"terminal.get\":150}}"])
         let connection = try await factory.connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        func query() -> HCRPCRequest { HCRPCRequest(method: "terminal.get", params: .object([:]), deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000) }
+        func query() -> HCRPCRequest { HCRPCRequest(method: "terminal.get", params: .object([:]), deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000) }
         do { _ = try await connection.request(query()); XCTFail("Injected rejection missing") }
         catch let error as HCRPCFailure { XCTAssertEqual(error.remoteCode, "internal") }
         XCTAssertEqual(peer.callCount("terminal.get"), 0)
@@ -594,13 +616,17 @@ extension HCTransportTests {
         let connection = try await factory.connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
         do {
+            // Long enough that the request is sent before its deadline; the dropped reply outlasts it.
             _ = try await connection.request(HCRPCRequest(method: "terminal.get", params: .object([:]),
-                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 200_000_000))
+                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
             XCTFail("Dropped reply delivered")
         } catch let error as HCRPCFailure { XCTAssertEqual(error.reason, .deadlineExceeded) }
+        // The peer may read the request after the caller stopped waiting.
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while peer.callCount("terminal.get") == 0, DispatchTime.now().uptimeNanoseconds < limit { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(peer.callCount("terminal.get"), 1)
         let status = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertEqual(status["pid"].integer, Int64(getpid()))
     }
     /// Each fault on its own connection. The sever timer starts at connect, so on
@@ -621,16 +647,19 @@ extension HCTransportTests {
         // The fixture peer serves one client, so the sever runs against its own.
         let severPeer = try HCWirePeer(.normal); defer { severPeer.close() }
         let fired = expectation(description: "sever timer fired")
-        let severing = try HCLiveConnectionFactory(environment: ["C11_HC_FAULTS": "{\"sever_after_ms\":800}"],
+        // The timer starts at socket connect, before the handshake: 2 s leaves the handshake room under load.
+        let environment = ["C11_HC_FAULTS": "{\"sever_after_ms\":2000}"]
+        XCTAssertEqual(try HCDebugWireFaults.environment(environment).severAfterNanoseconds, 2_000_000_000,
+                       "sever_after_ms counts milliseconds")
+        let severing = try HCLiveConnectionFactory(environment: environment,
                                                    diagnostics: { event, _, _ in if event == "hc_wire_fault_sever_timer" { fired.fulfill() } })
         let armedBefore = DispatchTime.now().uptimeNanoseconds
         let severed = try await severing.connect(request(severPeer), verify: fixtureVerification)
         defer { severed.close(reason: .cancelled) }
+        // A timer armed in the wrong unit (10x or more) misses this backstop.
         await fulfillment(of: [fired], timeout: 10)
         let armedFor = DispatchTime.now().uptimeNanoseconds - armedBefore
-        XCTAssertGreaterThanOrEqual(armedFor, 800_000_000, "The timer never cuts early")
-        // Loose: six times the delay, so load cannot reach it, while a units slip (10x or more) does.
-        XCTAssertLessThan(armedFor, 5_000_000_000, "sever_after_ms counts milliseconds")
+        XCTAssertGreaterThanOrEqual(armedFor, 2_000_000_000, "The timer never cuts early")
         do {
             _ = try await severed.request(HCRPCRequest(method: "server.status", params: .object([:]),
                 deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
@@ -687,7 +716,7 @@ extension HCTransportTests {
         let snapshot = await inventory.refresh()
         XCTAssertEqual(snapshot.readiness, .pending(.deadlineExceeded))
         let status = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertEqual(status["pid"].integer, Int64(getpid()))
         inventory.invalidate(.cancelled)
     }
@@ -701,14 +730,12 @@ extension HCTransportTests {
         let factory = try HCLiveConnectionFactory(environment: ["C11_HC_FAULTS": "{\"drop_events_ms\":10000}"])
         let connection = try await factory.connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        let inventory = HCLiveInventorySource(connection: connection)
+        let inventory = HCLiveInventorySource(connection: connection, refreshTimeout: 10)
         let snapshot = await inventory.refresh()
         XCTAssertEqual(snapshot.readiness, .ready(HCRevision(connectionGeneration: 1, sequence: 10)))
         XCTAssertTrue(snapshot.records.isEmpty)
-        for _ in 0..<100 {
-            if peer.creditBytes > 0 { break }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while peer.creditBytes == 0, DispatchTime.now().uptimeNanoseconds < limit { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertGreaterThan(peer.creditBytes, 0)
         inventory.invalidate(.cancelled)
     }
@@ -721,7 +748,7 @@ extension HCTransportTests {
         do {
             _ = try await connection.request(HCRPCRequest(method: "terminal.get",
                 params: .object(["padding": .string(String(repeating: "x", count: 2000))]),
-                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
             XCTFail("Byte sever did not interrupt request")
         } catch let error as HCRPCFailure { XCTAssertEqual(error.reason, .connectionLost) }
         XCTAssertEqual(peer.callCount("terminal.get"), 0)
@@ -743,7 +770,7 @@ private final class HCReportProbe: @unchecked Sendable {
         if event == "hc_hello_start" {
             XCTAssertEqual(elapsed, 0)
             started.fulfill()
-            _ = gate.wait(timeout: .now() + 3)
+            _ = gate.wait(timeout: .now() + 10)
         }
         if event == "hc_test_refresh", elapsed == 499 { last.fulfill() }
     }
@@ -758,14 +785,15 @@ extension HCTransportTests {
         let factory = HCLiveConnectionFactory(diagnostics: { probe.record($0, $1, $2) })
         let connection = try await factory.connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        await fulfillment(of: [probe.started], timeout: 1)
+        await fulfillment(of: [probe.started], timeout: 10)
+        // Under the recorder's 10 s hold, so I/O blocked behind the recorder cannot pass.
         let status = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 1_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 5_000_000_000))
         XCTAssertEqual(status["pid"].integer, Int64(getpid()))
         let reporter = try XCTUnwrap((connection as? HCUnixConnection)?.engine.diagnostics)
         for value in 0..<500 { reporter.emit("hc_test_refresh", generation: 1, elapsedNanoseconds: UInt64(value)) }
         probe.release()
-        await fulfillment(of: [probe.last], timeout: 1)
+        await fulfillment(of: [probe.last], timeout: 10)
         XCTAssertLessThanOrEqual(probe.count, 65)
     }
 }
@@ -789,7 +817,7 @@ extension HCTransportTests {
         let connection = try await HCLiveConnectionFactory().connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
         let reply = try await connection.request(HCRPCRequest(method: "terminal.attach", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertEqual(reply["channel"].integer, 3)
         let received = expectation(description: "overrun never reaches sink"); received.isInverted = true
         let sink = HCBlockedSink(received: received)
@@ -800,7 +828,7 @@ extension HCTransportTests {
         } catch { XCTAssertEqual(error as? HCUnavailableReason, .bufferOverflow) }
         do {
             _ = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 1_000_000_000))
+                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
             XCTFail("Credit overrun left the connection usable")
         } catch let error as HCRPCFailure { XCTAssertEqual(error.reason, .connectionLost) }
         await fulfillment(of: [received], timeout: 0.1)
@@ -811,8 +839,9 @@ extension HCTransportTests {
         let peer = try HCWirePeer(.slowFirstMachine); defer { peer.close() }
         let connection = try await HCLiveConnectionFactory().connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        // The peer answers the first machine.list after 0.4 s, past the 0.25 s refresh.
-        let inventory = HCLiveInventorySource(connection: connection, refreshTimeout: 0.25)
+        // The peer holds the first machine.list until the 1 s refresh has timed out; the retry
+        // gets the same 1 s for its two requests.
+        let inventory = HCLiveInventorySource(connection: connection, refreshTimeout: 1)
         defer { inventory.invalidate(.cancelled) }
         let recovered = expectation(description: "automatic recovery after slow first request")
         recovered.assertForOverFulfill = false
@@ -822,8 +851,9 @@ extension HCTransportTests {
         defer { observation.cancel() }
         let pending = await inventory.refresh()
         XCTAssertEqual(pending.readiness, .pending(.deadlineExceeded))
+        peer.releaseFirstMachine()
         // No second refresh: the source alone must recover its subscription.
-        await fulfillment(of: [recovered], timeout: 4)
+        await fulfillment(of: [recovered], timeout: 10)
         let ready = await inventory.snapshot()
         XCTAssertEqual(ready.readiness, .ready(HCRevision(connectionGeneration: 1, sequence: 11)))
         XCTAssertEqual(ready.records.values.first?.pid, 99)
@@ -838,7 +868,7 @@ extension HCTransportTests {
             "{\"fail\":{\"events.subscribe\":{\"kind\":\"internal\",\"count\":1}}}"])
         let connection = try await factory.connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        let inventory = HCLiveInventorySource(connection: connection)
+        let inventory = HCLiveInventorySource(connection: connection, refreshTimeout: 10)
         defer { inventory.invalidate(.cancelled) }
         let recovered = expectation(description: "automatic recovery after failed subscribe")
         recovered.assertForOverFulfill = false
@@ -848,7 +878,7 @@ extension HCTransportTests {
         defer { observation.cancel() }
         let pending = await inventory.refresh()
         XCTAssertEqual(pending.readiness, .pending(.malformedResponse))
-        await fulfillment(of: [recovered], timeout: 3)
+        await fulfillment(of: [recovered], timeout: 10)
         let ready = await inventory.snapshot()
         XCTAssertEqual(ready.readiness, .ready(HCRevision(connectionGeneration: 1, sequence: 11)))
         XCTAssertEqual(peer.callCount("machine.list"), 2)
@@ -860,7 +890,7 @@ extension HCTransportTests {
         let peer = try HCWirePeer(behavior); defer { peer.close() }
         let connection = try await HCLiveConnectionFactory().connect(request(peer), verify: fixtureVerification)
         defer { connection.close(reason: .cancelled) }
-        let inventory = HCLiveInventorySource(connection: connection)
+        let inventory = HCLiveInventorySource(connection: connection, refreshTimeout: 10)
         defer { inventory.invalidate(.cancelled) }
         let first = await inventory.refresh()
         XCTAssertEqual(first.readiness, .ready(HCRevision(connectionGeneration: 1, sequence: 11)))
@@ -873,10 +903,10 @@ extension HCTransportTests {
         }
         defer { observation.cancel() }
         _ = try await connection.request(HCRPCRequest(method: "fixture.event", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
-        await fulfillment(of: [pending], timeout: 1)
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
+        await fulfillment(of: [pending], timeout: 10)
         peer.releaseResubscribe()
-        await fulfillment(of: [recovered], timeout: 2)
+        await fulfillment(of: [recovered], timeout: 10)
         let ready = await inventory.snapshot()
         XCTAssertEqual(ready.readiness, .ready(HCRevision(connectionGeneration: 1, sequence: 21)))
         XCTAssertEqual(ready.records.values.first?.pid, 99)
@@ -902,7 +932,7 @@ extension HCTransportTests {
         await service.install(host: host, executor: executor)
         service.machinesChanged(["studio": .connected])
         await service.settle()
-        let inventory = HCLiveInventorySource(connection: connection,
+        let inventory = HCLiveInventorySource(connection: connection, refreshTimeout: 10,
                                               docSignals: HCBackendComposition.relaySignalRouter(to: service))
         defer { inventory.invalidate(.cancelled) }
         _ = await inventory.refresh()
@@ -917,8 +947,9 @@ extension HCTransportTests {
         await service.settle()
         XCTAssertEqual(executor.count, 0, "nothing drains without a signal")
         _ = try await connection.request(HCRPCRequest(method: "fixture.event", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
-        for _ in 0..<200 where executor.count == 0 {
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while executor.count == 0, DispatchTime.now().uptimeNanoseconds < limit {
             try await Task.sleep(nanoseconds: 5_000_000)
             await service.settle()
         }
@@ -980,10 +1011,11 @@ extension HCTransportTests {
                 params: .object(["terminal": .string("studio/t3"), "name": .string("shot.png"), "data": .string(file)]),
                 deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         }
-        for _ in 0..<500 where peer.callCount("terminal.put") == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while peer.callCount("terminal.put") == 0, DispatchTime.now().uptimeNanoseconds < limit { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(peer.callCount("terminal.put"), 1, "The put must be in flight at hc")
         let list = try await connection.request(HCRPCRequest(method: "machine.list", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertNotNil(list["machines"].array, "A key's line check must not wait for, or be refused by, a put")
         peer.releasePut()
         let landed = try await put.value
@@ -1017,7 +1049,7 @@ extension HCTransportTests {
     private func assertConnectionLives(_ connection: any HCConnection, _ peer: HCWirePeer,
                                        file: StaticString = #filePath, line: UInt = #line) async throws {
         let status = try await connection.request(HCRPCRequest(method: "server.status", params: .object([:]),
-            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
+            deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 10_000_000_000))
         XCTAssertEqual(status["pid"].integer, Int64(getpid()), file: file, line: line)
         peer.configureAttach(paint: Self.goodPaint)
         let again = await HCComposerPaintRead.read(connection: connection, address: "t1",
@@ -1025,13 +1057,16 @@ extension HCTransportTests {
         XCTAssertEqual(try? again.get().bytes, Self.goodPaint, "the next read works", file: file, line: line)
     }
 
+    /// Until the client has closed `count` channels (bounded, 10 s).
     private func waitForClose(_ peer: HCWirePeer, count: Int) async throws {
-        for _ in 0..<200 where peer.closedByClient.count < count { try await Task.sleep(nanoseconds: 5_000_000) }
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while peer.closedByClient.count < count, DispatchTime.now().uptimeNanoseconds < limit { try await Task.sleep(nanoseconds: 5_000_000) }
     }
 
-    /// Until the peer has read `count` attaches (bounded, 2 s).
+    /// Until the peer has read `count` attaches (bounded, 10 s).
     private func waitForAttach(_ peer: HCWirePeer, count: Int) async throws {
-        for _ in 0..<400 where peer.attachRequests.count < count { try await Task.sleep(nanoseconds: 5_000_000) }
+        let limit = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while peer.attachRequests.count < count, DispatchTime.now().uptimeNanoseconds < limit { try await Task.sleep(nanoseconds: 5_000_000) }
     }
 
     func testAComposerReadAttachesAsAnObserverWithNoHistoryAndClosesItsChannel() async throws {
@@ -1074,12 +1109,13 @@ extension HCTransportTests {
         defer { connection.close(reason: .cancelled) }
         // Past hc's prelude, before its end of the screen: what arrives first reads like a whole screen.
         let split = HCPaint.prelude.count + 4
+        let saved = HCComposerPaintRead.capNanoseconds
+        defer { HCComposerPaintRead.capNanoseconds = saved }
+        HCComposerPaintRead.capNanoseconds = 10_000_000_000 // a backstop: the end of the screen ends this read
         peer.configureAttach(paint: Self.goodPaint.prefix(split), rest: Self.goodPaint.suffix(from: split), restAfter: 0.1)
         let whole = await HCComposerPaintRead.read(connection: connection, address: "t1", grid: HCGridSize(columns: 80, rows: 24))
         XCTAssertEqual(try whole.get().bytes, Self.goodPaint, "reassembled across the pause")
-        let saved = HCComposerPaintRead.capNanoseconds
         HCComposerPaintRead.capNanoseconds = 200_000_000
-        defer { HCComposerPaintRead.capNanoseconds = saved }
         peer.configureAttach(paint: Self.goodPaint.prefix(split))
         let cut = await HCComposerPaintRead.read(connection: connection, address: "t1", grid: HCGridSize(columns: 80, rows: 24))
         XCTAssertEqual(cut.failure, .unterminated)
@@ -1107,7 +1143,8 @@ extension HCTransportTests {
         let started = Date()
         let read = await HCComposerPaintRead.read(connection: connection, address: "t1", grid: HCGridSize(columns: 80, rows: 24))
         XCTAssertEqual(read.failure, .timedOut)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 3, "the reply's bound, from transmission, not the queue's")
+        // Under the queue's 15 s bound, which a read measured from enqueue would wait out.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10, "the reply's bound, from transmission, not the queue's")
         try await assertConnectionLives(connection, peer)
     }
 
@@ -1171,7 +1208,7 @@ extension HCTransportTests {
         let held = DispatchSemaphore(value: 0), first = HCFirstCall()
         HCUnixEngine.afterExpiryForTesting = { method in
             guard method == "terminal.attach", first.take() else { return }
-            _ = held.wait(timeout: .now() + 5)
+            _ = held.wait(timeout: .now() + 10)
         }
         defer { HCUnixEngine.afterExpiryForTesting = nil; held.signal() }
 
@@ -1204,26 +1241,30 @@ extension HCTransportTests {
         defer { connection.close(reason: .cancelled) }
         peer.configureAttach(paint: Self.goodPaint)
         let reply = try await connection.request(HCRPCRequest(method: "terminal.attach", params: .object([:]),
-            deadlineUptimeNanoseconds: HCMonotonic.deadline(after: 2)))
+            deadlineUptimeNanoseconds: HCMonotonic.deadline(after: 10)))
         let channelID = try XCTUnwrap(reply["channel"].integer.flatMap(UInt32.init(exactly:)))
         let channel = try await connection.registerChannel(channelID, attachmentGeneration: 7,
                                                            sink: HCComposerPaintSink(limit: 1 << 20))
         try await channel.activate()
         guard case .reserved(let reservation) = channel.reserve(operationID: UUID(), attachmentGeneration: 7,
                                                                 encodedByteCount: 64) else { return XCTFail("no reservation") }
+        let beforeWrite = DispatchTime.now().uptimeNanoseconds
         let held = Task {
             await channel.write(HCWriteBatch(operationID: reservation.operationID, attachmentGeneration: 7,
                 frames: [.data(Data("x".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 1_500_000_000)]),
                 reservation: reservation)
         }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // Once its body reached the peer, the Return is parked and the read's attach queues behind it.
+        let limit = beforeWrite + 10_000_000_000
+        while peer.inputBytes == 0, DispatchTime.now().uptimeNanoseconds < limit { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertGreaterThan(peer.inputBytes, 0, "the body reached the peer")
         let saved = HCComposerPaintRead.attachSeconds
         HCComposerPaintRead.attachSeconds = 1
         defer { HCComposerPaintRead.attachSeconds = saved }
-        let started = Date()
         let read = await HCComposerPaintRead.read(connection: connection, address: "t1", grid: HCGridSize(columns: 80, rows: 24))
         XCTAssertEqual(try read.get().bytes, Self.goodPaint, "delayed behind the Return, then read")
-        XCTAssertGreaterThan(Date().timeIntervalSince(started), 1.2, "it did wait behind the Return")
+        // The settle began after `beforeWrite`, and the read could not finish before it ended.
+        XCTAssertGreaterThanOrEqual(DispatchTime.now().uptimeNanoseconds - beforeWrite, 1_500_000_000, "it did wait behind the Return")
         _ = await held.value
         try await assertConnectionLives(connection, peer)
     }
@@ -1232,10 +1273,14 @@ extension HCTransportTests {
         let peer = try HCWirePeer(.normal); defer { peer.close() }
         let connection = try await connectForReads(peer)
         defer { connection.close(reason: .cancelled) }
+        // A reply bound no scheduling delay reaches: only the cancel can end this read in time.
+        let saved = HCComposerPaintRead.attachSeconds
+        HCComposerPaintRead.attachSeconds = 30
+        defer { HCComposerPaintRead.attachSeconds = saved }
         peer.configureAttach(paint: nil, silent: true)
         let task = Task { await HCComposerPaintRead.read(connection: connection, address: "t1",
                                                          grid: HCGridSize(columns: 80, rows: 24)) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await waitForAttach(peer, count: 1) // cancel only once hc has the attach
         task.cancel()
         let read = await task.value
         XCTAssertEqual(read.failure, .cancelled)

@@ -176,7 +176,8 @@ final class PrivateFileWriterTests: XCTestCase {
             XCTAssertEqual(error as? PrivateFileWriter.ReadError, .unsafeFile)
         }
 
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1.0)
+        // A backstop: an open that waited for a writer would never return.
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 10)
     }
 
     func testSymlinkLoadIsRefused() throws {

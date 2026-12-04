@@ -12,6 +12,25 @@ final class HCControlWriterTests: XCTestCase {
         }
         return token
     }
+    /// Waits for the first write to take its queue position; 10 s is only a backstop.
+    private func waitForPending(_ writer: HCControlWriter) async throws {
+        let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while !writer.hasPending, DispatchTime.now().uptimeNanoseconds < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(writer.hasPending, "the first write never took its queue position")
+    }
+    /// Drains until `count` frames have come out (a parked Return comes out once its settle ends);
+    /// 10 s is only a backstop.
+    private func drainFrames(_ writer: HCControlWriter, _ decoder: inout HCWireDecoder, count: Int) async throws -> [HCWireFrame] {
+        var frames: [HCWireFrame] = []
+        let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while frames.count < count, DispatchTime.now().uptimeNanoseconds < deadline {
+            var output = Data()
+            writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
+            try decoder.feed(output) { frames.append($0) }
+            if frames.count < count { try await Task.sleep(nanoseconds: 5_000_000) }
+        }
+        return frames
+    }
     func testCreditSurvivesFullDataBudgetAndCoalesces() throws {
         let writer = HCControlWriter(generation: 1, wake: {}, invalidate: { _ in XCTFail() })
         for _ in 0..<4 { _ = try token(writer, bytes: HCLimits.transactionBytes) }
@@ -33,7 +52,7 @@ final class HCControlWriterTests: XCTestCase {
             XCTAssertEqual(reason, .bufferOverflow); overflow.fulfill()
         })
         for channel in 1...20_165 { writer.enqueueControl(channel: UInt32(channel), value: .credit(1)) }
-        wait(for: [overflow], timeout: 1)
+        wait(for: [overflow], timeout: 10)
         writer.stop()
     }
     func testCancelledPartialBodyNeverWritesReturnAndReportsActualBytes() async throws {
@@ -44,11 +63,11 @@ final class HCControlWriterTests: XCTestCase {
         let batch = HCWriteBatch(operationID: reservation.operationID, attachmentGeneration: 10,
                                  frames: [.data(Data("abcdef".utf8)), .submitReturn(Data([13]))])
         let result = Task { await writer.write(channel: 1, batch: batch, reservation: reservation) }
-        await fulfillment(of: [queued], timeout: 1)
+        await fulfillment(of: [queued], timeout: 10)
         var count = 0
         writer.drain { _, _ in defer { count += 1 }; return count == 0 ? 11 : 0 }
         writer.cancel(reservation)
-        await fulfillment(of: [invalidated], timeout: 1)
+        await fulfillment(of: [invalidated], timeout: 10)
         guard case .uncertain(let receipt) = await result.value else { return XCTFail("Missing uncertain receipt") }
         XCTAssertEqual(receipt.bodyBytesWritten, 2); XCTAssertFalse(receipt.returnWritten)
         writer.stop()
@@ -58,9 +77,9 @@ final class HCControlWriterTests: XCTestCase {
         let writer = HCControlWriter(generation: 1, wake: { queued.fulfill() }, invalidate: { _ in XCTFail() })
         let reservation = try token(writer)
         let batch = HCWriteBatch(operationID: reservation.operationID, attachmentGeneration: 10,
-                                 frames: [.data(Data("body".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 1_000_000_000)])
+                                 frames: [.data(Data("body".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 10_000_000_000)])
         let result = Task { await writer.write(channel: 1, batch: batch, reservation: reservation) }
-        await fulfillment(of: [queued], timeout: 1)
+        await fulfillment(of: [queued], timeout: 10)
         var output = Data()
         writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
         writer.enqueueControl(channel: 1, value: .credit(100))
@@ -81,16 +100,12 @@ extension HCControlWriterTests {
         let writer = HCControlWriter(generation: 1, wake: { queued.fulfill() }, invalidate: { _ in XCTFail() })
         let first = try token(writer); let second = try token(writer)
         let resultA = Task { await writer.write(channel: 1, batch: HCWriteBatch(operationID: first.operationID, attachmentGeneration: 10,
-            frames: [.data(Data("A".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 100_000_000)]), reservation: first) }
+            frames: [.data(Data("A".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 500_000_000)]), reservation: first) }
         // Wait for A to take its queue position before B.
-        for _ in 0..<100 {
-            if writer.hasPending { break }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        XCTAssertTrue(writer.hasPending)
+        try await waitForPending(writer)
         let resultB = Task { await writer.write(channel: 1, batch: HCWriteBatch(operationID: second.operationID, attachmentGeneration: 10,
             frames: [.data(Data("B".utf8))]), reservation: second) }
-        await fulfillment(of: [queued], timeout: 1)
+        await fulfillment(of: [queued], timeout: 10)
         var output = Data()
         writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
         writer.enqueueControl(channel: 1, value: .credit(7))
@@ -98,11 +113,7 @@ extension HCControlWriterTests {
         var decoder = HCWireDecoder(); var before: [HCWireFrame] = []
         try decoder.feed(output) { before.append($0) }
         XCTAssertEqual(before.map(\.kind), [.data, .credit]); XCTAssertEqual(before[0].payload, Data("A".utf8))
-        try await Task.sleep(nanoseconds: 150_000_000)
-        output = Data()
-        writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
-        var after: [HCWireFrame] = []
-        try decoder.feed(output) { after.append($0) }
+        let after = try await drainFrames(writer, &decoder, count: 2)
         XCTAssertEqual(after.map(\.payload), [Data([13]), Data("B".utf8)])
         guard case .written(let receipt) = await resultA.value else { return XCTFail() }
         XCTAssertTrue(receipt.returnWritten)
@@ -126,13 +137,13 @@ extension HCControlWriterTests {
         }
         let a = try reserve(1), b = try reserve(2), c = try reserve(1)
         let resultA = Task { await writer.write(channel: 1, batch: HCWriteBatch(operationID: a.operationID, attachmentGeneration: 10,
-            frames: [.data(Data("A".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 150_000_000)]), reservation: a) }
-        for _ in 0..<100 { if writer.hasPending { break }; try await Task.sleep(nanoseconds: 5_000_000) }
+            frames: [.data(Data("A".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 500_000_000)]), reservation: a) }
+        try await waitForPending(writer)
         let resultB = Task { await writer.write(channel: 2, batch: HCWriteBatch(operationID: b.operationID, attachmentGeneration: 10,
             frames: [.data(Data("B".utf8))]), reservation: b) }
         let resultC = Task { await writer.write(channel: 1, batch: HCWriteBatch(operationID: c.operationID, attachmentGeneration: 10,
             frames: [.data(Data("C".utf8))]), reservation: c) }
-        await fulfillment(of: [queued], timeout: 1)
+        await fulfillment(of: [queued], timeout: 10)
         var output = Data()
         writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
         writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
@@ -140,11 +151,7 @@ extension HCControlWriterTests {
         try decoder.feed(output) { before.append($0) }
         XCTAssertEqual(before.map(\.payload), [Data("A".utf8), Data("B".utf8)], "the other terminal's input goes ahead")
         XCTAssertEqual(before.map(\.channel), [1, 2])
-        try await Task.sleep(nanoseconds: 200_000_000)
-        output = Data()
-        writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
-        var after: [HCWireFrame] = []
-        try decoder.feed(output) { after.append($0) }
+        let after = try await drainFrames(writer, &decoder, count: 2)
         XCTAssertEqual(after.map(\.payload), [Data([13]), Data("C".utf8)], "its own terminal's input stays behind its Return")
         guard case .written(let receipt) = await resultA.value else { return XCTFail() }
         XCTAssertTrue(receipt.returnWritten)
@@ -165,23 +172,20 @@ extension HCControlWriterTests {
             }
             let a = try reserve(1), b = try reserve(2)
             let resultA = Task { await writer.write(channel: 1, batch: HCWriteBatch(operationID: a.operationID, attachmentGeneration: 10,
-                frames: [.data(Data("A".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 150_000_000)]), reservation: a) }
-            for _ in 0..<100 { if writer.hasPending { break }; try await Task.sleep(nanoseconds: 5_000_000) }
-            var drained = Data()
-            writer.drain { bytes, offset in drained.append(bytes[offset...]); return bytes.count - offset }   // A's text; its Return parks
+                frames: [.data(Data("A".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 500_000_000)]), reservation: a) }
+            try await waitForPending(writer)
+            // The RPC and B queue behind A before its Return parks, so the settle spans only the drains below.
             let rpc = try HCWireFrame(channel: 0, kind: .data, payload: Data("rpc".utf8)).encoded()
             XCTAssertTrue(writer.enqueueRPC(rpc, fileTransfer: fileTransfer) { _, _ in })
             let resultB = Task { await writer.write(channel: 2, batch: HCWriteBatch(operationID: b.operationID, attachmentGeneration: 10,
                 frames: [.data(Data("B".utf8))]), reservation: b) }
-            await fulfillment(of: [queued], timeout: 1)
+            await fulfillment(of: [queued], timeout: 10)
+            var drained = Data()
+            writer.drain { bytes, offset in drained.append(bytes[offset...]); return bytes.count - offset }   // A's text; its Return parks
             writer.drain { bytes, offset in drained.append(bytes[offset...]); return bytes.count - offset }
             var decoder = HCWireDecoder(); var before: [HCWireFrame] = []
             try decoder.feed(drained) { before.append($0) }
-            try await Task.sleep(nanoseconds: 200_000_000)
-            var later = Data()
-            writer.drain { bytes, offset in later.append(bytes[offset...]); return bytes.count - offset }
-            var after: [HCWireFrame] = []
-            try decoder.feed(later) { after.append($0) }
+            let after = try await drainFrames(writer, &decoder, count: fileTransfer ? 3 : 2)
             if fileTransfer {
                 XCTAssertEqual(before.map(\.channel), [1], "input after a file transfer waits for it")
                 XCTAssertEqual(after.map(\.channel), [1, 0, 2])
@@ -199,7 +203,7 @@ extension HCControlWriterTests {
     func testReservationCannotRetargetAnotherChannel() async throws {
         let writer = HCControlWriter(generation: 1, wake: {}, invalidate: { _ in XCTFail() })
         let reservation = try token(writer)
-        let result = try await HCDeadline.perform(until: DispatchTime.now().uptimeNanoseconds + 200_000_000,
+        let result = try await HCDeadline.perform(until: DispatchTime.now().uptimeNanoseconds + 10_000_000_000,
             onTimeout: { writer.stop() }) {
             await writer.write(channel: 2, batch: HCWriteBatch(operationID: reservation.operationID,
                 attachmentGeneration: 10, frames: [.data(Data("wrong target".utf8))]), reservation: reservation)
@@ -217,7 +221,7 @@ extension HCControlWriterTests {
         let reservation = try token(writer)
         let result = Task { await writer.write(channel: 1, batch: HCWriteBatch(operationID: reservation.operationID,
             attachmentGeneration: 10, frames: [.data(Data("still pending".utf8))]), reservation: reservation) }
-        await fulfillment(of: [queued], timeout: 1)
+        await fulfillment(of: [queued], timeout: 10)
         writer.drain { _, _ in 0 }
         // The writer owns no write timeout: a backlogged socket (pathfinder saw
         // 8 s) is not a failure. A short real wait keeps the run budget (C11H-30).
@@ -239,11 +243,14 @@ private final class HCReturnGate: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Bool, Never>?
     private var began = false
+    private var beganAt: UInt64 = 0
     init(_ started: XCTestExpectation) { self.started = started }
     var hasStarted: Bool { lock.lock(); defer { lock.unlock() }; return began }
+    /// When the check began, in uptime nanoseconds.
+    var startedAt: UInt64 { lock.lock(); defer { lock.unlock() }; return beganAt }
     func check() async -> Bool {
         await withCheckedContinuation { continuation in
-            lock.lock(); began = true; self.continuation = continuation; lock.unlock()
+            lock.lock(); began = true; beganAt = DispatchTime.now().uptimeNanoseconds; self.continuation = continuation; lock.unlock()
             started.fulfill()
         }
     }
@@ -262,7 +269,8 @@ private final class HCWriteCounter: @unchecked Sendable {
 
 extension HCControlWriterTests {
     private func drainUntilDone(_ writer: HCControlWriter, count: Int, counter: HCWriteCounter, output: inout Data) async throws {
-        for _ in 0..<100 {
+        let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
+        while DispatchTime.now().uptimeNanoseconds < deadline {
             writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
             if counter.count >= count { break }
             try await Task.sleep(nanoseconds: 5_000_000)
@@ -274,7 +282,6 @@ extension HCControlWriterTests {
     }
 
     func testReturnGuardRejectsAfterSettleWithActualBodyReceipt() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let queued = expectation(description: "body queued"); queued.assertForOverFulfill = false
         let gate = HCReturnGate(expectation(description: "guard after settle"))
         defer { gate.release(false) }
@@ -283,19 +290,21 @@ extension HCControlWriterTests {
         let reservation = try token(writer); let counter = HCWriteCounter()
         let result = Task {
             let result = await writer.write(channel: 1, batch: HCWriteBatch(operationID: reservation.operationID,
-                attachmentGeneration: 10, frames: [.data(Data("body".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 80_000_000)],
+                attachmentGeneration: 10, frames: [.data(Data("body".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 500_000_000)],
                 beforeReturn: { await gate.check() }), reservation: reservation)
             counter.completed(); return result
         }
-        await fulfillment(of: [queued], timeout: 1)
+        await fulfillment(of: [queued], timeout: 10)
         var output = Data()
-        writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
-        try await Task.sleep(nanoseconds: 30_000_000)
-        writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
-        XCTAssertFalse(gate.hasStarted, "Predicate ran before paste settle")
-        try await Task.sleep(nanoseconds: 70_000_000)
-        writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
-        await fulfillment(of: [gate.started], timeout: 1)
+        // The settle starts in the first drain below, so it ends no earlier than `armed` plus 500 ms. A
+        // predicate run before the settle passes only if its task waits that long after the body drains.
+        let armed = DispatchTime.now().uptimeNanoseconds
+        while !gate.hasStarted, DispatchTime.now().uptimeNanoseconds < armed + 10_000_000_000 {
+            writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
+            if !gate.hasStarted { try await Task.sleep(nanoseconds: 5_000_000) }
+        }
+        await fulfillment(of: [gate.started], timeout: 10)
+        XCTAssertGreaterThanOrEqual(gate.startedAt, armed + 500_000_000, "Predicate ran before paste settle")
         gate.release(false)
         try await drainUntilDone(writer, count: 1, counter: counter, output: &output)
         let outcome = await result.value
@@ -320,16 +329,16 @@ extension HCControlWriterTests {
                 beforeReturn: { await gate.check() }), reservation: first)
             counter.completed(); return outcome
         }
-        for _ in 0..<100 { if writer.hasPending { break }; try await Task.sleep(nanoseconds: 5_000_000) }
+        try await waitForPending(writer)
         let resultB = Task {
             let outcome = await writer.write(channel: 1, batch: HCWriteBatch(operationID: second.operationID,
                 attachmentGeneration: 10, frames: [.data(Data("B".utf8))]), reservation: second)
             counter.completed(); return outcome
         }
-        await fulfillment(of: [queued], timeout: 1)
+        await fulfillment(of: [queued], timeout: 10)
         var output = Data()
         writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
-        await fulfillment(of: [gate.started], timeout: 1)
+        await fulfillment(of: [gate.started], timeout: 10)
         writer.enqueueControl(channel: 1, value: .credit(7))
         writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
         var decoder = HCWireDecoder(); var before: [HCWireFrame] = []
@@ -361,12 +370,12 @@ extension HCControlWriterTests {
                     beforeReturn: { await gate.check() }), reservation: reservation)
                 counter.completed(); completed.fulfill(); return outcome
             }
-            await fulfillment(of: [queued], timeout: 1)
+            await fulfillment(of: [queued], timeout: 10)
             var output = Data()
             writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
-            await fulfillment(of: [gate.started], timeout: 1)
+            await fulfillment(of: [gate.started], timeout: 10)
             if stopConnection { writer.stop() } else { writer.cancel(reservation) }
-            await fulfillment(of: [completed], timeout: 0.5)
+            await fulfillment(of: [completed], timeout: 10)
             gate.release(true)
             try await drainUntilDone(writer, count: 1, counter: counter, output: &output)
             if case .uncertain(let receipt) = await result.value {

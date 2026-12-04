@@ -52,14 +52,16 @@ class PerfLaneTests(unittest.TestCase):
             self.assertTrue((worktree / "GhosttyKit.xcframework").is_symlink())
             self.assertEqual((worktree / "GhosttyKit.xcframework").resolve(), expected_kit.resolve())
 
-    def test_parses_all_three_benchmark_measurements(self):
+    def test_parses_all_four_benchmark_measurements(self):
         log = "\n".join((
             "BENCH cmd+shift+p reference=12.50ms optimized=3.25ms",
             "BENCH cmd+p reference=14.00ms optimized=4.75ms",
             "CORPUS_PUBLISH_C11_CHECKOUT bytes=140001 medianMainMs=2.350 samplesMs=2.1,2.3,2.4",
+            "BENCH fleet-document agents=64 perCallMs=6.40",
         ))
         metrics = perf.parse_metrics(log)
-        self.assertEqual(len(metrics), 3)
+        self.assertEqual(len(metrics), 4)
+        self.assertEqual(metrics["fleet-document-64"], {"per_call_ms": 6.4})
         self.assertEqual(metrics["command-search"]["optimized_ms"], 3.25)
         self.assertEqual(metrics["switcher-search"]["reference_ms"], 14.0)
         self.assertEqual(metrics["corpus-bridge-submission"]["samples_ms"], [2.1, 2.3, 2.4])
@@ -110,6 +112,8 @@ class PerfLaneTests(unittest.TestCase):
             metrics = {name: {"sample": 1} for name, _selector, _pattern in perf.BENCHMARKS}
 
             def run_slot_runner(*_args, **kwargs):
+                self.assertEqual(kwargs["env"].get("TEST_RUNNER_C11_PERF_LANE"), "1",
+                                 "the benchmarks read the flag inside the test runner")
                 kwargs["stdout"].write("[atlas-slots] acquired slot=2 load=normal tag=c11-perf-lane\n")
                 kwargs["stdout"].flush()
                 return object()
@@ -124,7 +128,7 @@ class PerfLaneTests(unittest.TestCase):
                     patch.object(perf.time, "monotonic", side_effect=(10.0, 11.0)):
                 self.assertEqual(perf.run_once(root, "main", force=True), 0)
             loaded = [json.loads(line) for line in records.read_text().splitlines()]
-            self.assertEqual(len(loaded), 4)
+            self.assertEqual(len(loaded), 1 + len(perf.BENCHMARKS))
             self.assertEqual(len({row["run_id"] for row in loaded[1:]}), 1)
             self.assertNotEqual(loaded[1]["run_id"], "prior")
             for row in loaded[1:]:

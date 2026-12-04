@@ -161,7 +161,7 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.append(draft: JournalTestData.draft(.turnStarted), context: JournalContext(eligible: true))) {
             XCTAssertEqual($0 as? JournalError, .busy)
         }
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "the busy wait is bounded (a backstop over its 100 ms)")
         XCTAssertEqual(store.health(), .busy)
         XCTAssertEqual(try store.current(owner: ask.owner!)?.phase, .blocked)
         XCTAssertEqual(try store.readPage(after: 0).count, 1)

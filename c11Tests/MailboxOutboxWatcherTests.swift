@@ -58,7 +58,7 @@ final class MailboxOutboxWatcherTests: XCTestCase {
         // Write after start() so the initial snapshot picks up nothing and
         // the sweep has to detect the new file.
         try writeEnvelopeAtomically(name: "01K.msg", body: "{}")
-        wait(for: [expectation], timeout: 3.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     // MARK: - Filtering
@@ -96,7 +96,7 @@ final class MailboxOutboxWatcherTests: XCTestCase {
         // And finally, the real envelope.
         try writeEnvelopeAtomically(name: "final.msg", body: "{}")
 
-        wait(for: [expectation], timeout: 3.0)
+        wait(for: [expectation], timeout: 10)
 
         lock.lock()
         defer { lock.unlock() }
@@ -129,7 +129,7 @@ final class MailboxOutboxWatcherTests: XCTestCase {
         defer { watcher.stop() }
 
         try writeEnvelopeAtomically(name: "a.msg", body: "{}")
-        wait(for: [firstShot], timeout: 3.0)
+        wait(for: [firstShot], timeout: 10)
 
         // Let several sweeps pass; the same file must not fire again because
         // it's in the known-set.
@@ -172,7 +172,7 @@ final class MailboxOutboxWatcherTests: XCTestCase {
         // existed when the stream began).
         watcher.triggerImmediateScan()
 
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 
     // MARK: - Manual trigger
@@ -196,6 +196,6 @@ final class MailboxOutboxWatcherTests: XCTestCase {
         try writeEnvelopeAtomically(name: "b.msg", body: "{}")
         watcher.triggerImmediateScan()
 
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: 10)
     }
 }

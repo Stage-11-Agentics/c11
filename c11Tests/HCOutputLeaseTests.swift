@@ -31,7 +31,7 @@ final class HCOutputLeaseTests: XCTestCase {
         XCTAssertEqual(state.values, ["output", "parse", "raw", "reply", "parsed"])
         let retired = expectation(description: "bridge retired")
         bridge.retire { retired.fulfill() }
-        await fulfillment(of: [retired], timeout: 2)
+        await fulfillment(of: [retired], timeout: 10)
         XCTAssertEqual(state.values, ["output", "parse", "raw", "reply", "parsed", "remove", "free"])
     }
 
@@ -46,7 +46,7 @@ final class HCOutputLeaseTests: XCTestCase {
             entered.fulfill()
             // Model Ghostty waiting for a main-consumed mailbox event. A
             // bounded wait makes the unsafe-retirement mutation fail, not hang.
-            XCTAssertEqual(releaseOutput.wait(timeout: .now() + 2), .success)
+            XCTAssertEqual(releaseOutput.wait(timeout: .now() + 10), .success)
             state.append("output")
         }, destroy: {
             XCTAssertEqual(state.values, ["output"])
@@ -55,7 +55,7 @@ final class HCOutputLeaseTests: XCTestCase {
         })
         let output = Task { await lease.consume(HCOutputChunk(attachmentGeneration: 7,
             watermark: 1, bytes: Data("event".utf8))) }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         await MainActor.run {
             lease.retire { retired.fulfill() }
             DispatchQueue.main.async {
@@ -63,7 +63,7 @@ final class HCOutputLeaseTests: XCTestCase {
                 releaseOutput.signal()
             }
         }
-        await fulfillment(of: [heartbeat, destroyed, retired], timeout: 3)
+        await fulfillment(of: [heartbeat, destroyed, retired], timeout: 10)
         guard case .consumed = await output.value else { return XCTFail("started output must finish") }
         XCTAssertEqual(state.values, ["output", "free"])
     }
@@ -80,7 +80,7 @@ final class HCOutputLeaseTests: XCTestCase {
         lease.retire { retired.fulfill() }
         guard case .stale = await lease.consume(HCOutputChunk(attachmentGeneration: 4,
             watermark: 2, bytes: Data([2]))) else { return XCTFail("retired generation") }
-        await fulfillment(of: [freed, retired], timeout: 2)
+        await fulfillment(of: [freed, retired], timeout: 10)
     }
 
     func testOutputIsChunkedAndOversizeIsRefusedBeforeNativeEntry() async {
@@ -96,7 +96,7 @@ final class HCOutputLeaseTests: XCTestCase {
         }
         XCTAssertEqual(sizes.values.count, 3)
         lease.retire { retired.fulfill() }
-        await fulfillment(of: [retired], timeout: 2)
+        await fulfillment(of: [retired], timeout: 10)
     }
 }
 
@@ -122,21 +122,24 @@ final class HCNativeBridgeKeptSurfaceTests: XCTestCase {
         let bridge = preparedBridge(state, keeps: { true })
         let retired = expectation(description: "the stream retired the bridge")
         bridge.retire { retired.fulfill() }
-        await fulfillment(of: [retired], timeout: 2)
+        await fulfillment(of: [retired], timeout: 10)
         await settle()
         XCTAssertEqual(state.values, [], "the last screen stays: the surface is neither removed nor freed")
         guard case .stale = await bridge.consume(HCOutputChunk(attachmentGeneration: 1, watermark: 1,
             bytes: Data("late".utf8))) else { return XCTFail("a kept surface took output") }
-        bridge.retire {}
-        await settle()
+        // The test resumes on main after the completion, behind any main work the call queued.
+        let retiredAgain = expectation(description: "the second stream retire completed")
+        bridge.retire { retiredAgain.fulfill() }
+        await fulfillment(of: [retiredAgain], timeout: 10)
         XCTAssertEqual(state.values, [], "another stream retire frees nothing")
         let released = expectation(description: "the owner released it")
         bridge.release { released.fulfill() }
-        await fulfillment(of: [released], timeout: 2)
+        await fulfillment(of: [released], timeout: 10)
         await settle()
         XCTAssertEqual(state.values, ["remove", "free"], "out of use first, then freed")
-        bridge.release {}
-        await settle()
+        let releasedAgain = expectation(description: "the second release completed")
+        bridge.release { releasedAgain.fulfill() }
+        await fulfillment(of: [releasedAgain], timeout: 10)
         XCTAssertEqual(state.values, ["remove", "free"], "freed exactly once")
     }
 
@@ -146,7 +149,7 @@ final class HCNativeBridgeKeptSurfaceTests: XCTestCase {
         let bridge = preparedBridge(state, keeps: { false })
         let retired = expectation(description: "the stream retired the bridge")
         bridge.retire { retired.fulfill() }
-        await fulfillment(of: [retired], timeout: 2)
+        await fulfillment(of: [retired], timeout: 10)
         await settle()
         XCTAssertEqual(state.values, ["remove", "free"])
     }
@@ -159,7 +162,7 @@ final class HCNativeBridgeKeptSurfaceTests: XCTestCase {
         bridge.retire {}
         let released = expectation(description: "the owner released it")
         bridge.release { released.fulfill() }
-        await fulfillment(of: [released], timeout: 2)
+        await fulfillment(of: [released], timeout: 10)
         await settle()
         XCTAssertEqual(state.values, ["remove", "free"], "the owner's release wins; nothing is kept")
     }
@@ -170,7 +173,7 @@ final class HCNativeBridgeKeptSurfaceTests: XCTestCase {
         let bridge = preparedBridge(state, keeps: { true })
         let released = expectation(description: "the owner released it")
         bridge.release { released.fulfill() }
-        await fulfillment(of: [released], timeout: 2)
+        await fulfillment(of: [released], timeout: 10)
         await settle()
         XCTAssertEqual(state.values, ["remove", "free"], "teardown and replacement free the surface")
     }

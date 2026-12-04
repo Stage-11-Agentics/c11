@@ -14,6 +14,9 @@ final class JournalSpoolTests: XCTestCase {
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: directory) }
     private var layout: JournalStorageLayout { JournalStorageLayout(directory: directory) }
+    /// A drain stops at its wall-clock window (two seconds by default), which a
+    /// loaded host can spend before the first file. Only the files decide here.
+    private let drainWindowMs: UInt64 = 10_000
 
     // Offline delivery and ambiguous acknowledgement repeat the exact original event ID.
     func testOfflineDraftDrainsOnceAndLostDeleteReturnsOriginalReceipt() throws {
@@ -22,14 +25,14 @@ final class JournalSpoolTests: XCTestCase {
         XCTAssertTrue(spool.write(draft))
         let store = try JournalStore(layout: layout, clock: { 1000 })
         var receipts: [JournalReceipt] = []
-        let first = spool.drain(now: 1000) { receipts.append(try store.append(draft: $0, context: JournalContext(eligible: true, historical: true)).receipt) }
+        let first = spool.drain(durationMs: drainWindowMs, now: 1000) { receipts.append(try store.append(draft: $0, context: JournalContext(eligible: true, historical: true)).receipt) }
         XCTAssertEqual(first.committed, 1)
         XCTAssertEqual(try store.current(owner: draft.owner!)?.confirmation, .unconfirmed)
         XCTAssertTrue(spool.write(draft)) // Models a crash after commit, before consumed file deletion.
-        _ = spool.drain(now: 1000) { receipts.append(try store.append(draft: $0, context: JournalContext(eligible: true, historical: true)).receipt) }
+        _ = spool.drain(durationMs: drainWindowMs, now: 1000) { receipts.append(try store.append(draft: $0, context: JournalContext(eligible: true, historical: true)).receipt) }
         XCTAssertEqual(receipts.map(\.sequence), [1, 1])
         XCTAssertTrue(receipts.count == 2 && receipts[1].replayed)
-        XCTAssertEqual(spool.drain(now: 1000) { _ in XCTFail("already drained") }.committed, 0)
+        XCTAssertEqual(spool.drain(durationMs: drainWindowMs, now: 1000) { _ in XCTFail("already drained") }.committed, 0)
     }
 
     // Audit truncated tail: never execute an incomplete JSON line.
@@ -40,7 +43,7 @@ final class JournalSpoolTests: XCTestCase {
         var data = try draft.canonicalData(); data.append(10); data.append(contentsOf: "{\"event_id\":".utf8)
         try data.write(to: path)
         var ids: [UUID] = []
-        let counts = JournalSpool(layout: layout).drain(now: 1000) { ids.append($0.eventID) }
+        let counts = JournalSpool(layout: layout).drain(durationMs: drainWindowMs, now: 1000) { ids.append($0.eventID) }
         XCTAssertEqual(ids, [draft.eventID])
         XCTAssertEqual(counts.partial, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
@@ -52,7 +55,7 @@ final class JournalSpoolTests: XCTestCase {
         let spool = JournalTestData.spool(layout)
         XCTAssertTrue(spool.write(draft))
         let store = try JournalStore(layout: layout, clock: { 1000 })
-        _ = spool.drain(now: 1000) { _ = try store.append(draft: $0, context: JournalContext(eligible: false, historical: true)) }
+        _ = spool.drain(durationMs: drainWindowMs, now: 1000) { _ = try store.append(draft: $0, context: JournalContext(eligible: false, historical: true)) }
         XCTAssertTrue(try store.baselines().isEmpty)
         XCTAssertEqual(try store.readPage(after: 0).first?.effect, .unattributed)
     }
@@ -72,7 +75,7 @@ final class JournalSpoolTests: XCTestCase {
         try Data("PRIVATE-SENTINEL".utf8).write(to: outside)
         let link = layout.spool.appendingPathComponent("\(getpid()).\(UUID().uuidString).ready")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
-        _ = JournalSpool(layout: layout).drain(now: 1000) { _ in XCTFail("symlink followed") }
+        _ = JournalSpool(layout: layout).drain(durationMs: drainWindowMs, now: 1000) { _ in XCTFail("symlink followed") }
         XCTAssertEqual(try String(contentsOf: outside), "PRIVATE-SENTINEL")
     }
 }

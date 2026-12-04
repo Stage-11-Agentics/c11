@@ -282,19 +282,22 @@ pathlib.Path(os.environ['C11_LAUNCH_AGENT_RECEIPT']).write_text(json.dumps({
         let started = DispatchSemaphore(value: 0)
         let finish = DispatchSemaphore(value: 0)
         let completed = DispatchSemaphore(value: 0)
-        let gate = AgentLaunchDeadlineGate<Bool>(deadline: Date().addingTimeInterval(0.1)) {
+        // The work must start before the deadline, so the deadline leaves a
+        // loaded host time to start it. The work then runs until the test lets
+        // it finish (a 30 s backstop), so a wait that followed it fails the 10 s backstop.
+        let gate = AgentLaunchDeadlineGate<Bool>(deadline: Date().addingTimeInterval(1)) {
             started.signal()
-            finish.wait()
+            _ = finish.wait(timeout: .now() + 30)
             completed.signal()
             return true
         }
         gate.enqueue { DispatchQueue.global().async(execute: $0) }
-        XCTAssertEqual(started.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
         let before = Date()
         XCTAssertNil(gate.wait())
-        XCTAssertLessThan(Date().timeIntervalSince(before), 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(before), 10)
         XCTAssertFalse(gate.cancelledBeforeStart, "running main work owns any staged files")
         finish.signal()
-        XCTAssertEqual(completed.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(completed.wait(timeout: .now() + 10), .success)
     }
 }

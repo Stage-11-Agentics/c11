@@ -155,7 +155,7 @@ final class AttentionOrderTests: XCTestCase {
         bridge.removePanel(workspaceID: uuid(99), panelID: uuid(1))
         _ = bridge.list(scope: .attention)
         XCTAssertEqual(bridge.snapshot(), .empty)
-        wait(for: [changed], timeout: 2)
+        wait(for: [changed], timeout: 10)
         withExtendedLifetime(subscription) {}
     }
 

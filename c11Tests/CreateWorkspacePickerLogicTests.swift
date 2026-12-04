@@ -502,7 +502,9 @@ final class CreateWorkspacePickerLogicTests: XCTestCase {
         let lock = NSLock()
         let probe = DirectoryProbe(width: 2, stat: { path in
             lock.lock(); statCalls.append(path); lock.unlock()
-            if path.hasPrefix("/Volumes/hung") { Thread.sleep(forTimeInterval: 3) }
+            // Longer than the healthy path's 10 s deadline: a probe that queued it
+            // behind the hung stat would time it out.
+            if path.hasPrefix("/Volumes/hung") { Thread.sleep(forTimeInterval: 30) }
             return true
         })
         let first = expectation(description: "hung path times out")
@@ -510,7 +512,7 @@ final class CreateWorkspacePickerLogicTests: XCTestCase {
             XCTAssertEqual(result, .timedOut)
             first.fulfill()
         }
-        wait(for: [first], timeout: 2)
+        wait(for: [first], timeout: 10)
         XCTAssertTrue(probe.isUnderHungRoot("/Volumes/hung/b"))
 
         let second = expectation(description: "sibling on the hung mount is skipped")
@@ -519,11 +521,11 @@ final class CreateWorkspacePickerLogicTests: XCTestCase {
             second.fulfill()
         }
         let healthy = expectation(description: "other paths still answer")
-        probe.check("/tmp/fine", timeout: 1) { result in
+        probe.check("/tmp/fine", timeout: 10) { result in
             XCTAssertEqual(result, .exists)
             healthy.fulfill()
         }
-        wait(for: [second, healthy], timeout: 2)
+        wait(for: [second, healthy], timeout: 15)
         lock.lock(); defer { lock.unlock() }
         XCTAssertFalse(statCalls.contains("/Volumes/hung/b"), "no stat is issued under a hung mount")
     }

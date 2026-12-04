@@ -169,12 +169,12 @@ final class WorkspaceMissionTests: XCTestCase {
         }
         let one = monitor.observeDocument(root: root.path, receive: receive)
         let two = monitor.observeDocument(root: root.path, receive: receive)
-        await fulfillment(of: [first], timeout: 2)
+        await fulfillment(of: [first], timeout: 10)
         XCTAssertEqual(reads.value, 1)
         try "## Mission\nSame mission.\n\n**Captain.** second\n".write(to: file, atomically: true, encoding: .utf8)
-        await fulfillment(of: [changed], timeout: 2)
+        await fulfillment(of: [changed], timeout: 10)
         try FileManager.default.removeItem(at: file)
-        await fulfillment(of: [deleted], timeout: 2)
+        await fulfillment(of: [deleted], timeout: 10)
         withExtendedLifetime((one, two)) {}
     }
 
@@ -195,7 +195,7 @@ final class WorkspaceMissionTests: XCTestCase {
                 reads.increment()
                 if reads.value == 1 {
                     started.fulfill()
-                    _ = release.wait(timeout: .now() + 3)
+                    _ = release.wait(timeout: .now() + 10)
                 }
             }
             return value
@@ -208,12 +208,12 @@ final class WorkspaceMissionTests: XCTestCase {
             if document?.captain == "new" { applied.fulfill() }
         })
         binding.setRoot(firstRoot.path)
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         binding.setRoot(secondRoot.path)
         try "**Captain.** new\n".write(to: firstRoot.appendingPathComponent("C11.md"), atomically: true, encoding: .utf8)
         binding.setRoot(firstRoot.path)
         release.signal()
-        await fulfillment(of: [applied], timeout: 2)
+        await fulfillment(of: [applied], timeout: 10)
         XCTAssertEqual(captains, ["new"], "the first root's old callback must not match a later subscription to that root")
         binding.setRoot(nil)
         XCTAssertNil(latest)
@@ -324,20 +324,20 @@ final class WorkspaceMissionTests: XCTestCase {
         }
         var first: WorkspaceMissionMonitor.Subscription? = monitor.observe(root: root.path, receive: receive)
         var second: WorkspaceMissionMonitor.Subscription? = monitor.observe(root: root.path, receive: receive)
-        await fulfillment(of: [initial], timeout: 2)
+        await fulfillment(of: [initial], timeout: 10)
         XCTAssertEqual(reads.value, 1)
         try "Second.".write(to: file, atomically: true, encoding: .utf8)
-        await fulfillment(of: [changed], timeout: 2)
+        await fulfillment(of: [changed], timeout: 10)
         try FileManager.default.removeItem(at: file)
-        await fulfillment(of: [deleted], timeout: 2)
+        await fulfillment(of: [deleted], timeout: 10)
         try "Third.".write(to: file, atomically: true, encoding: .utf8)
-        await fulfillment(of: [recreated], timeout: 2)
+        await fulfillment(of: [recreated], timeout: 10)
         XCTAssertGreaterThanOrEqual(reads.value, 4)
         // Atomic-save metadata can settle across more than one poll. Require
         // another read, but never another publication (over-fulfillment fails).
         let beforeIdenticalSave = reads.value
         try "Third.".write(to: file, atomically: true, encoding: .utf8)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while reads.value == beforeIdenticalSave && Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -350,19 +350,32 @@ final class WorkspaceMissionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: sentinelRoot) }
         try "Sentinel.".write(to: sentinelRoot.appendingPathComponent("C11.md"), atomically: true, encoding: .utf8)
         let sentinelReady = expectation(description: "unsubscribe queue drained")
-        // Only the first delivery proves the queue drained. Later polls can land
+        let sentinelEdits = (2...4).map { expectation(description: "sentinel edit \($0) published") }
+        // Only the first four deliveries are awaited. Later polls can land
         // after this test tears down sentinelRoot, so they must not assert.
         let sentinelDeliveries = MissionReadCounter()
         var sentinel: WorkspaceMissionMonitor.Subscription? = monitor.observe(root: sentinelRoot.path) { value in
             sentinelDeliveries.increment()
-            guard sentinelDeliveries.value == 1 else { return }
-            XCTAssertEqual(value?.summary, "Sentinel.")
-            sentinelReady.fulfill()
+            let delivery = sentinelDeliveries.value
+            if delivery == 1 {
+                XCTAssertEqual(value?.summary, "Sentinel.")
+                sentinelReady.fulfill()
+            } else if delivery <= 4 {
+                sentinelEdits[delivery - 2].fulfill()
+            }
         }
-        await fulfillment(of: [sentinelReady], timeout: 2)
+        await fulfillment(of: [sentinelReady], timeout: 10)
         let afterUnsubscribe = reads.value
         try "Fourth.".write(to: file, atomically: true, encoding: .utf8)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        // Each sentinel edit is published by a later poll than the one before.
+        // The second edit's poll starts after "Fourth." was written and the
+        // third's starts after that poll ended, so a root still observed has
+        // been read by the time the third edit arrives.
+        for (index, published) in sentinelEdits.enumerated() {
+            try "Sentinel \(index + 2).".write(to: sentinelRoot.appendingPathComponent("C11.md"),
+                                               atomically: true, encoding: .utf8)
+            await fulfillment(of: [published], timeout: 10)
+        }
         XCTAssertEqual(reads.value, afterUnsubscribe, "last unsubscribe must stop reading this root")
         XCTAssertNotNil(sentinel)
         sentinel = nil
@@ -381,7 +394,7 @@ final class WorkspaceMissionTests: XCTestCase {
         let monitor = WorkspaceMissionMonitor(interval: 0.05) { root in
             if root == first.path {
                 started.fulfill()
-                _ = releaseRead.wait(timeout: .now() + 3)
+                _ = releaseRead.wait(timeout: .now() + 10)
             }
             return WorkspaceMissionFile.read(root: root)
         }
@@ -393,10 +406,10 @@ final class WorkspaceMissionTests: XCTestCase {
             if value?.summary == "New root." { updated.fulfill() }
         }
         binding.setRoot(first.path)
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         binding.setRoot(second.path)
         releaseRead.signal()
-        await fulfillment(of: [updated], timeout: 2)
+        await fulfillment(of: [updated], timeout: 10)
         XCTAssertEqual(values, ["New root."])
         binding.setRoot(nil)
         XCTAssertNil(last)

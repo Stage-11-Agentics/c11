@@ -186,31 +186,37 @@ final class AgentStartupProbeTests: XCTestCase {
         fixture.arguments = ["-c", Self.ptyFixture, report.path]
         fixture.standardInput = input
         fixture.standardOutput = FileHandle.nullDevice
-        fixture.standardError = FileHandle.nullDevice
+        let fixtureErrors = Pipe()
+        fixture.standardError = fixtureErrors
         try fixture.run()
         defer {
             try? input.fileHandleForWriting.write(contentsOf: Data("\n".utf8))
             try? input.fileHandleForWriting.close()
-            fixture.waitUntilExit() // fixture self-terminates after ten seconds
+            fixture.waitUntilExit() // fixture self-terminates after sixty seconds
         }
-        // Interpreter/PTY startup gets its own budget under build-host load.
-        // The fixture still self-terminates after ten seconds.
-        let fixtureStartupDeadline = Date().addingTimeInterval(10)
+        // Wait for the report, or for the fixture to exit without one.
+        // Interpreter startup on a loaded host can take many seconds; the
+        // backstop only bounds a fixture that hangs before reporting.
+        let fixtureStartupDeadline = Date().addingTimeInterval(30)
         var recorded: [String: Any]?
         while Date() < fixtureStartupDeadline {
+            let exited = !fixture.isRunning
             if let data = try? Data(contentsOf: report),
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 recorded = object
                 break
             }
+            if exited { break }
             Thread.sleep(forTimeInterval: 0.02)
         }
-        let object = try XCTUnwrap(recorded, "PTY fixture did not initialize")
+        let fixtureError = fixture.isRunning
+            ? "" : String(decoding: fixtureErrors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let object = try XCTUnwrap(recorded, "PTY fixture did not initialize: \(fixtureError)")
         let tty = try XCTUnwrap(object["tty"] as? String)
         let foreground = try XCTUnwrap(object["foreground"] as? Int32)
         let background = try XCTUnwrap(object["background"] as? Int32)
         XCTAssertGreaterThan(background, foreground)
-        let snapshotDeadline = Date().addingTimeInterval(3)
+        let snapshotDeadline = Date().addingTimeInterval(10)
         var snapshot: AgentStartupProbe.Snapshot?
         while Date() < snapshotDeadline {
             let sample = AgentStartupProbe.nativeSnapshot(ttyName: tty)
@@ -241,7 +247,7 @@ final class AgentStartupProbeTests: XCTestCase {
     def expire(*args):
         raise SystemExit(0)
     signal.signal(signal.SIGALRM, expire)
-    signal.alarm(10)
+    signal.alarm(60)
     try:
         for index in range(2):
             child = os.fork()

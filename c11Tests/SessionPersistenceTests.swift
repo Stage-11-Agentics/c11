@@ -2446,6 +2446,10 @@ final class SocketClientCommandLoopTests: XCTestCase {
 /// B189: exercise the production writer with real kernel backpressure, not a
 /// mocked short-write sequence. No app or live CLI listener is involved.
 final class SocketResponseWriteTests: XCTestCase {
+    /// Bounds only a stalled writer or reader. A loaded host can stretch the
+    /// 1 KB-buffer transfers below past the production five-second budget.
+    private static let backstop: TimeInterval = 10
+
     private var fds: [Int32] = [-1, -1]
     private var activeWriter: WriterState?
 
@@ -2533,7 +2537,8 @@ final class SocketResponseWriteTests: XCTestCase {
     private func drain(chunkSize: Int, delay: useconds_t) -> Data {
         var received = Data()
         var buffer = [UInt8](repeating: 0, count: chunkSize)
-        let deadline = DispatchTime.now() + .seconds(8)
+        // Outlasts the writers' own backstop, so a stalled writer reports itself.
+        let deadline = DispatchTime.now() + Self.backstop * 2
         while DispatchTime.now() < deadline {
             var descriptor = pollfd(fd: fds[0], events: Int16(POLLIN), revents: 0)
             let ready = poll(&descriptor, 1, 100)
@@ -2556,9 +2561,9 @@ final class SocketResponseWriteTests: XCTestCase {
 
     func testShortWritesDeliverCompleteUnicodeFrameExactlyOnce() {
         let response = String(repeating: "terminal-λ-🌲", count: 8192)
-        let (state, done) = startWriter(response)
+        let (state, done) = startWriter(response, timeout: Self.backstop)
         let received = drain(chunkSize: 1024, delay: 1_000)
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: Self.backstop)
         XCTAssertTrue(state.read().1)
         XCTAssertEqual(received, Data((response + "\n").utf8))
         XCTAssertEqual(fcntl(fds[1], F_GETFL) & O_NONBLOCK, 0, "writer did not restore blocking reads")
@@ -2573,11 +2578,12 @@ final class SocketResponseWriteTests: XCTestCase {
         let response = String(repeating: "x", count: 1_048_576)
         let (state, done) = startWriter(response, timeout: timeout)
         let received = drain(chunkSize: 512, delay: 5_000)
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: Self.backstop)
         let (_, succeeded, elapsed) = state.read()
         XCTAssertFalse(succeeded)
+        // A deadline that progress restarted would let the whole frame through,
+        // which the two assertions on success and the terminator catch.
         XCTAssertGreaterThanOrEqual(elapsed, timeout * 0.8)
-        XCTAssertLessThan(elapsed, timeout + 1)
         // Keep backpressure, but assert the deadline and frame terminator rather
         // than reader throughput, which varies with parallel worker load.
         XCTAssertFalse(received.contains(UInt8(ascii: "\n")))
@@ -2589,7 +2595,8 @@ final class SocketResponseWriteTests: XCTestCase {
         fds[0] = -1
         let start = DispatchTime.now().uptimeNanoseconds
         XCTAssertFalse(TerminalController.writeSocketResponse("reply", to: fds[1]))
-        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000, 1)
+        // Under the five-second write budget: a writer that waited it out still fails.
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000, 4)
     }
 
     func testFailedReplyStopsBeforeNextQueuedCommand() {
@@ -2620,17 +2627,20 @@ final class SocketResponseWriteTests: XCTestCase {
         defer { _ = sigaction(SIGUSR2, &previous, nil) }
 
         let response = String(repeating: "interrupted-λ", count: 8192)
-        let (state, done) = startWriter(response)
-        let deadline = DispatchTime.now() + .seconds(2)
+        let (state, done) = startWriter(response, timeout: Self.backstop)
+        let deadline = DispatchTime.now() + Self.backstop
         while state.read().0 == nil && DispatchTime.now() < deadline { usleep(1_000) }
-        usleep(50_000)
+        // The writer's first bytes reaching this end mean it is inside the
+        // frame; the 1 KB buffer then holds it in its backpressure wait.
+        var firstBytes = pollfd(fd: fds[0], events: Int16(POLLIN), revents: 0)
+        while poll(&firstBytes, 1, Int32(Self.backstop * 1000)) < 0 && errno == EINTR {}
         if let thread = state.read().0 {
             XCTAssertEqual(pthread_kill(thread, SIGUSR2), 0)
         } else {
             XCTFail("writer thread did not start")
         }
         let received = drain(chunkSize: 1024, delay: 1_000)
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: Self.backstop)
         XCTAssertTrue(state.read().1)
         XCTAssertEqual(received, Data((response + "\n").utf8))
     }

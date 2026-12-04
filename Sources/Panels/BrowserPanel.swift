@@ -5634,6 +5634,12 @@ extension BrowserPanel {
 #endif
             return
         }
+        // C11-719: a linked machine's viewer opens nothing its guard refuses,
+        // here as for a plain click: no other app, no page on this Mac.
+        if let pageGuard = showViewer?.pageGuard, let refusal = pageGuard.refusal(for: url) {
+            pageGuardNoticePresenter.show(text: ShowViewerController.Reason.linkRefused(refusal), in: webView)
+            return
+        }
         // A page's app link never becomes a new panel's trusted initial load.
         if browserShouldOpenURLExternally(url) {
             requestExternalOpen(url, origin: BrowserExternalOpenOrigin(pageURL: webView.url), userClick: true, from: webView)
@@ -8147,6 +8153,11 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping ([URL]?) -> Void
     ) {
+        // C11-719: a linked machine's page is never handed a file from this Mac.
+        guard showPageGuard == nil else {
+            completionHandler(nil)
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories

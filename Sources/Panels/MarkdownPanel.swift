@@ -217,6 +217,8 @@ final class MarkdownPanel: Panel, ObservableObject {
         navigationToken: Int? = nil
     ) async -> MarkdownNavigationOutcome {
         guard !isClosed else { return .panelClosed }
+        // C11-719: a linked machine's show shows only its own file.
+        guard remoteShowKey == nil else { return .outsideScope }
         guard cancellation?.isCancelled != true else { return .superseded }
         let isCurrentTarget = historyDestination == nil && navigationHistory.current?.target == target
         if isCurrentTarget, target.fragment == nil { return .unchanged }
@@ -415,8 +417,14 @@ final class MarkdownPanel: Panel, ObservableObject {
         return true
     }
 
+    /// Whether `path` is a `c11 show` address rather than a file path.
+    nonisolated static func isShowAddress(_ path: String) -> Bool {
+        let lowered = path.lowercased()
+        return ShowSpec.acceptedSchemes.contains { lowered.hasPrefix($0 + ":") }
+    }
+
     var defaultExternalAppName: String {
-        guard let filePath else { return String(localized: "markdown.reader.defaultApp", defaultValue: "default app") }
+        guard remoteShowKey == nil, let filePath else { return String(localized: "markdown.reader.defaultApp", defaultValue: "default app") }
         if cachedExternalAppPath == filePath, let cachedExternalAppName { return cachedExternalAppName }
         let fileURL = URL(fileURLWithPath: filePath)
         let appURL = NSWorkspace.shared.urlForApplication(toOpen: fileURL)
@@ -636,6 +644,9 @@ final class MarkdownPanel: Panel, ObservableObject {
         initialNavigationScopeRootPath: String? = nil,
         remoteShowKey: String? = nil
     ) {
+        // C11-719: a show's address is never a path on this Mac. A viewer
+        // that comes back without its show record opens empty.
+        let filePath = filePath.flatMap { Self.isShowAddress($0) ? nil : $0 }
         self.id = id ?? UUID()
         self.createdAt = createdAt
         self.workspaceId = workspaceId

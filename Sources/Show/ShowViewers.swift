@@ -425,6 +425,7 @@ final class ShowViewerController {
             let session = ShowViewerSession(caller: request.caller, source: request.source, origin: request.origin,
                                             fetcher: request.fetcher, callerTitle: callerTitle)
             if !request.byOperatorLink { session.noteShown() }
+            if session.origin.isRemote, !Self.recordFits(session) { return .failure(.refused(Reason.recordTooLarge)) }
             let check = ShowLoadCheck()
             Self.prepare(check, for: session)
             session.check = check
@@ -433,7 +434,13 @@ final class ShowViewerController {
             ShowViewerIndex.shared.insert(panel)
             registry.opened(panel: panel, caller: request.caller, sourceKey: request.source.key, at: Date())
             watchCaller(session)
-            writeMetadata(session)
+            // C11-719: a linked machine's viewer that cannot keep its show
+            // record would come back after a restart as an ordinary panel,
+            // outside its fence. It does not open.
+            guard writeMetadata(session) || !session.origin.isRemote else {
+                close(panels: [panel])
+                return .failure(.refused(Reason.recordTooLarge))
+            }
             startLoad(session)
             startPolling(session, initial: request.initialStat)
             return .success((ShowOpenOutcome(panel: panel, workspace: ws.id, kind: session.isMarkdown ? "markdown" : "browser",
@@ -628,15 +635,34 @@ final class ShowViewerController {
         }
     }
 
-    private func writeMetadata(_ session: ShowViewerSession) {
-        guard let panel = session.panelID, let workspace = session.workspaceID else { return }
+    /// Whether the viewer's show record (`show.source`) is stored. The bar
+    /// line is a write of its own, cut to the description's limit, so a long
+    /// address never costs the viewer its record (C11-719).
+    @discardableResult
+    private func writeMetadata(_ session: ShowViewerSession) -> Bool {
+        guard let panel = session.panelID, let workspace = session.workspaceID else { return false }
         let gone = callerState(session) == .gone
         let description = Self.barLine(callerTitle: session.callerTitle, updatedAt: session.updatedAt, address: session.address,
                                        callerGone: gone)
+        let stored = (try? PanelMetadataStore.shared.setMetadata(workspaceId: workspace, surfaceId: panel,
+            partial: [ShowSpec.metadataKey: session.metadataValue], mode: .merge, source: .explicit)) != nil
         _ = try? PanelMetadataStore.shared.setMetadata(workspaceId: workspace, surfaceId: panel,
-            partial: [ShowSpec.metadataKey: session.metadataValue, MetadataKey.description: description],
+            partial: [MetadataKey.description: String(description.prefix(Self.barLineLimit))],
             mode: .merge, source: .explicit)
         if let ws = AppDelegate.shared?.workspaceContainingPanel(panelId: panel)?.workspace { ws.objectWillChange.send() }
+        return stored
+    }
+
+    /// The reserved `description` key's limit, in characters.
+    static let barLineLimit = 2048
+
+    /// C11-719: whether a viewer's show record fits, with room to spare, in
+    /// a panel's metadata as stored and as saved for a restart.
+    static func recordFits(_ session: ShowViewerSession) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: [ShowSpec.metadataKey: session.metadataValue]) else {
+            return false
+        }
+        return data.count <= PanelMetadataStore.payloadCapBytes / 2
     }
 
     static func barLine(callerTitle: String, updatedAt: Date, address: URL, callerGone: Bool = false) -> String {
@@ -685,6 +711,10 @@ final class ShowViewerController {
         static var linkCallerGone: String {
             String(localized: "show.link.callerGone",
                    defaultValue: "c11 did not open this link: the agent that showed this file has closed.")
+        }
+        static var recordTooLarge: String {
+            String(localized: "show.open.recordTooLarge",
+                   defaultValue: "the show's details are too large for c11 to keep with its viewer")
         }
         static var linkNotOpened: String {
             String(localized: "show.link.notOpened", defaultValue: "c11 could not open this link in a fenced viewer.")
@@ -945,7 +975,7 @@ extension ShowViewerController {
     /// viewer of a linked machine's show. It opens as that machine's show
     /// would: the same preflight a shown URL passes (host names resolved off
     /// main), then a fenced browser viewer beside the agent that showed the
-    /// file, focused because the operator asked for it. It never reaches an
+    /// file, focused while the operator is still on that file. It never reaches an
     /// ordinary browser panel or another app. `refused` gets, on main, the
     /// line to show when it does not open.
     @discardableResult
@@ -971,7 +1001,13 @@ extension ShowViewerController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + ShowViewerController.backgroundLoadSeconds) { [weak check] in
                     check?.finish(ShowLoadResult(status: .timeout))
                 }
-                AppDelegate.shared?.workspaceContainingPanel(panelId: outcome.panel)?.workspace.focusPanel(outcome.panel)
+                // The preflight may take a moment: the new viewer takes focus
+                // only while the operator is still on the file they clicked
+                // in, so no keystroke lands in it unasked.
+                if AppDelegate.shared?.workspaceContainingPanel(panelId: panel)?.workspace.focusedPanelId == panel,
+                   let ws = AppDelegate.shared?.workspaceContainingPanel(panelId: outcome.panel)?.workspace {
+                    ws.focusPanel(outcome.panel)
+                }
             case .failure(.noCaller):
                 refused(Reason.linkCallerGone)
             case .failure(.refused(let reason)):
@@ -999,6 +1035,27 @@ enum ShowMarkdownLink: Equatable {
         case .web(let url): return .fencedViewer(url)
         case .markdown, .mailto, .blocked: return .refused
         }
+    }
+}
+
+/// C11-719: what keeps a viewer of a linked machine's show inside its fence
+/// beyond a click: its context menu hands nothing to the default browser or
+/// another app, and nothing dragged out of it lands in another web view.
+enum ShowFence {
+    /// A context menu item that hands the page's link or selection to the
+    /// default browser or another app.
+    static func handsOut(_ item: NSMenuItem) -> Bool {
+        let identifier = item.identifier?.rawValue ?? ""
+        if identifier == "WKMenuItemIdentifierSearchWeb" || identifier == "WKMenuItemIdentifierShareMenu" { return true }
+        let title = item.title.lowercased()
+        return title.hasPrefix("search with") || title == "share" || title.hasPrefix("share\u{2026}") || title.hasPrefix("share...")
+    }
+
+    /// Whether a drag's source is a viewer of a linked machine's show.
+    @MainActor static func isFenced(dragSource source: Any?) -> Bool {
+        if let web = source as? CmuxWebView { return web.refusesDefaultBrowser }
+        if let markdown = source as? MarkdownWKWebView { return markdown.showsLinkedMachine }
+        return false
     }
 }
 

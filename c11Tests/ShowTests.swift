@@ -2146,6 +2146,7 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
     private let windowId = UUID()
     private var tmp: URL!
     private var handedOut: [URL] = []
+    private var previousSystemOpen: ((URL) -> Bool)?
     private let studio = ShowOrigin.remote(machine: "studio", container: nil)
     private static let shownText = "# Notes\n\nSee [the guide](other.md).\n\n![chart](pic.png)\n"
 
@@ -2177,6 +2178,8 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
         try Data(Self.png).write(to: tmp.appendingPathComponent("pic.png"))
         try Data("# Local\n".utf8).write(to: tmp.appendingPathComponent("local.md"))
         handedOut = []
+        previousSystemOpen = BrowserExternalOpenGate.systemOpen
+        BrowserExternalOpenGate.systemOpen = { [weak self] url in self?.handedOut.append(url); return true }
     }
 
     override func tearDown() async throws {
@@ -2189,6 +2192,7 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
         ShowOwnAddresses.provider = nil
         ShowHostResolver.lookup = { ShowHostResolver.systemLookup($0) }
         AppDelegate.shared = previousDelegate
+        if let previousSystemOpen { BrowserExternalOpenGate.systemOpen = previousSystemOpen }
         try? FileManager.default.removeItem(at: tmp)
         try await super.tearDown()
     }
@@ -2352,5 +2356,148 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
             XCTAssertNil(notice(in: renderer.webView))
         }
         XCTAssertTrue(browsers.allSatisfy { $0.showViewer == nil })
+    }
+
+    // MARK: Every other way out of a linked machine's viewers
+
+    private func openShownPage(_ url: String = "https://docs.example.invalid/", origin: ShowOrigin? = nil) throws -> BrowserPanel {
+        let request = ShowOpenRequest(caller: caller, source: .url(url), origin: origin ?? studio, fetcher: nil, initialStat: nil)
+        guard case .success(let (outcome, _)) = ShowViewerController.shared.open(request) else {
+            throw NSError(domain: "ShowMarkdownLinkFenceTests", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "the page show did not open"])
+        }
+        return try XCTUnwrap(workspace.panels[outcome.panel] as? BrowserPanel)
+    }
+
+    private func ordinaryBrowser() throws -> BrowserPanel {
+        let pane = try XCTUnwrap(workspace.paneId(forPanelId: caller))
+        return try XCTUnwrap(workspace.newBrowserSurface(inPane: pane, url: nil, focus: false))
+    }
+
+    func testAViewerOfAPageOpensNoOtherAppFromANewPanelLink() throws {
+        let viewer = try openShownPage()
+        let before = workspace.panels.count
+        for link in ["mailto:someone@example.com", "ssh://studio", "facetime:someone@example.com"] {
+            clearNotice(in: viewer.webView)
+            viewer.openLinkInNewPanel(url: try XCTUnwrap(URL(string: link)))
+            XCTAssertEqual(handedOut, [], "\(link) reached another app from a linked machine's page")
+            XCTAssertEqual(workspace.panels.count, before, "\(link) opened a panel")
+            XCTAssertTrue(notice(in: viewer.webView)?.hasPrefix(refusedPrefix) == true,
+                          "\(link) was refused without a word: \(notice(in: viewer.webView) ?? "nothing shown")")
+        }
+        // A page on this Mac's own panel still composes mail as before.
+        let ordinary = try ordinaryBrowser()
+        ordinary.openLinkInNewPanel(url: try XCTUnwrap(URL(string: "mailto:someone@example.com")))
+        XCTAssertEqual(handedOut.map(\.absoluteString), ["mailto:someone@example.com"])
+    }
+
+    func testNothingCrossesTheFenceByDrag() throws {
+        let viewer = try XCTUnwrap(try openShownPage().webView as? CmuxWebView)
+        let (_, remoteRenderer) = try openShownMarkdown("/home/agent/notes.md")
+        let localViewer = try XCTUnwrap(try openShownPage("https://local.example.invalid/", origin: .local).webView as? CmuxWebView)
+        let ordinary = try XCTUnwrap(try ordinaryBrowser().webView as? CmuxWebView)
+        let other = try XCTUnwrap(try ordinaryBrowser().webView as? CmuxWebView)
+        let pane = try XCTUnwrap(workspace.paneId(forPanelId: caller))
+        let localFile = try XCTUnwrap(workspace.newMarkdownPanel(inPane: pane, filePath: tmp.appendingPathComponent("local.md").path,
+                                                                 focus: false))
+        // A linked machine's viewer takes nothing from outside its own page.
+        XCTAssertTrue(viewer.refusesDrop(from: nil), "a file from Finder reaches a linked machine's page")
+        XCTAssertTrue(viewer.refusesDrop(from: ordinary), "a link from another panel reaches a linked machine's page")
+        XCTAssertFalse(viewer.refusesDrop(from: viewer), "a drag within the page is the page's own")
+        // No web view takes what a linked machine's viewer lets go.
+        XCTAssertTrue(ordinary.refusesDrop(from: viewer), "a link dragged out of a linked machine's page opens in the operator's browser")
+        XCTAssertTrue(ordinary.refusesDrop(from: remoteRenderer.webView),
+                      "a link dragged out of a linked machine's markdown opens in the operator's browser")
+        // Everything else drags as before.
+        XCTAssertFalse(ordinary.refusesDrop(from: nil))
+        XCTAssertFalse(ordinary.refusesDrop(from: other))
+        XCTAssertFalse(ordinary.refusesDrop(from: localViewer))
+        XCTAssertFalse(ordinary.refusesDrop(from: localFile.ensureRenderer().webView))
+        XCTAssertFalse(localViewer.refusesDrop(from: nil))
+    }
+
+    private func menuOfEveryKind() -> NSMenu {
+        let menu = NSMenu()
+        for (title, identifier) in [("Search with Google", "WKMenuItemIdentifierSearchWeb"),
+                                    ("Share", "WKMenuItemIdentifierShareMenu"),
+                                    ("Look Up", "WKMenuItemIdentifierLookUp"),
+                                    ("Copy", "WKMenuItemIdentifierCopy")] {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.identifier = NSUserInterfaceItemIdentifier(identifier)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    func testAViewersContextMenuHandsNothingToAnotherApp() throws {
+        let viewer = try XCTUnwrap(try openShownPage().webView as? CmuxWebView)
+        let (_, remoteRenderer) = try openShownMarkdown("/home/agent/notes.md")
+        let ordinary = try XCTUnwrap(try ordinaryBrowser().webView as? CmuxWebView)
+        let pane = try XCTUnwrap(workspace.paneId(forPanelId: caller))
+        let localFile = try XCTUnwrap(workspace.newMarkdownPanel(inPane: pane, filePath: tmp.appendingPathComponent("local.md").path,
+                                                                 focus: false))
+        let fencedPage = menuOfEveryKind()
+        viewer.fenceContextMenu(fencedPage)
+        XCTAssertEqual(fencedPage.items.map(\.title), ["Look Up", "Copy"], "a linked machine's page menu hands a link to another app")
+        let fencedFile = menuOfEveryKind()
+        remoteRenderer.webView.pruneContextMenu(fencedFile)
+        XCTAssertEqual(fencedFile.items.map(\.title), ["Look Up", "Copy"], "a linked machine's markdown menu hands a link to another app")
+        let page = menuOfEveryKind()
+        ordinary.fenceContextMenu(page)
+        XCTAssertEqual(page.items.count, 4, "an ordinary page lost menu items")
+        let file = menuOfEveryKind()
+        localFile.ensureRenderer().webView.pruneContextMenu(file)
+        XCTAssertEqual(file.items.count, 4, "a markdown file of this Mac lost menu items")
+    }
+
+    func testALinkedMachinesViewerKeepsItsFenceAcrossARestart() throws {
+        // A long address once cost the viewer its show record, so it came
+        // back after a restart as an ordinary panel.
+        let (panel, _) = try openShownMarkdown("/home/agent/" + String(repeating: " ", count: 800) + "notes.md")
+        let stored = PanelMetadataStore.shared.getMetadata(workspaceId: workspace.id, surfaceId: panel.id).metadata
+        let restored = try XCTUnwrap(ShowViewerSession.restored(from: stored[ShowSpec.metadataKey]),
+                                     "the viewer's show record was not kept")
+        XCTAssertEqual(restored.origin, studio)
+        XCTAssertLessThanOrEqual((stored[MetadataKey.description] as? String)?.count ?? 0, ShowViewerController.barLineLimit)
+        // A record too large to keep is refused rather than opened unfenced.
+        let huge = ShowOpenRequest(caller: caller, source: .path("/" + String(repeating: "\u{1}", count: 4000)), origin: studio,
+                                   fetcher: FakeMarkdownMachine(Self.shownText), initialStat: nil)
+        let before = workspace.panels.count
+        XCTAssertEqual(ShowViewerController.shared.open(huge).map { _ in "opened" },
+                       .failure(.refused(ShowViewerController.Reason.recordTooLarge)))
+        XCTAssertEqual(workspace.panels.count, before)
+        // A show address that comes back without its record opens nothing from this Mac.
+        let lost = MarkdownPanel(workspaceId: workspace.id, filePath: "c11-show://studio" + escapingPath)
+        XCTAssertNil(lost.filePath, "a show address was read as a path on this Mac")
+        XCTAssertEqual(lost.content, "")
+    }
+
+    func testAPlanTakesNoLinkedMachinesPageOrFile() async throws {
+        let remotePage = try openShownPage("https://docs.example.invalid/plan")
+        _ = try openShownMarkdown(escapingPath)
+        let localPage = "https://local.example.invalid/plan"
+        let localViewer = try openShownPage(localPage, origin: .local)
+        await waitUntil { remotePage.currentURL != nil && localViewer.currentURL != nil }
+        XCTAssertNotNil(remotePage.currentURL, "the linked machine's page never started, so the plan proves nothing")
+        let pane = try XCTUnwrap(workspace.paneId(forPanelId: caller))
+        let localPath = tmp.appendingPathComponent("local.md").path
+        _ = try XCTUnwrap(workspace.newMarkdownPanel(inPane: pane, filePath: localPath, focus: false))
+        let surfaces = WorkspacePlanCapture.capture(workspace: workspace).plan.surfaces
+        XCTAssertFalse(surfaces.contains { $0.url == "https://docs.example.invalid/plan" },
+                       "a plan would reopen a linked machine's page in the operator's own browser")
+        XCTAssertFalse(surfaces.contains { ($0.filePath ?? "").lowercased().hasPrefix("c11-show:") },
+                       "a plan would read a linked machine's show address as a path on this Mac")
+        XCTAssertTrue(surfaces.contains { $0.filePath == localPath }, "a markdown file of this Mac left the plan")
+        XCTAssertTrue(surfaces.contains { $0.url == localPage }, "this Mac's own show left the plan")
+    }
+
+    func testALinkedMachinesMarkdownNavigatesNowhereOnThisMac() async throws {
+        let (panel, _) = try openShownMarkdown(escapingPath)
+        await waitUntil { panel.content == Self.shownText }
+        let outcome = await panel.navigate(to: tmp.appendingPathComponent("other.md"), fragment: nil, origin: .agentCLI)
+        XCTAssertEqual(outcome, .outsideScope)
+        XCTAssertEqual(panel.content, Self.shownText, "the viewer shows a file read from this Mac")
+        XCTAssertEqual(panel.defaultExternalAppName,
+                       String(localized: "markdown.reader.defaultApp", defaultValue: "default app"))
     }
 }

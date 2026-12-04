@@ -63,6 +63,8 @@ final class MarkdownWKWebView: WKWebView {
     var allowsPanelFocus = false
     var schemeHandler: MarkdownSchemeHandler?
     weak var renderer: MarkdownWebRenderer?
+    /// C11-719: the file is a linked machine's show; nothing in it leaves the fence.
+    var showsLinkedMachine = false
     var onShowPanelDetails: (() -> Void)?
     var onViewportSizeChange: ((NSSize) -> Void)?
     /// SwiftUI hosts that may show this web view; see `MarkdownWebViewContainer`.
@@ -77,10 +79,7 @@ final class MarkdownWKWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-
-        for item in Array(menu.items.reversed()) where Self.isBlockedContextMenuItem(item) {
-            menu.removeItem(item)
-        }
+        pruneContextMenu(menu)
 
         guard !menu.items.contains(where: { $0.action == #selector(showPanelDetails(_:)) }) else { return }
         if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
@@ -91,6 +90,15 @@ final class MarkdownWKWebView: WKWebView {
         )
         details.target = self
         menu.addItem(details)
+    }
+
+    /// Drops what the reader never offers, and for a linked machine's show
+    /// every item that hands a link or the selection to another app.
+    func pruneContextMenu(_ menu: NSMenu) {
+        for item in Array(menu.items.reversed())
+        where Self.isBlockedContextMenuItem(item) || (showsLinkedMachine && ShowFence.handsOut(item)) {
+            menu.removeItem(item)
+        }
     }
 
     private static func isBlockedContextMenuItem(_ item: NSMenuItem) -> Bool {
@@ -1071,6 +1079,7 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
         // C11-719: a linked machine's show opens no c11 panel link, as no other viewer of a show does.
         webView.panelLinkActivation = PanelLinkActivation(webView: webView, isMarkdownRenderer: true,
                                                           refusesPanelLinks: panel.remoteShowKey != nil)
+        webView.showsLinkedMachine = panel.remoteShowKey != nil
         webView.schemeHandler = scheme
         webView.allowsMagnification = false
         webView.allowsBackForwardNavigationGestures = false

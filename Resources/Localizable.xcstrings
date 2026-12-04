@@ -21732,6 +21732,53 @@
         }
       }
     },
+    "show.open.recordTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the show's details are too large for c11 to keep with its viewer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示の詳細が大きすぎるため、c11 はビューアと一緒に保持できません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "표시 정보가 너무 커서 c11이 뷰어와 함께 보관할 수 없습니다"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "сведения о показе слишком велики, чтобы c11 сохранил их вместе с окном просмотра"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "відомості про показ завеликі, щоб c11 зберіг їх разом із вʼювером"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此显示的详细信息过大，c11 无法随查看器保存"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此顯示的詳細資訊過大，c11 無法隨檢視器保存"
+          }
+        }
+      }
+    },
     "show.link.notOpened": {
       "extractionState": "manual",
       "localizations": {

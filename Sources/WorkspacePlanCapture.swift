@@ -256,13 +256,17 @@ enum WorkspacePlanCapture {
             return (requested?.isEmpty == false) ? requested : nil
         }
 
+        // C11-719: a linked machine's viewer is captured without its page or
+        // file. A plan builds ordinary panels, so either would reopen outside
+        // the show's fence: a page in the operator's own browser profile, or
+        // the show's address read as a path on this Mac.
         private func url(for panel: any Panel) -> String? {
-            guard let browser = panel as? BrowserPanel else { return nil }
+            guard let browser = panel as? BrowserPanel, browser.showViewer?.origin.isRemote != true else { return nil }
             return browser.currentURL?.absoluteString
         }
 
         private func filePath(for panel: any Panel) -> String? {
-            guard let markdown = panel as? MarkdownPanel else { return nil }
+            guard let markdown = panel as? MarkdownPanel, markdown.remoteShowKey == nil else { return nil }
             return markdown.filePath
         }
 

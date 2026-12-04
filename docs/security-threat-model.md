@@ -1073,8 +1073,11 @@ Default mode on a fresh install: `c11Only`. Its rule, for every command:
    so c11 could not answer it safely either). One that closed after that
    and before c11 read its pid has every command refused
    (`hc_caller_not_owned`, `stop=caller_unidentified`). Having closed,
-   neither could have read a reply. Each refusal writes one line to the
-   unified log (`hc.admission`), with no command text; a connection that
+   neither could have read a reply. A refusal writes one line to the
+   unified log (`hc.admission`), with no command text. In a burst the
+   first is written in full and the rest are counted, in at most one
+   summary line a second (`caller_unidentified: N more refused`), so a
+   flood cannot push c11's other lines out of the log. A connection that
    closed without sending anything writes none. A client that waits for
    its reply, or only shuts down its sending side, stays readable; c11's
    CLI and every sender in its shell integration wait.

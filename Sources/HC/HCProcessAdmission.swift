@@ -496,8 +496,71 @@ actor HCAdmissionEngine {
 }
 
 
+/// Keeps a flood of one kind of refusal from filling the log. The first
+/// refusal gets its own line; the ones that follow within `interval` are
+/// counted, and at most one summary line per `interval` reports the count.
+/// After a quiet `interval`, the next refusal gets its own line again.
+final class HCRefusalLogBurst: @unchecked Sendable {
+    private let lock = NSLock()
+    private let interval: TimeInterval
+    private let now: () -> TimeInterval
+    private let later: (TimeInterval, @escaping () -> Void) -> Void
+    private let summary: (Int) -> Void
+    private var lastLine = -TimeInterval.infinity
+    private var counted = 0
+    private var summaryScheduled = false
+
+    init(
+        interval: TimeInterval = 1,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        later: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: work)
+        },
+        summary: @escaping (Int) -> Void
+    ) {
+        self.interval = interval
+        self.now = now
+        self.later = later
+        self.summary = summary
+    }
+
+    /// Whether this refusal gets its own full line. One that does not is
+    /// counted toward the next summary line.
+    func takesFullLine() -> Bool {
+        lock.lock()
+        let time = now()
+        if !summaryScheduled, time - lastLine >= interval {
+            lastLine = time
+            lock.unlock()
+            return true
+        }
+        counted += 1
+        let schedule = !summaryScheduled
+        summaryScheduled = true
+        let delay = max(0, lastLine + interval - time)
+        lock.unlock()
+        if schedule { later(delay) { [weak self] in self?.writeSummary() } }
+        return false
+    }
+
+    private func writeSummary() {
+        lock.lock()
+        let count = counted
+        counted = 0
+        summaryScheduled = false
+        lastLine = now()
+        lock.unlock()
+        if count > 0 { summary(count) }
+    }
+}
+
 extension HCAdmissionCheck {
     private static let logger = Logger(subsystem: "com.stage11.c11", category: "hc.admission")
+    /// A caller c11 could not identify costs nothing to repeat, so its
+    /// refusals are the one kind a same-user process can produce at will.
+    private static let unidentifiedBurst = HCRefusalLogBurst { count in
+        HCAdmissionCheck.logger.log("caller_unidentified: \(count) more refused")
+    }
 
     func rejectionResponse(command: String, pid: Int32?) -> String? {
         guard decision != .admitted else { return nil }
@@ -509,9 +572,12 @@ extension HCAdmissionCheck {
         let why = (stop?.text ?? "stop=unknown") + (retryable ? (shard.map { " shard=s\($0.index)" } ?? "") : "")
         let ancestry = retryable ? "pending" : stop == .callerUnidentified ? "unreadable" : "no_live_local_root"
         // No command, environment, prompt or terminal contents enter this log.
-        // A caller c11 could not identify is kept on disk (`default`); the
-        // routine holds and refusals stay in memory (`info`).
-        Self.logger.log(level: stop == .callerUnidentified ? .default : .info, "gate \(retryable ? "pending" : "refused", privacy: .public) pid=\(pid ?? -1) ancestry=\(ancestry, privacy: .public) reason=\(decision.rawValue, privacy: .public) \(why, privacy: .public) generation=\(inventory?.revision.connectionGeneration ?? 0) seq=\(inventory?.revision.sequence ?? 0) trust=same_user_not_security_boundary")
+        // A caller c11 could not identify is kept on disk (`default`), a burst
+        // of them as one line and then a count; the routine holds and
+        // refusals stay in memory (`info`).
+        if stop != .callerUnidentified || Self.unidentifiedBurst.takesFullLine() {
+            Self.logger.log(level: stop == .callerUnidentified ? .default : .info, "gate \(retryable ? "pending" : "refused", privacy: .public) pid=\(pid ?? -1) ancestry=\(ancestry, privacy: .public) reason=\(decision.rawValue, privacy: .public) \(why, privacy: .public) generation=\(inventory?.revision.connectionGeneration ?? 0) seq=\(inventory?.revision.sequence ?? 0) trust=same_user_not_security_boundary")
+        }
         if let data = command.data(using: .utf8),
            let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            request["method"] is String {

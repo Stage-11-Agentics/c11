@@ -744,6 +744,41 @@ final class HCProcessAdmissionTests: XCTestCase {
     }
 }
 
+final class HCRefusalLogBurstTests: XCTestCase {
+    func testABurstOfRefusalsWritesOneFullLineThenACountedSummaryPerInterval() {
+        var clock: TimeInterval = 100
+        var scheduled: [(delay: TimeInterval, work: () -> Void)] = []
+        var summaries: [Int] = []
+        let burst = HCRefusalLogBurst(interval: 1, now: { clock },
+                                      later: { scheduled.append(($0, $1)) },
+                                      summary: { summaries.append($0) })
+
+        // 1,000 refusals at once: the first is written in full, the rest counted.
+        let full = (0..<1_000).filter { _ in burst.takesFullLine() }.count
+        XCTAssertEqual(full, 1)
+        XCTAssertEqual(summaries, [], "nothing more is written until the interval ends")
+        XCTAssertEqual(scheduled.map(\.delay), [1], "one summary is scheduled, for the end of the interval")
+
+        clock = 101
+        scheduled[0].work()
+        XCTAssertEqual(summaries, [999])
+
+        // The flood goes on: still no full line, and the next summary waits a full interval.
+        clock = 101.5
+        XCTAssertEqual((0..<10).filter { _ in burst.takesFullLine() }.count, 0)
+        XCTAssertEqual(scheduled.map(\.delay), [1, 0.5])
+        clock = 102
+        scheduled[1].work()
+        XCTAssertEqual(summaries, [999, 10])
+
+        // After a quiet interval, a refusal is news again.
+        clock = 103
+        XCTAssertTrue(burst.takesFullLine())
+        XCTAssertEqual(scheduled.count, 2)
+        XCTAssertEqual(summaries, [999, 10])
+    }
+}
+
 #if DEBUG
 @MainActor
 final class HCAdmissionSocketTests: XCTestCase {

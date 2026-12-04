@@ -875,3 +875,256 @@ extension MailboxPanelResolverTests {
         XCTAssertEqual(shellCanonical.deliveryEffective.source, .none)
     }
 }
+
+/// C11-586: a mailbox address names one open panel, and the mailbox identity
+/// an agent gave its panel follows that agent's conversation.
+final class MailboxIdentityTests: XCTestCase {
+    private let workspaceA = UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!
+    private let workspaceB = UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!
+    private let panelA = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
+    private let panelB = UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!
+    private let sessionA = "abc12345-ef67-890a-bcde-f0123456789a"
+    private let sessionB = "ddd11111-2222-3333-4444-555566667777"
+    private let address = MetadataKey.mailboxAddress
+
+    private func set(_ store: PanelMetadataStore, _ workspace: UUID, _ panel: UUID,
+                     _ values: [String: Any]) throws -> PanelMetadataStore.WriteResult {
+        try store.setMetadata(workspaceId: workspace, surfaceId: panel, partial: values, mode: .merge, source: .explicit)
+    }
+
+    private func values(_ store: PanelMetadataStore, _ workspace: UUID, _ panel: UUID) -> [String: Any] {
+        store.getMetadata(workspaceId: workspace, surfaceId: panel).metadata
+    }
+
+    /// A panel with an agent whose conversation is known, and the mailbox
+    /// identity that agent set.
+    private func seat(conversation: String = "abc12345-ef67-890a-bcde-f0123456789a")
+        async throws -> (ConversationStore, PanelMetadataStore) {
+        let metadata = PanelMetadataStore()
+        let store = ConversationStore()
+        await store.setIdentityMetadataForTesting(metadata)
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: conversation, source: .hook,
+                         cwd: "/Users/test/proj", capturedAt: Date(timeIntervalSince1970: 1_000))
+        _ = try set(metadata, workspaceA, panelA,
+                    [address: "captain", "mailbox.delivery": "stdin", "mailbox.role": "lead", "title": "Lead"])
+        return (store, metadata)
+    }
+
+    // MARK: One address, one open panel
+
+    /// The panel that sets an address last holds it. The panel that held it
+    /// before no longer does, in any workspace, and the reply names it.
+    func testThePanelThatSetsAnAddressLastIsItsOnlyHolder() throws {
+        let store = PanelMetadataStore()
+        let first = try set(store, workspaceA, panelA, [address: "captain", "mailbox.delivery": "stdin", "title": "Old seat"])
+        XCTAssertTrue(first.mailboxAddressTakenFrom.isEmpty)
+        let second = try set(store, workspaceB, panelB, [address: "captain"])
+        XCTAssertEqual(second.mailboxAddressTakenFrom,
+                       [PanelMetadataStore.MailboxAddressHolder(workspaceId: workspaceA, surfaceId: panelA, title: "Old seat")])
+        XCTAssertNil(values(store, workspaceA, panelA)[address], "the older panel no longer answers to it")
+        XCTAssertEqual(values(store, workspaceB, panelB)[address] as? String, "captain")
+        XCTAssertEqual(values(store, workspaceA, panelA)["mailbox.delivery"] as? String, "stdin", "only the address moves")
+    }
+
+    /// What a claim leaves alone: its own panel, another address, and a
+    /// role, which is the handle several panels may share.
+    func testAClaimTakesOnlyItsOwnAddressFromOtherPanels() throws {
+        let store = PanelMetadataStore()
+        _ = try set(store, workspaceA, panelA, [address: "captain", "mailbox.role": "reviewer"])
+        let again = try set(store, workspaceA, panelA, [address: "captain"])
+        XCTAssertTrue(again.mailboxAddressTakenFrom.isEmpty, "a panel does not take its address from itself")
+        let other = try set(store, workspaceA, panelB, [address: "mate", "mailbox.role": "reviewer"])
+        XCTAssertTrue(other.mailboxAddressTakenFrom.isEmpty)
+        XCTAssertEqual(values(store, workspaceA, panelA)[address] as? String, "captain")
+        XCTAssertEqual(values(store, workspaceA, panelA)["mailbox.role"] as? String, "reviewer")
+        XCTAssertEqual(values(store, workspaceA, panelB)["mailbox.role"] as? String, "reviewer")
+    }
+
+    /// A seat that declares its address again takes it back from a panel a
+    /// restore put it on, even though its own value did not change.
+    func testDeclaringAnAddressAgainTakesItFromAPanelARestorePutItOn() throws {
+        let store = PanelMetadataStore()
+        _ = try set(store, workspaceA, panelA, [address: "captain"])
+        store.restoreFromSnapshot(workspaceId: workspaceB, surfaceId: panelB, values: [address: "captain"], sources: [:])
+        XCTAssertEqual(values(store, workspaceA, panelA)[address] as? String, "captain", "a restore claims nothing")
+        let again = try set(store, workspaceA, panelA, [address: "captain"])
+        XCTAssertEqual(again.mailboxAddressTakenFrom.map(\.surfaceId), [panelB])
+        XCTAssertNil(values(store, workspaceB, panelB)[address])
+    }
+
+    // MARK: Another conversation in the panel
+
+    /// When another conversation reports in a panel, the mailbox identity on
+    /// it was the previous agent's. It is cleared; the new agent sets its own.
+    func testAnotherConversationInThePanelClearsThePreviousAgentsMailboxIdentity() async throws {
+        let (store, metadata) = try await seat()
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionB, source: .hook,
+                         capturedAt: Date(timeIntervalSince1970: 2_000))
+        let after = values(metadata, workspaceA, panelA)
+        XCTAssertNil(after[address])
+        XCTAssertNil(after["mailbox.delivery"])
+        XCTAssertNil(after["mailbox.role"])
+        XCTAssertEqual(after["title"] as? String, "Lead", "only mailbox identity is the agent's to lose")
+    }
+
+    /// The same conversation reporting again (a compaction, a resume) is the
+    /// same agent, and a scrape's guess at another id is not a report.
+    func testTheSameConversationAndAnInferredGuessLeaveMailboxIdentityAlone() async throws {
+        let (store, metadata) = try await seat()
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionA.uppercased(), source: .hook,
+                         cwd: "/Users/test/proj/sub", capturedAt: Date(timeIntervalSince1970: 2_000))
+        XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
+        func ref(_ id: String, via: CaptureSource, kind: String = "claude-code", placeholder: Bool = false,
+                 payload: [String: PersistedJSONValue]? = nil) -> ConversationRef {
+            ConversationRef(kind: kind, id: id, placeholder: placeholder, capturedVia: via, state: .alive, payload: payload)
+        }
+        let held = ref(sessionA, via: .hook)
+        XCTAssertEqual(MailboxIdentityTransition.between(held, ref(sessionB, via: .scrape)), .none)
+        XCTAssertEqual(MailboxIdentityTransition.between(nil, ref(sessionB, via: .hook)), .none,
+                       "a panel may be given its address before its first agent reports")
+        XCTAssertEqual(MailboxIdentityTransition.between(ref("claim-1", via: .wrapperClaim, placeholder: true), held), .none)
+        XCTAssertEqual(MailboxIdentityTransition.between(held, nil), .none)
+        // A launch boundary of the same kind may be the same conversation, resumed.
+        let codex = ref(sessionA, via: .runtimeEnv, kind: "codex")
+        let boundary = ref("claim-2", via: .wrapperClaim, kind: "codex", placeholder: true,
+                           payload: [ConversationLifecyclePayloadKey.invalidatedConversationID: .string(sessionA)])
+        XCTAssertEqual(MailboxIdentityTransition.between(codex, boundary), .none)
+        XCTAssertEqual(MailboxIdentityTransition.between(boundary, codex), .none)
+        XCTAssertEqual(MailboxIdentityTransition.between(boundary, ref(sessionB, via: .runtimeEnv, kind: "codex")),
+                       .newConversation(previous: sessionA, current: sessionB))
+        // Another kind of agent launched in the panel is never the same one.
+        XCTAssertEqual(MailboxIdentityTransition.between(held, boundary), .newConversation(previous: sessionA, current: nil))
+    }
+
+    /// A Claude the panel's agent runs from its shell tool is not the
+    /// panel's agent: its session is never reported as the panel's.
+    func testARunStartedByThePanelsAgentIsNotThePanelsConversation() {
+        func nested(_ environment: [String: String]) -> Bool {
+            ClaudeHookMapping.isRunUnderPanelAgent(environment: environment)
+        }
+        XCTAssertTrue(nested(["CMUX_CLAUDE_PID": "4242", "C11_AGENT_INTERACTIVE_PID": "4100"]))
+        XCTAssertFalse(nested(["CMUX_CLAUDE_PID": "4100", "C11_AGENT_INTERACTIVE_PID": "4100"]), "the agent itself")
+        XCTAssertFalse(nested(["CMUX_CLAUDE_PID": "4242"]), "a run in a plain shell")
+        XCTAssertFalse(nested(["C11_AGENT_INTERACTIVE_PID": "4100"]))
+        XCTAssertFalse(nested(["CMUX_CLAUDE_PID": "x", "C11_AGENT_INTERACTIVE_PID": "4100"]))
+    }
+
+    // MARK: A resume recovery skipped
+
+    /// Recovery did not resume the panel's conversation: no agent there
+    /// answers to its identity, so the panel stops answering to it. The
+    /// identity comes back when that same conversation reports there again.
+    func testASkippedResumeTakesMailboxIdentityOffThePanelUntilThatConversationReturns() async throws {
+        let (store, metadata) = try await seat()
+        let taken = await store.holdMailboxIdentity(surfaceId: panelA.uuidString, skippedConversationId: sessionA)
+        XCTAssertEqual(taken, [address: "captain", "mailbox.delivery": "stdin", "mailbox.role": "lead"])
+        let skipped = values(metadata, workspaceA, panelA)
+        XCTAssertNil(skipped[address], "a fresh agent in this panel must not inherit the address")
+        XCTAssertNil(skipped["mailbox.delivery"])
+        let held = await store.snapshot()[panelA.uuidString]?.heldMailboxIdentity
+        XCTAssertEqual(held?.id, sessionA)
+        XCTAssertEqual(held?.keys[address], "captain")
+
+        // A scrape that finds the session on disk is not the agent reporting.
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionA, source: .scrape,
+                         capturedAt: Date(timeIntervalSince1970: 2_500))
+        XCTAssertNil(values(metadata, workspaceA, panelA)[address])
+        // The operator resumes it in place; the resumed session reports.
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionA, source: .hook,
+                         capturedAt: Date(timeIntervalSince1970: 3_000))
+        let back = values(metadata, workspaceA, panelA)
+        XCTAssertEqual(back[address] as? String, "captain")
+        XCTAssertEqual(back["mailbox.delivery"] as? String, "stdin")
+        XCTAssertEqual(back["mailbox.role"] as? String, "lead")
+        let after = await store.snapshot()[panelA.uuidString]?.heldMailboxIdentity
+        XCTAssertNil(after)
+    }
+
+    /// The ticket's case: the skipped session is resumed by hand in another
+    /// panel and sets its address there. A fresh agent in the first panel
+    /// gets nothing, and the first panel never takes the address back.
+    func testAHeldAddressAnotherPanelClaimedNeverComesBack() async throws {
+        let (store, metadata) = try await seat()
+        await store.holdMailboxIdentity(surfaceId: panelA.uuidString, skippedConversationId: sessionA)
+        _ = try set(metadata, workspaceB, panelB, [address: "captain"])
+        // A fresh agent starts in the first panel.
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionB, source: .hook,
+                         capturedAt: Date(timeIntervalSince1970: 3_000))
+        XCTAssertNil(values(metadata, workspaceA, panelA)[address])
+        XCTAssertNil(values(metadata, workspaceA, panelA)["mailbox.delivery"])
+        let dropped = await store.snapshot()[panelA.uuidString]?.heldMailboxIdentity
+        XCTAssertNil(dropped, "that agent is not coming back to this panel")
+        XCTAssertEqual(values(metadata, workspaceB, panelB)[address] as? String, "captain")
+    }
+
+    /// The held conversation returns after another panel claimed its
+    /// address: the newer claim keeps the address, the rest goes back.
+    func testAReturningConversationDoesNotTakeAnAddressClaimedSince() async throws {
+        let (store, metadata) = try await seat()
+        await store.holdMailboxIdentity(surfaceId: panelA.uuidString, skippedConversationId: sessionA)
+        _ = try set(metadata, workspaceB, panelB, [address: "captain"])
+        _ = try set(metadata, workspaceA, panelA, ["mailbox.delivery": "silent"])
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionA, source: .hook,
+                         capturedAt: Date(timeIntervalSince1970: 3_000))
+        let back = values(metadata, workspaceA, panelA)
+        XCTAssertNil(back[address])
+        XCTAssertEqual(back["mailbox.delivery"] as? String, "silent", "a key set since stays as set")
+        XCTAssertEqual(back["mailbox.role"] as? String, "lead")
+        XCTAssertEqual(values(metadata, workspaceB, panelB)[address] as? String, "captain")
+    }
+
+    /// A skip decided for a conversation the panel no longer holds touches
+    /// nothing: the keys there now are the agent's that started since.
+    func testASkipForAConversationThePanelNoLongerHoldsTakesNothing() async throws {
+        let (store, metadata) = try await seat(conversation: sessionB)
+        let taken = await store.holdMailboxIdentity(surfaceId: panelA.uuidString, skippedConversationId: sessionA)
+        XCTAssertTrue(taken.isEmpty)
+        let unnamed = await store.holdMailboxIdentity(surfaceId: panelA.uuidString, skippedConversationId: nil)
+        XCTAssertTrue(unnamed.isEmpty)
+        XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
+    }
+
+    /// A panel with no conversation at all (a plain shell, an agent c11 does
+    /// not track) whose terminal ended: nothing there answers, so the keys go.
+    func testASkipOnAPanelWithNoConversationClearsItsMailboxIdentity() async throws {
+        let metadata = PanelMetadataStore()
+        let store = ConversationStore()
+        await store.setIdentityMetadataForTesting(metadata)
+        _ = try set(metadata, workspaceA, panelA, [address: "watcher", "mailbox.delivery": "stdin"])
+        await store.holdMailboxIdentity(surfaceId: panelA.uuidString, skippedConversationId: nil)
+        XCTAssertNil(values(metadata, workspaceA, panelA)[address])
+        let none = await store.snapshot()[panelA.uuidString]?.heldMailboxIdentity
+        XCTAssertNil(none)
+    }
+
+    /// Which settled host-end verdicts mean no agent is running the
+    /// conversation in the panel. `kept` means one is.
+    func testOnlyAVerdictThatLeavesNoAgentRunningGivesUpThePanelsIdentity() {
+        typealias Phase = HCHostEndStatus.Phase
+        for phase in [Phase.notResumed(reason: "x"), .failed(reason: "x"), .interrupted(reason: "x"), .noConversation] {
+            XCTAssertTrue(phase.leavesConversationNotRunning, "\(phase)")
+        }
+        for phase in [Phase.deciding, .queued, .starting, .resuming, .resumed, .kept(reason: "x")] {
+            XCTAssertFalse(phase.leavesConversationNotRunning, "\(phase)")
+        }
+    }
+
+    /// The held identity is saved with the panel's conversations, and an
+    /// older snapshot without it still loads.
+    func testHeldIdentityIsSavedWithThePanelAndOlderSnapshotsStillLoad() throws {
+        let ref = ConversationRef(kind: "claude-code", id: sessionA, capturedVia: .hook, state: .suspended)
+        var record = PanelConversations(active: ref, history: [])
+        record.heldMailboxIdentity = HeldMailboxIdentity(kind: "claude-code", id: sessionA, keys: [address: "captain"])
+        let data = try JSONEncoder().encode(record)
+        XCTAssertEqual(try JSONDecoder().decode(PanelConversations.self, from: data), record)
+        var older = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        older.removeValue(forKey: "heldMailboxIdentity")
+        var olderActive = try XCTUnwrap(older["active"] as? [String: Any])
+        olderActive.removeValue(forKey: "transcriptPath")
+        older["active"] = olderActive
+        let loaded = try JSONDecoder().decode(PanelConversations.self, from: JSONSerialization.data(withJSONObject: older))
+        XCTAssertNil(loaded.heldMailboxIdentity)
+        XCTAssertEqual(loaded.active?.id, sessionA)
+    }
+}
+

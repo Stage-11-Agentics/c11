@@ -95,6 +95,10 @@ struct ConversationRef: Codable, Sendable, Equatable {
     /// A SessionEnd observed while this exact conversation was live. Unlike
     /// generic `.unknown`, this can be ordered against hc's root end time.
     var sessionEndedAt: Date? = nil
+    /// C11-586: where the agent's own hook said this conversation's
+    /// transcript is. Recovery stats this file first: `cwd` only leads to a
+    /// transcript under the default config folder. Never read for its text.
+    var transcriptPath: String? = nil
 
     init(
         kind: String,
@@ -122,12 +126,30 @@ struct ConversationRef: Codable, Sendable, Equatable {
     }
 }
 
+/// C11-586: the mailbox identity (`mailbox.address` and the keys beside it)
+/// one conversation's agent gave its panel, kept while that conversation is
+/// not running there. It goes back to the panel only when that same
+/// conversation reports live in it again; any other agent sets its own.
+struct HeldMailboxIdentity: Codable, Sendable, Equatable {
+    var kind: String
+    var id: String
+    var keys: [String: String]
+
+    func belongs(to ref: ConversationRef) -> Bool {
+        !ref.placeholder && ref.kind == kind && ref.id.lowercased() == id.lowercased()
+    }
+}
+
 /// Surface ↔ Conversation mapping persisted on each `SessionPanelSnapshot`.
 /// v1 only ever populates `active`; `history` is written explicitly as an
 /// empty array (not omitted) so JSON output is stable across v1/v2.
 struct PanelConversations: Codable, Sendable, Equatable {
     var active: ConversationRef?
     var history: [ConversationRef]
+    /// C11-586: mailbox identity taken off the panel when recovery did not
+    /// resume the conversation that set it. Optional, so older snapshots
+    /// decode without it.
+    var heldMailboxIdentity: HeldMailboxIdentity? = nil
 
     init(active: ConversationRef? = nil, history: [ConversationRef] = []) {
         self.active = active
@@ -174,6 +196,26 @@ extension ConversationRef {
     }
 
     var isQuarantined: Bool { quarantineReason != nil }
+
+    /// The same exact conversation: both real ids, one kind, one id.
+    func isSameConversation(as other: ConversationRef) -> Bool {
+        !placeholder && !other.placeholder && !id.isEmpty && kind == other.kind
+            && id.lowercased() == other.id.lowercased()
+    }
+
+    /// C11-586: what a later report of the same conversation never changes.
+    ///
+    /// Claude files a transcript under the folder the session started in, for
+    /// the session's whole life, and a resume must start there. A later
+    /// report (a `compact` or `resume` SessionStart) carries the folder the
+    /// agent is working in now, which is not that folder once the agent has
+    /// changed directory. So the first folder known stays. The transcript
+    /// path a hook reports is built from that same current folder, so the
+    /// first one recorded stays too: it is the one closest to the start.
+    mutating func inheritFixedFacts(from known: ConversationRef) {
+        if kind == "claude-code", let start = known.cwd, !start.isEmpty { cwd = start }
+        if let recorded = known.transcriptPath { transcriptPath = recorded }
+    }
 
     /// Causal exact refs are the only refs allowed to resolve duplicate or
     /// same-cwd ownership. A quarantined causal claim remains causal evidence

@@ -26,17 +26,26 @@ final class ConversationCrashRecoveryTests: XCTestCase {
         /// C11H-196: directory names under `~/.claude/projects`, newest first.
         var projectDirs: [String] = []
         var prefixes: [String: String] = [:]
+        /// C11-586: project directory names under another Claude config
+        /// folder's `projects`, by that folder's path.
+        var otherProjectDirs: [String: [String]] = [:]
+        /// How many times a transcript's text was asked for.
+        private(set) var reads = 0
         init(home: String = "/Users/test") { self.home = URL(fileURLWithPath: home) }
         var homeDirectory: URL? { home }
         func fileExists(atPath path: String) -> Bool { existingPaths.contains(path) }
         func listDirectoryByMtime(_ d: URL, max: Int) -> [ConversationFilesystemEntry] {
-            guard d.standardizedFileURL.path == "/Users/test/.claude/projects" else { return [] }
-            return projectDirs.prefix(max).map {
+            let root = d.standardizedFileURL.path
+            let names = root == "/Users/test/.claude/projects" ? projectDirs : (otherProjectDirs[root] ?? [])
+            return names.prefix(max).map {
                 ConversationFilesystemEntry(url: d.appendingPathComponent($0, isDirectory: true), fileName: $0,
                                             mtime: Date(), size: 0)
             }
         }
-        func readSessionPrefix(atPath path: String, maxBytes: Int) -> String? { prefixes[path] }
+        func readSessionPrefix(atPath path: String, maxBytes: Int) -> String? {
+            reads += 1
+            return prefixes[path]
+        }
         func listSessionsRecursivelyByMtime(_ r: URL, extensionFilter: String, max: Int) -> [ConversationFilesystemEntry] {
             Array((recursiveEntries[r] ?? [])
                 .filter { $0.fileName.hasSuffix("." + extensionFilter) }
@@ -189,6 +198,148 @@ final class ConversationCrashRecoveryTests: XCTestCase {
         }
         XCTAssertTrue(command.text.hasPrefix("cd '\(cwd)' && "), command.text)
         XCTAssertTrue(command.text.contains("--resume '\(uuidA)'"), command.text)
+    }
+
+    // MARK: - C11-586: an agent that changed folder, then compacted
+
+    private let launchFolder = "/Users/test/proj"
+    private let driftedFolder = "/Users/test/proj/mobile/planning"
+
+    /// A session started in one folder whose agent later worked in a
+    /// subfolder. Claude files the transcript under the start folder for the
+    /// session's whole life; a `compact` SessionStart reports the subfolder.
+    private func storeAfterCompactFromSubfolder(surface: String) async -> ConversationStore {
+        let store = ConversationStore()
+        await store.push(surfaceId: surface, kind: "claude-code", id: uuidA, source: .hook, cwd: launchFolder,
+                         capturedAt: Date(timeIntervalSince1970: 1_000), state: .alive)
+        await store.push(surfaceId: surface, kind: "claude-code", id: uuidA, source: .hook, cwd: driftedFolder,
+                         capturedAt: Date(timeIntervalSince1970: 2_000), state: .alive)
+        return store
+    }
+
+    /// The loss C11-586 reported: recovery looked for the transcript under the
+    /// subfolder, missed it and refused the resume.
+    func testASessionThatCompactedInASubfolderIsStillFoundAndResumedFromItsStartFolder() async {
+        let store = await storeAfterCompactFromSubfolder(surface: "S1")
+        let fs = mockFS(present: [uuidA], cwd: launchFolder)
+        let slug = ClaudeCodeStrategy.projectSlug(forCwd: launchFolder)
+        fs.projectDirs = [slug]
+        fs.prefixes["/Users/test/.claude/projects/\(slug)/\(uuidA).jsonl"] = #"{"type":"user","cwd":"\#(launchFolder)"}"#
+        let verdicts = ConversationStore.crashTranscriptVerdicts(for: await store.snapshot(), registry: .v1, filesystem: fs)
+        await store.applyCrashTranscriptVerdicts(verdicts)
+        let active = await store.active(for: "S1")
+        XCTAssertEqual(active?.state, .suspended, active?.diagnosticReason ?? "")
+        guard let active, case .command(let command) = Workspace.resumeDecision(for: active, registry: .v1, mode: .dirty) else {
+            return XCTFail("a session whose transcript is on disk resumes")
+        }
+        XCTAssertTrue(command.text.hasPrefix("cd '\(launchFolder)' && "), command.text)
+        XCTAssertTrue(command.text.contains("--resume '\(uuidA)'"), command.text)
+    }
+
+    /// The folder a session started in is where its transcript lives and
+    /// where a resume must start. A later report of the same session from
+    /// another folder never replaces it.
+    func testALaterReportOfTheSameSessionNeverMovesItsStartFolder() async {
+        let store = await storeAfterCompactFromSubfolder(surface: "S1")
+        let active = await store.active(for: "S1")
+        XCTAssertEqual(active?.cwd, launchFolder)
+        guard let active, case .command(let command) = Workspace.resumeDecision(for: active, registry: .v1, mode: .clean) else {
+            return XCTFail("a live session resumes after a clean shutdown")
+        }
+        XCTAssertTrue(command.text.hasPrefix("cd '\(launchFolder)' && "), command.text)
+    }
+
+    /// With the start folder kept, recovery finds the transcript by one stat
+    /// and never opens it.
+    func testRecoveryStatsAndNeverReadsATranscriptWhoseStartFolderIsKnown() async {
+        let store = await storeAfterCompactFromSubfolder(surface: "S1")
+        let fs = mockFS(present: [uuidA], cwd: launchFolder)
+        fs.projectDirs = [ClaudeCodeStrategy.projectSlug(forCwd: launchFolder)]
+        let verdicts = ConversationStore.crashTranscriptVerdicts(for: await store.snapshot(), registry: .v1, filesystem: fs)
+        XCTAssertEqual(verdicts["S1"]?.exists, true)
+        XCTAssertEqual(fs.reads, 0, "the session id names the file; its text is never needed")
+    }
+
+    private let otherConfig = "/Volumes/work/claude-config"
+    private func transcript(in config: String, folder: String, id: String) -> String {
+        "\(config)/projects/\(ClaudeCodeStrategy.projectSlug(forCwd: folder))/\(id).jsonl"
+    }
+
+    /// A session under another Claude config folder (`CLAUDE_CONFIG_DIR`) is
+    /// not under `~/.claude/projects` at all. The hook says where its
+    /// transcript is, and recovery checks that file first.
+    func testATranscriptUnderAnotherConfigFolderIsFoundByItsReportedPath() async {
+        let reported = transcript(in: otherConfig, folder: launchFolder, id: uuidA)
+        let store = ConversationStore()
+        await store.push(surfaceId: "S1", kind: "claude-code", id: uuidA, source: .hook, cwd: nil,
+                         state: .alive, transcriptPath: reported)
+        let fs = MockFS()
+        fs.existingPaths = [reported]
+        let verdicts = ConversationStore.crashTranscriptVerdicts(for: await store.snapshot(), registry: .v1, filesystem: fs)
+        await store.applyCrashTranscriptVerdicts(verdicts)
+        let active = await store.active(for: "S1")
+        XCTAssertEqual(active?.transcriptPath, reported)
+        XCTAssertEqual(active?.state, .suspended, active?.diagnosticReason ?? "")
+    }
+
+    /// A report made from a folder the agent moved into names a file that
+    /// was never written. The session's file is then looked for by its id
+    /// beside the named one, in the same config folder, by stat alone.
+    func testAReportedPathThatWasNeverWrittenLeadsToTheSessionsFileBesideIt() async {
+        let written = transcript(in: otherConfig, folder: launchFolder, id: uuidA)
+        let named = transcript(in: otherConfig, folder: driftedFolder, id: uuidA)
+        let store = ConversationStore()
+        await store.push(surfaceId: "S1", kind: "claude-code", id: uuidA, source: .hook, cwd: driftedFolder,
+                         state: .alive, transcriptPath: named)
+        let fs = MockFS()
+        fs.existingPaths = [written]
+        fs.otherProjectDirs["\(otherConfig)/projects"] = [
+            ClaudeCodeStrategy.projectSlug(forCwd: "/Users/test/other"),
+            ClaudeCodeStrategy.projectSlug(forCwd: launchFolder),
+        ]
+        let ref = await store.active(for: "S1")
+        XCTAssertEqual(ref.flatMap { ClaudeCodeStrategy().transcriptExists(for: $0, filesystem: fs) }, true)
+        fs.existingPaths = []
+        XCTAssertEqual(ref.flatMap { ClaudeCodeStrategy().transcriptExists(for: $0, filesystem: fs) }, false)
+    }
+
+    /// The first transcript path a session reports is the one closest to its
+    /// start, so it stays; a later report from another folder names another.
+    func testTheFirstReportedTranscriptPathStays() async {
+        let first = transcript(in: otherConfig, folder: launchFolder, id: uuidA)
+        let later = transcript(in: otherConfig, folder: driftedFolder, id: uuidA)
+        let store = ConversationStore()
+        await store.push(surfaceId: "S1", kind: "claude-code", id: uuidA, source: .hook, cwd: launchFolder,
+                         capturedAt: Date(timeIntervalSince1970: 1_000), transcriptPath: first)
+        await store.push(surfaceId: "S1", kind: "claude-code", id: uuidA, source: .hook, cwd: driftedFolder,
+                         capturedAt: Date(timeIntervalSince1970: 2_000), transcriptPath: later)
+        await store.push(surfaceId: "S1", kind: "claude-code", id: uuidA, source: .hook, cwd: driftedFolder,
+                         capturedAt: Date(timeIntervalSince1970: 3_000))
+        let kept = await store.active(for: "S1")?.transcriptPath
+        XCTAssertEqual(kept, first)
+        // Another session in the panel starts from its own report.
+        await store.push(surfaceId: "S1", kind: "claude-code", id: uuidB, source: .hook, cwd: driftedFolder,
+                         capturedAt: Date(timeIntervalSince1970: 4_000))
+        let next = await store.active(for: "S1")
+        XCTAssertNil(next?.transcriptPath)
+        XCTAssertEqual(next?.cwd, driftedFolder)
+    }
+
+    /// A reported path is kept only when it can name this session's file:
+    /// absolute, `<session id>.jsonl`, a Claude session, no control bytes.
+    func testAReportedPathThatCannotNameTheSessionIsDropped() {
+        let good = transcript(in: otherConfig, folder: launchFolder, id: uuidA)
+        func accepted(_ path: String?, kind: String = "claude-code") -> String? {
+            ClaudeCodeStrategy.acceptedTranscriptPath(path, kind: kind, id: uuidA)
+        }
+        XCTAssertEqual(accepted(good), good)
+        XCTAssertEqual(accepted(good.replacingOccurrences(of: uuidA, with: uuidA.uppercased())) != nil, true)
+        XCTAssertNil(accepted(nil))
+        XCTAssertNil(accepted("projects/x/\(uuidA).jsonl"), "relative")
+        XCTAssertNil(accepted(transcript(in: otherConfig, folder: launchFolder, id: uuidB)), "another session's file")
+        XCTAssertNil(accepted("/etc/passwd"))
+        XCTAssertNil(accepted("/tmp/\u{1B}[2J/\(uuidA).jsonl"), "control bytes")
+        XCTAssertNil(accepted(good, kind: "codex"))
     }
 
     /// C11H-196 gate B: after a clean shutdown a kind that cannot be checked

@@ -372,6 +372,9 @@ extension TerminalController {
         }
         let cwd = v2String(params, "cwd")
         if let refusal = Self.v2ConversationCwdRefusal(cwd) { return refusal }
+        // C11-586: the hook's own word for where the transcript is. The store
+        // keeps it only when it can name this session's file.
+        let transcriptPath = v2String(params, "transcript_path")
         let reason = v2String(params, "diagnostic_reason")
         let displayedRoot = params["displayed_root"] as? Bool ?? false
         let displayedRouteState = v2String(params, "displayed_route_state")
@@ -620,7 +623,8 @@ extension TerminalController {
                 state: state,
                 diagnosticReason: reason,
                 payload: payload,
-                sessionEnded: stateRaw == "ended"
+                sessionEnded: stateRaw == "ended",
+                transcriptPath: transcriptPath
             )
         }
         guard case .some(let maybeRef) = storeResult else {
@@ -764,6 +768,11 @@ extension TerminalController {
             "can_resume": false,
             "history": surfaceConv.history.map { conversationRefAsDict($0) }
         ]
+        // C11-586: mailbox identity kept for a conversation recovery did not
+        // resume, with the conversation it belongs to.
+        if let held = surfaceConv.heldMailboxIdentity {
+            out["held_mailbox_identity"] = ["kind": held.kind, "id": held.id, "keys": held.keys]
+        }
         if let active = surfaceConv.active {
             out["active"] = conversationRefAsDict(active)
             let registry = ConversationStrategyRegistry.v1

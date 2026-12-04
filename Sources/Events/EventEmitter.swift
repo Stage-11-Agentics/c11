@@ -487,6 +487,36 @@ final class EventEmitter {
         emit(.metadataChanged, workspace: workspace, surface: surface, payload: payload)
     }
 
+    /// C11-586: why c11 itself moved one of a panel's mailbox identity keys.
+    enum MailboxIdentityReason: String {
+        /// Another panel set the same `mailbox.address`; the newest claim holds it.
+        case addressTaken = "mailbox_address_taken"
+        /// Recovery did not resume the panel's conversation; the keys are held with it.
+        case resumeSkipped = "mailbox_resume_skipped"
+        /// Another conversation reported in the panel; the keys were the previous agent's.
+        case newConversation = "mailbox_new_conversation"
+        /// The conversation the keys were held for reported in its panel again.
+        case conversationReturned = "mailbox_conversation_returned"
+    }
+
+    /// One `metadata.changed` per key c11 moved, so the log says which panel
+    /// stopped or started answering to what, and why. `otherPanel` is the
+    /// panel that took the address.
+    func emitMailboxIdentityMoved(workspace: UUID, surface: UUID, key: String, value: String?, prior: String?,
+                                  reason: MailboxIdentityReason, otherPanel: UUID? = nil, conversationId: String? = nil) {
+        var payload: [String: Any] = [
+            EventEnvelope.PayloadKey.scope: EventEnvelope.canonicalScope("surface"),
+            "key": key,
+            "source": MetadataSource.derived.rawValue,
+            "reason": reason.rawValue,
+        ]
+        if let value { payload["value"] = value }
+        if let prior { payload["prior"] = prior }
+        if let otherPanel { payload["by_panel_id"] = otherPanel.uuidString }
+        if let conversationId { payload["conversation_id"] = conversationId }
+        emit(.metadataChanged, workspace: workspace, surface: surface, payload: payload)
+    }
+
     /// Workspace changes include key names for opaque JSON, not copies of
     /// arbitrary agent payloads in activity history. Canonical display values
     /// are bounded by their write validators. There is no synthetic panel ID.

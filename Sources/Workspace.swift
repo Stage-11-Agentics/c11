@@ -763,6 +763,9 @@ extension Workspace {
         resumeDecisionCounts[panelId, default: 0] += 1
         if case .skip(let code, let reason) = decision {
             launchResumeOutcomes[panelId] = .skipped(code: code, reason: reason)
+            // C11-586: no agent in this panel answers to the mailbox identity
+            // the skipped conversation set. It is kept with that conversation.
+            ConversationStore.holdMailboxIdentityAfterSkippedResume(panelID: panelId, conversationId: conversationId)
         }
         EventEmitter.shared.emitConversationResumeDecision(
             workspace: id,

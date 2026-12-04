@@ -67,19 +67,25 @@ struct ClaudeCodeStrategy: ConversationStrategy {
     }
 
     /// Crash-recovery verification: stat the transcript Claude Code keeps at
-    /// `~/.claude/projects/<cwd-slug>/<session-id>.jsonl`. Stat only — the
-    /// transcript bytes are never opened (privacy contract).
+    /// `<config>/projects/<start-folder-slug>/<session-id>.jsonl`, where
+    /// `<config>` is `~/.claude` unless the agent ran under another config
+    /// folder. Stat only — the transcript bytes are never opened (privacy
+    /// contract).
+    ///
+    /// C11-586: the path the agent's own hook reported is checked first. It
+    /// is the only lead to a transcript outside `~/.claude`.
     ///
     /// C11H-196: a ref with no `cwd` (the SessionStart bridge captures only
     /// the id), or one whose cwd slug misses, is looked up by id in every
-    /// project directory. Only a missing HOME or an invalid id is "can't
-    /// tell" (`nil`); a session absent from every project is `false`.
+    /// project directory. Only a missing HOME with no reported path, or an
+    /// invalid id, is "can't tell" (`nil`); a session absent from every
+    /// project is `false`.
     func transcriptExists(
         for ref: ConversationRef,
         filesystem: ConversationFilesystem
     ) -> Bool? {
         guard isValidConversationUUID(ref.id) else { return nil }
-        switch Self.lookupTranscript(id: ref.id, cwd: ref.cwd, filesystem: filesystem) {
+        switch Self.lookupTranscript(for: ref, filesystem: filesystem) {
         case .found: return true
         case .missing: return false
         case .unavailable: return nil
@@ -95,7 +101,7 @@ struct ClaudeCodeStrategy: ConversationStrategy {
         filesystem: ConversationFilesystem
     ) -> String? {
         guard isValidConversationUUID(ref.id),
-              case .found(let path, let slug) = Self.lookupTranscript(id: ref.id, cwd: ref.cwd, filesystem: filesystem)
+              case .found(let path, let slug) = Self.lookupTranscript(for: ref, filesystem: filesystem)
         else { return nil }
         if let cwd = ref.cwd, !cwd.isEmpty, Self.projectSlug(forCwd: cwd) == slug { return nil }
         guard let head = filesystem.readSessionPrefix(atPath: path, maxBytes: Self.transcriptHeadMaxBytes) else {
@@ -109,7 +115,7 @@ struct ClaudeCodeStrategy: ConversationStrategy {
         filesystem: ConversationFilesystem
     ) -> Date? {
         guard isValidConversationUUID(ref.id),
-              case .found(let path, _) = Self.lookupTranscript(id: ref.id, cwd: ref.cwd, filesystem: filesystem)
+              case .found(let path, _) = Self.lookupTranscript(for: ref, filesystem: filesystem)
         else { return nil }
         return filesystem.modificationDate(atPath: path)
     }
@@ -125,21 +131,61 @@ struct ClaudeCodeStrategy: ConversationStrategy {
     /// first few records carry no cwd; the first message record does).
     static let transcriptHeadMaxBytes = 256 * 1024
 
-    static func lookupTranscript(id: String, cwd: String?, filesystem: ConversationFilesystem) -> TranscriptLookup {
-        guard let home = filesystem.homeDirectory else { return .unavailable }
-        let projects = home
-            .appendingPathComponent(".claude", isDirectory: true)
-            .appendingPathComponent("projects", isDirectory: true)
-        let fileName = "\(id).jsonl"
-        if let cwd, !cwd.isEmpty {
-            let slug = projectSlug(forCwd: cwd)
-            let path = projects.appendingPathComponent(slug, isDirectory: true)
-                .appendingPathComponent(fileName, isDirectory: false).path
-            if filesystem.fileExists(atPath: path) { return .found(path: path, projectSlug: slug) }
+    /// C11-586: a hook's `transcript_path`, kept only when it can name this
+    /// session's transcript: an absolute path with no control byte whose file
+    /// is `<id>.jsonl`. Anything else is dropped, never an error, so a hook
+    /// with an odd payload still reports its session.
+    static func acceptedTranscriptPath(_ path: String?, kind: String, id: String) -> String? {
+        guard kind == "claude-code", let path, path.hasPrefix("/"), path.utf8.count <= 4096,
+              !containsTerminalControlByte(path), isValidConversationUUID(id),
+              (path as NSString).lastPathComponent.lowercased() == "\(id.lowercased()).jsonl" else { return nil }
+        return path
+    }
+
+    /// The `projects` folder a reported transcript path sits in
+    /// (`<config>/projects/<slug>/<id>.jsonl`), or nil for any other shape.
+    static func projectsFolder(ofTranscriptPath path: String) -> URL? {
+        let projects = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
+        return projects.lastPathComponent == "projects" ? projects : nil
+    }
+
+    /// Stat only, in this order: the path the agent's hook reported; the
+    /// start folder's slug; then `<id>.jsonl` in every project folder. The
+    /// last two cover the reported path's own `projects` folder as well as
+    /// `~/.claude/projects`, so a session under another config folder that
+    /// was later resumed from a different folder is still found.
+    static func lookupTranscript(for ref: ConversationRef, filesystem: ConversationFilesystem) -> TranscriptLookup {
+        let id = ref.id
+        let reported = acceptedTranscriptPath(ref.transcriptPath, kind: ref.kind, id: id)
+        if let reported, filesystem.fileExists(atPath: reported) {
+            let slug = URL(fileURLWithPath: reported).deletingLastPathComponent().lastPathComponent
+            return .found(path: reported, projectSlug: slug)
         }
-        for entry in filesystem.listDirectoryByMtime(projects, max: Int.max) {
-            let path = entry.url.appendingPathComponent(fileName, isDirectory: false).path
-            if filesystem.fileExists(atPath: path) { return .found(path: path, projectSlug: entry.fileName) }
+        var roots: [URL] = []
+        if let reported, let projects = projectsFolder(ofTranscriptPath: reported) { roots.append(projects) }
+        if let home = filesystem.homeDirectory {
+            let projects = home
+                .appendingPathComponent(".claude", isDirectory: true)
+                .appendingPathComponent("projects", isDirectory: true)
+            if !roots.contains(where: { $0.standardizedFileURL.path == projects.standardizedFileURL.path }) {
+                roots.append(projects)
+            }
+        }
+        guard !roots.isEmpty else { return .unavailable }
+        let fileName = "\(id).jsonl"
+        if let cwd = ref.cwd, !cwd.isEmpty {
+            let slug = projectSlug(forCwd: cwd)
+            for projects in roots {
+                let path = projects.appendingPathComponent(slug, isDirectory: true)
+                    .appendingPathComponent(fileName, isDirectory: false).path
+                if filesystem.fileExists(atPath: path) { return .found(path: path, projectSlug: slug) }
+            }
+        }
+        for projects in roots {
+            for entry in filesystem.listDirectoryByMtime(projects, max: Int.max) {
+                let path = entry.url.appendingPathComponent(fileName, isDirectory: false).path
+                if filesystem.fileExists(atPath: path) { return .found(path: path, projectSlug: entry.fileName) }
+            }
         }
         return .missing
     }

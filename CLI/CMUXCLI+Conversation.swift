@@ -390,6 +390,12 @@ extension CMUXCLI {
         if !reason.isEmpty {
             print("reason: \(reason)")
         }
+        // C11-586: mailbox identity kept for a conversation that was not resumed.
+        if let held = response["held_mailbox_identity"] as? [String: Any],
+           let keys = held["keys"] as? [String: String], !keys.isEmpty {
+            let listed = keys.keys.sorted().map { "\($0)=\(HCCoreUtility.printable(keys[$0] ?? ""))" }
+            print("held mailbox identity (\(held["id"] as? String ?? "?")): \(listed.joined(separator: " "))")
+        }
     }
 
     func runConversationClear(

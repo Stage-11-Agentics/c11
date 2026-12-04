@@ -5296,7 +5296,7 @@ class TerminalController {
         var reasonsAny: [String: Any] = [:]
         for (k, v) in result.reasons { reasonsAny[k] = v }
         let windowId = v2ResolveWindowId(workspaceManager: workspaceManager)
-        return [
+        var payload: [String: Any] = [
             "workspace_id": workspaceId.uuidString,
             "workspace_ref": v2Ref(kind: .workspace, uuid: workspaceId),
             "surface_id": surfaceId.uuidString,
@@ -5308,6 +5308,19 @@ class TerminalController {
             "metadata": result.metadata,
             "metadata_sources": result.sources
         ]
+        // C11-586: this write took its mailbox address from other panels.
+        if !result.mailboxAddressTakenFrom.isEmpty {
+            payload["mailbox_address_taken_from"] = result.mailboxAddressTakenFrom.map { holder -> [String: Any] in
+                [
+                    "panel_id": holder.surfaceId.uuidString,
+                    "panel_ref": v2Ref(kind: .surface, uuid: holder.surfaceId),
+                    "workspace_id": holder.workspaceId.uuidString,
+                    "workspace_ref": v2Ref(kind: .workspace, uuid: holder.workspaceId),
+                    "title": v2OrNull(holder.title),
+                ]
+            }
+        }
+        return payload
     }
 
     // MARK: - V2 Pane Methods
@@ -5569,7 +5582,9 @@ class TerminalController {
             "captured_at": ref.capturedAt.timeIntervalSince1970,
             "captured_via": ref.capturedVia.rawValue,
             "state": ref.state.rawValue,
-            "diagnostic_reason": v2OrNull(ref.diagnosticReason)
+            "diagnostic_reason": v2OrNull(ref.diagnosticReason),
+            // C11-586: the file recovery stats first.
+            "transcript_path": v2OrNull(ref.transcriptPath)
         ]
     }
 

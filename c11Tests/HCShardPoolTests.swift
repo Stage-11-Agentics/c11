@@ -1600,6 +1600,49 @@ final class HCShardPoolTests: XCTestCase {
                        "capture reads the live terminal, not S0's dead one")
     }
 
+    /// A snapshot answers, and leaves the feed at, the merged view after every
+    /// shard is absorbed, also when the pool's observer absorbs a shard while
+    /// the snapshot's loop runs: a view built partway through the loop missed it.
+    func testASnapshotKeepsAShardTheObserverAbsorbedWhileItsLoopRan() async throws {
+        let shards = fakes()
+        let first = UUID(), second = UUID()
+        let placement = HCShardPlacement()
+        placement.seed(panel: first, home: 0)
+        placement.seed(panel: second, home: 1)
+        let pool = try makePool(shards, placement: placement)
+        _ = await settled(pool)
+        // Both shards change while the observer is held, so their deliveries wait.
+        pool.suspendObserverQueueForTesting()
+        let resumed = HCShardPoolTestFlag()
+        defer { if resumed.set() { pool.resumeObserverQueueForTesting() } }
+        let firstKey = await shards[0].seedLive(panel: first)
+        await shards[0].bind(first, firstKey)
+        let secondKey = await shards[1].seedLive(panel: second)
+        await shards[1].bind(second, secondKey)
+        // Once the loop has absorbed shard 0, the observer absorbs shard 1 before the loop reaches it.
+        pool.afterAbsorbForTesting = { index in
+            guard index == 0, resumed.set() else { return }
+            pool.resumeObserverQueueForTesting()
+            pool.drainObserverQueueForTesting()
+        }
+        let merged = await pool.snapshot()
+        pool.afterAbsorbForTesting = nil
+        XCTAssertTrue(resumed.isSet, "the observer ran inside the loop")
+        XCTAssertEqual(merged.panelBindings[first], firstKey)
+        XCTAssertEqual(merged.panelBindings[second], secondKey, "the snapshot holds the shard the observer absorbed")
+
+        let current = expectation(description: "the feed offers its current view")
+        current.assertForOverFulfill = false
+        let offered = HCShardPoolTestBox()
+        let observation = pool.observe(on: DispatchQueue(label: "shard-pool-feed-test")) { snapshot in
+            offered.keepFirst(snapshot)
+            current.fulfill()
+        }
+        defer { observation.cancel() }
+        await fulfillment(of: [current], timeout: 10)
+        XCTAssertEqual(offered.first?.panelBindings[second], secondKey, "the feed holds it too")
+    }
+
     /// 3: a saved session this app does not have is never guessed as S0; the
     /// panel stays unresolved until a shard reports its key's core.
     func testAnUnknownShardIsUnresolvedUntilAShardReportsIt() async throws {
@@ -2280,4 +2323,20 @@ private final class HCUnusableBox: @unchecked Sendable {
         get { lock.lock(); defer { lock.unlock() }; return stored }
         set { lock.lock(); stored = newValue; lock.unlock() }
     }
+}
+
+/// A one-way flag: `set()` is true only for its first caller.
+private final class HCShardPoolTestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() -> Bool { lock.lock(); defer { lock.unlock() }; defer { value = true }; return !value }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+/// The first snapshot a feed offered.
+private final class HCShardPoolTestBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var kept: HCInventorySnapshot?
+    func keepFirst(_ snapshot: HCInventorySnapshot) { lock.lock(); if kept == nil { kept = snapshot }; lock.unlock() }
+    var first: HCInventorySnapshot? { lock.lock(); defer { lock.unlock() }; return kept }
 }

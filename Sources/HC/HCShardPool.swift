@@ -342,6 +342,8 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
     private var lastGenerations: [Int: UInt64] = [:]
     private var mergedGeneration: UInt64 = 0
     private var mergedSequence: UInt64 = 0
+    /// The sequence of the merged view last given to `feed`.
+    private var publishedSequence: UInt64 = 0
     private var reconciling: [UUID: Task<Result<IntentScan, HCUnavailableReason>, Never>] = [:]
     private var reconciled: Set<UUID> = []
     private var announced: Set<Int> = []
@@ -384,6 +386,8 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
     /// C11H-356 test seam: returns once every delivery offered so far has been absorbed (a
     /// delivery the first pass queues runs before the second).
     func drainObserverQueueForTesting() { queue.sync {}; queue.sync {} }
+    /// Runs in a snapshot's or refresh's loop after each shard is absorbed, before the next.
+    var afterAbsorbForTesting: ((Int) -> Void)?
     #endif
 
     func shard(_ index: Int) -> HCShard? { byIndex[index] }
@@ -865,6 +869,16 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
         settleTargets(on: index)
         guard let merged else { return }
         announceStarted()
+        lock.lock(); publishLocked(merged); lock.unlock()
+    }
+
+    /// The observer and a snapshot's loop absorb and publish independently, and
+    /// the feed keeps whatever it was given last: an older merged view published
+    /// second would replace a newer one. Publishing under the lock, and only a
+    /// newer view, keeps the feed at the newest.
+    private func publishLocked(_ merged: HCInventorySnapshot) {
+        guard merged.revision.sequence > publishedSequence else { return }
+        publishedSequence = merged.revision.sequence
         feed.publish(merged)
     }
 
@@ -995,17 +1009,23 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
     }
 
     private func merged(after snapshots: [(Int, HCInventorySnapshot)]) -> HCInventorySnapshot {
-        var latest: HCInventorySnapshot?
+        var changed = false
         for (index, snapshot) in snapshots {
-            if let next = absorb(index, snapshot) { latest = next }
+            if absorb(index, snapshot) != nil { changed = true }
             settleTargets(on: index)
+            #if DEBUG
+            afterAbsorbForTesting?(index)
+            #endif
         }
         // Idempotent: a shard already absorbed by the observer is announced here too.
         announceStarted()
-        if let latest { feed.publish(latest); return latest }
+        // Built once every shard is absorbed: the observer can absorb a shard while
+        // this loop runs, and a view built partway through would leave it out.
         let homes = placement.allHomes()
         lock.lock(); defer { lock.unlock() }
-        return mergedLocked(homes: homes)
+        let merged = mergedLocked(homes: homes)
+        if changed { publishLocked(merged) }
+        return merged
     }
 
     func observe(on queue: DispatchQueue, handler: @escaping @Sendable (HCInventorySnapshot) -> Void) -> HCObservation {

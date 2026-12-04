@@ -635,20 +635,48 @@ enum HCMachineSetup {
         "umask 077; cd \"\(dir)\" && tar -xf \(kitArchiveName) && /bin/sh \"\(dir)/c11-atlas-relay.sh\" install --session \(session) --cli \"\(dir)/\(kitCLIPath)\""
     }
 
+    /// The bytes of the regular file at `url`, opened without following a
+    /// link at its name and without waiting on a FIFO.
+    static func plainFileBytes(_ url: URL, maxBytes: Int) throws -> Data {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw HCRemoteArtifactError.cacheFailed(name: url.lastPathComponent, reason: "not a plain file (errno \(errno))")
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), Int(info.st_size) <= maxBytes else {
+            throw HCRemoteArtifactError.cacheFailed(name: url.lastPathComponent, reason: "not a plain file")
+        }
+        return try handle.readToEnd() ?? Data()
+    }
+
     /// C11H-392 (Astra 1 on #384): the relay kit's payload, laid out under
     /// `root` as the app the installer reads around `--cli` (`kit_plan`): the
     /// CLI for that machine, and from this app its Info.plist, its Claude
     /// wrapper with the agent note, and the bundled c11 skill. With the CLI
     /// alone a fresh kit has no `bin/claude`, so Claude there runs without
     /// c11's wrapper, its Stop mail drain and its launch note. A part this app
-    /// lacks is left out, as before. Returns the payload's CLI.
-    static func layOutKit(contents: URL?, cli: URL, at root: URL) throws -> URL {
+    /// lacks is left out, as before. Returns the payload's CLI. A CLI from
+    /// c11's cache comes by its path, so with `cliSHA256` it is read once as
+    /// a plain file, and only bytes that hash to it are laid out (C11-716).
+    static func layOutKit(contents: URL?, cli: URL, cliSHA256: String? = nil, at root: URL) throws -> URL {
         let files = FileManager.default
         let kit = root.appendingPathComponent("kit/Contents", isDirectory: true)
         let bin = kit.appendingPathComponent("Resources/bin", isDirectory: true)
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
         let kitCLI = bin.appendingPathComponent("c11")
-        try files.copyItem(at: cli, to: kitCLI)
+        if let cliSHA256 {
+            // Read once, as a plain file and never through a link; those
+            // bytes are hashed and those bytes are sent.
+            let bytes = try plainFileBytes(cli, maxBytes: HCRemoteArtifactStore.maximumBytes)
+            let found = HCRemoteArtifactStore.sha256(bytes)
+            guard found == cliSHA256.lowercased() else {
+                throw HCRemoteArtifactError.hashMismatch(name: "c11", found: found, expected: cliSHA256)
+            }
+            try bytes.write(to: kitCLI)
+        } else {
+            try files.copyItem(at: cli, to: kitCLI)
+        }
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: kitCLI.path)
         guard let contents else { return kitCLI }
         let plist = contents.appendingPathComponent("Info.plist")
@@ -810,7 +838,7 @@ struct HCMachineSetupLinuxFiles: Sendable {
 
     /// The hc and CLI files for `platform`, each already checked against its hash.
     func resolve(platform: String, pinVersion: String, host: String)
-        -> Result<(hc: URL, sha256: String, cli: URL), HCMachineSetupFailure> {
+        -> Result<(hc: URL, sha256: String, cli: URL, cliSHA256: String), HCMachineSetupFailure> {
         guard let hc = manifest?.artifact(platform: platform, name: "herdr-core"), hc.version == pinVersion,
               let cli = manifest?.artifact(platform: platform, name: "c11") else { return .failure(.linuxFilesMissing(host)) }
         func get(_ artifact: HCRemoteArtifact) -> Result<URL, HCMachineSetupFailure> {
@@ -826,7 +854,7 @@ struct HCMachineSetupLinuxFiles: Sendable {
                 return .failure(.linuxFilesMissing(host))
             }
         }
-        return get(hc).flatMap { hcURL in get(cli).map { (hc: hcURL, sha256: hc.sha256, cli: $0) } }
+        return get(hc).flatMap { hcURL in get(cli).map { (hc: hcURL, sha256: hc.sha256, cli: $0, cliSHA256: cli.sha256) } }
     }
 }
 
@@ -996,6 +1024,7 @@ struct HCMachineSetupFlow: Sendable {
         // machine's come from c11's cache, an operator's folder or the release,
         // and are got before anything is written there.
         let hcFile: URL, expected: String, cliFile: URL
+        var cliSHA256: String?
         switch platform {
         case .macArm64:
             (hcFile, expected, cliFile) = (configuration.executableURL, pin.executableSHA256.lowercased(), resources.cli)
@@ -1005,7 +1034,9 @@ struct HCMachineSetupFlow: Sendable {
             guard let linuxFiles else { return fail(.install, .linuxFilesMissing(host)) }
             switch linuxFiles.resolve(platform: platform.artifactPlatform, pinVersion: pin.version, host: host) {
             case .failure(let failure): return fail(.install, failure)
-            case .success(let files): (hcFile, expected, cliFile) = (files.hc, files.sha256.lowercased(), files.cli)
+            case .success(let files):
+                (hcFile, expected, cliFile) = (files.hc, files.sha256.lowercased(), files.cli)
+                cliSHA256 = files.cliSHA256
             }
         }
 
@@ -1139,7 +1170,11 @@ struct HCMachineSetupFlow: Sendable {
         let kitRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("c11-kit-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: kitRoot) }
-        do { _ = try HCMachineSetup.layOutKit(contents: resources.kitContents, cli: cliFile, at: kitRoot) } catch {
+        do {
+            _ = try HCMachineSetup.layOutKit(contents: resources.kitContents, cli: cliFile, cliSHA256: cliSHA256, at: kitRoot)
+        } catch HCRemoteArtifactError.hashMismatch(let name, let found, let expected) {
+            return failLinked(.relay, .linuxFileMismatch(name: name, found: found, expected: expected))
+        } catch {
             return failLinked(.relay, .relayFailed(host, error.localizedDescription))
         }
         let archive = kitRoot.appendingPathComponent(HCMachineSetup.kitArchiveName)

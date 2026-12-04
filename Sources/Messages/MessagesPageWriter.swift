@@ -396,10 +396,10 @@ final class MessagesPageWriter {
         let pageURL = MessagesPageLayout.pageURL(state: stateURL)
         // The store rule (C11-715): 0700 when it is c11's folder; through the
         // user's link only to a folder only they can write to, whose mode c11
-        // leaves alone. The page is 0600 and replaced by a rename, never
-        // written through a link.
-        try PrivateFileWriter.ensurePrivateStoreDirectory(at: directory, storeRoot: directory)
-        try PrivateFileWriter.write(Data(html.utf8), to: pageURL)
+        // leaves alone. The page is 0600 and replaced by a rename in the
+        // folder checked, never written through a link (C11-716).
+        try PrivateFileWriter.storeFolderForWriting(directory, storeRoot: directory)
+            .write(Data(html.utf8), named: pageURL.lastPathComponent)
         NotificationCenter.default.post(
             name: Self.pageDidWriteNotification,
             object: pageURL

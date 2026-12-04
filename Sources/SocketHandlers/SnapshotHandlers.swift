@@ -308,6 +308,10 @@ extension TerminalController {
                 )
             }
         }
+        options = WorkspaceSnapshotConverter.restoreOptions(options, for: envelope)
+        if let warning = WorkspaceSnapshotConverter.commandsWithheldWarning(for: envelope) {
+            preApplyWarnings.append(warning)
+        }
 
         // In-place restore (I2): resolve the target workspace UUID either
         // from the `target_workspace_id` param or from the focus-policy
@@ -477,6 +481,10 @@ extension TerminalController {
                 ])
                 continue
             }
+            let options = WorkspaceSnapshotConverter.restoreOptions(optionsTemplate, for: envelope)
+            if let warning = WorkspaceSnapshotConverter.commandsWithheldWarning(for: envelope) {
+                preApplyWarnings.append(warning)
+            }
             let planResult = WorkspaceSnapshotConverter.applyPlan(from: envelope)
             let plan: WorkspaceApplyPlan
             switch planResult {
@@ -514,7 +522,7 @@ extension TerminalController {
                         self?.v2EnsureHandleRef(kind: .pane, uuid: uuid) ?? "area:\(uuid.uuidString)"
                     }
                 )
-                result = WorkspaceLayoutExecutor.apply(plan, options: optionsTemplate, dependencies: deps)
+                result = WorkspaceLayoutExecutor.apply(plan, options: options, dependencies: deps)
             }
             guard let applyResult = result else {
                 workspaceResults.append([

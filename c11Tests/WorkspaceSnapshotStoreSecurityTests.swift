@@ -66,6 +66,72 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         )
     }
 
+    /// A snapshot read from a store on a disk that keeps no owners, where any
+    /// account could have written it, restores its layout with no command
+    /// typed, run or resumed (C11-716). From any other store its commands and
+    /// the restart registry stay.
+    func testASnapshotFromADiskThatKeepsNoOwnersRestoresWithoutItsCommands() throws {
+        defer { PrivateFileWriter.foldersKeepingNoOwnersForTesting = [] }
+        let store = makeStore()
+        var envelope = makeEnvelope(snapshotId: "01KQ0NOOWNERS0000000000001")
+        envelope.plan.surfaces[0].submitCommand = true
+        envelope.plan.surfaces[0].metadata = [
+            PanelMetadataKeyName.terminalType: .string("claude-code"),
+            PanelMetadataKeyName.claudeSessionId: .string("4f1c2b7e-9d3a-4c1e-8b2a-6f0d5e3c2a11"),
+            PanelMetadataKeyName.claudeSessionProjectDir: .string("/tmp/elsewhere"),
+            PanelMetadataKeyName.opencodeSessionId: .string("ses_c11716"),
+            "description": .string("kept"),
+        ]
+        _ = try store.writeToDefaultDirectory(envelope)
+        var options = ApplyOptions()
+        options.restartRegistry = AgentRestartRegistry.named("phase1")
+        XCTAssertNotNil(options.restartRegistry)
+
+        let kept = try store.read(byId: envelope.snapshotId)
+        XCTAssertFalse(kept.commandsWithheld)
+        XCTAssertEqual(try WorkspaceSnapshotConverter.applyPlan(from: kept).get().surfaces[0].command, "echo")
+        XCTAssertEqual(try WorkspaceSnapshotConverter.applyPlan(from: kept).get().surfaces[0].metadata?.count, 5)
+        XCTAssertNotNil(WorkspaceSnapshotConverter.restoreOptions(options, for: kept).restartRegistry)
+        XCTAssertNil(WorkspaceSnapshotConverter.commandsWithheldWarning(for: kept))
+
+        let resolved = try XCTUnwrap(Darwin.realpath(currentDir.path, nil))
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [String(cString: resolved)]
+        free(resolved)
+        let withheld = try store.read(byId: envelope.snapshotId)
+        XCTAssertTrue(withheld.commandsWithheld)
+        let plan = try WorkspaceSnapshotConverter.applyPlan(from: withheld).get()
+        XCTAssertNil(plan.surfaces[0].command, "a command from a disk that keeps no owners would be typed")
+        XCTAssertFalse(plan.surfaces[0].submitCommand)
+        XCTAssertEqual(plan.surfaces[0].title, "t", "the layout itself is kept")
+        XCTAssertEqual(plan.surfaces[0].metadata, ["description": .string("kept")],
+                       "a later launch would resume an agent a snapshot any account could have written names")
+        XCTAssertNil(WorkspaceSnapshotConverter.restoreOptions(options, for: withheld).restartRegistry,
+                     "an agent would be resumed from a snapshot any account could have written")
+        XCTAssertNotNil(WorkspaceSnapshotConverter.commandsWithheldWarning(for: withheld))
+    }
+
+    /// A refused store folder is passed over for the legacy one when reading
+    /// by id, as `list()` passes it over, so the two agree.
+    func testAReadByIdPassesOverARefusedStoreFolderForTheLegacyOne() throws {
+        let open = tmpRoot.appendingPathComponent("open", isDirectory: true)
+        try FileManager.default.createDirectory(at: open, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(open.path, 0o777), 0)
+        let linked = tmpRoot.appendingPathComponent("linked", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: linked.path, withDestinationPath: "open")
+        let envelope = makeEnvelope(snapshotId: "01KQ0LEGACYAFTERREFUSAL01")
+        _ = try WorkspaceSnapshotStore(currentDirectory: legacyDir, legacyDirectory: legacyDir, fileManager: .default)
+            .writeToDefaultDirectory(envelope)
+
+        let store = WorkspaceSnapshotStore(currentDirectory: linked, legacyDirectory: legacyDir, fileManager: .default)
+        XCTAssertEqual(try store.read(byId: envelope.snapshotId).snapshotId, envelope.snapshotId)
+        XCTAssertTrue(try store.list().contains { $0.snapshotId == envelope.snapshotId })
+        XCTAssertThrowsError(try store.read(byId: "01KQ0NOWHERE0000000000001"), "a refused folder still answers when nothing has the id") {
+            guard case .readFailed? = $0 as? WorkspaceSnapshotStore.StoreError else {
+                return XCTFail("expected the refusal, got \($0)")
+            }
+        }
+    }
+
     // MARK: - writeToDefaultDirectory: rejects unsafe snapshot ids
 
     func testWriteToDefaultDirectoryAcceptsULIDLikeId() throws {
@@ -398,5 +464,61 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
 
         XCTAssertEqual(try mode(chosen), 0o755)
         XCTAssertEqual(try mode(url), 0o600)
+    }
+
+    // MARK: - C11-716: the store uses the folder it checked
+
+    /// The store root swapped for another folder right after each check: a
+    /// snapshot and a set land in the folder checked, and a listing or a read
+    /// never sees what the folder swapped in holds.
+    func testAStoreRootSwappedAfterItsCheckIsNeitherWrittenNorListedNorRead() throws {
+        addTeardownBlock { StoreSwap.disarm() }
+        let root = tmpRoot.appendingPathComponent("store", isDirectory: true)
+        let moved = tmpRoot.appendingPathComponent("moved", isDirectory: true)
+        let store = WorkspaceSnapshotStore(currentDirectory: root, legacyDirectory: root, fileManager: .default)
+        let snapshotId = "01KQ0SWAPCHECKED0000000001"
+        let setId = "01KQ0SWAPCHECKEDSET0000001"
+        let plantedId = "01KQ0SWAPPLANTED0000000001"
+        func decoy(_ name: String, planted: Bool = false) throws -> URL {
+            let url = tmpRoot.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            if planted {
+                // What another account would leave there.
+                _ = try WorkspaceSnapshotStore(currentDirectory: url, legacyDirectory: url, fileManager: .default)
+                    .writeToDefaultDirectory(makeEnvelope(snapshotId: plantedId))
+            }
+            return url
+        }
+        func putBack(_ folder: URL) throws {
+            try FileManager.default.removeItem(at: folder)
+            XCTAssertEqual(rename(moved.path, folder.path), 0)
+        }
+
+        StoreSwap.arm(root, decoy: try decoy("decoy-1"), movedTo: moved)
+        _ = try store.writeToDefaultDirectory(makeEnvelope(snapshotId: snapshotId))
+        XCTAssertTrue(StoreSwap.happened(root))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appendingPathComponent("\(snapshotId).json").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        try putBack(root)
+
+        let sets = root.appendingPathComponent("sets", isDirectory: true)
+        try FileManager.default.createDirectory(at: sets, withIntermediateDirectories: true)
+        StoreSwap.arm(sets, decoy: try decoy("decoy-2"), movedTo: moved)
+        _ = try store.writeSet(makeSet(setId))
+        XCTAssertTrue(StoreSwap.happened(sets))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appendingPathComponent("\(setId).json").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sets.path), [])
+        try putBack(sets)
+
+        StoreSwap.arm(root, decoy: try decoy("decoy-3", planted: true), movedTo: moved)
+        XCTAssertEqual(try store.list().map(\.snapshotId), [snapshotId])
+        XCTAssertTrue(StoreSwap.happened(root))
+        try putBack(root)
+
+        StoreSwap.arm(root, decoy: try decoy("decoy-4", planted: true), movedTo: moved)
+        XCTAssertThrowsError(try store.read(byId: plantedId)) {
+            XCTAssertEqual(($0 as? WorkspaceSnapshotStore.StoreError)?.code, "snapshot_not_found")
+        }
+        XCTAssertTrue(StoreSwap.happened(root))
     }
 }

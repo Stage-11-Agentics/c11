@@ -49,6 +49,10 @@ struct WorkspaceSnapshotFile: Codable, Sendable, Equatable {
     /// The captured workspace, expressed as a `WorkspaceApplyPlan` that the
     /// executor can apply verbatim on restore.
     var plan: WorkspaceApplyPlan
+    /// Set when the snapshot was read from a disk that keeps no owners, where
+    /// any account could have written it: it is restored with no command
+    /// typed, run or resumed (C11-716). Never written to a file.
+    var commandsWithheld = false
 
     enum Origin: String, Codable, Sendable, Equatable {
         case manual

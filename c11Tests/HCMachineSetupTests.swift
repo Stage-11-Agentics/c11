@@ -1644,6 +1644,41 @@ final class HCRemoteArtifactTests: XCTestCase {
         XCTAssertEqual(served.asked.count, before, "an imported file needs no fetch")
     }
 
+    /// The Linux CLI reaches the kit from c11's cache by its path, so the
+    /// copy laid out must hash to its pin: a file put at that path after the
+    /// cache was checked is never sent (C11-716).
+    func testTheKitSendsOnlyACLIThatHashesToItsPin() throws {
+        let cli = tmp.appendingPathComponent("cached-c11")
+        try cliBytes.write(to: cli)
+        let pin = HCRemoteArtifactStore.sha256(cliBytes)
+        let laidOut = try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                   at: tmp.appendingPathComponent("kit-pinned"))
+        XCTAssertEqual(try Data(contentsOf: laidOut), cliBytes)
+
+        try Data("planted".utf8).write(to: cli)
+        XCTAssertThrowsError(try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                          at: tmp.appendingPathComponent("kit-planted"))) { error in
+            guard case HCRemoteArtifactError.hashMismatch(let name, _, let expected) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(name, "c11")
+            XCTAssertEqual(expected, pin)
+        }
+
+        // A link at the cached name, even to the right bytes, is never sent
+        // as a link, and a FIFO there never makes setup wait.
+        let right = tmp.appendingPathComponent("right-bytes")
+        try cliBytes.write(to: right)
+        try FileManager.default.removeItem(at: cli)
+        try FileManager.default.createSymbolicLink(at: cli, withDestinationURL: right)
+        XCTAssertThrowsError(try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                          at: tmp.appendingPathComponent("kit-link")))
+        try FileManager.default.removeItem(at: cli)
+        XCTAssertEqual(mkfifo(cli.path, 0o600), 0)
+        XCTAssertThrowsError(try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                          at: tmp.appendingPathComponent("kit-fifo")))
+    }
+
     /// The setup flow names the folder when it holds no match.
     func testAnImportFolderWithNoMatchIsANamedSetupFailure() throws {
         let manifest = try XCTUnwrap(HCRemoteArtifactManifest.parse(try manifestData([entry("herdr-core", hcBytes), entry("c11", cliBytes)])))
@@ -1665,6 +1700,37 @@ final class HCRemoteArtifactTests: XCTestCase {
         XCTAssertEqual(served.asked, [URL(string: "http://127.0.0.1:8392/assets/c11-linux-x86_64")!])
         XCTAssertNil(HCRemoteArtifactStore.overrideBase([HCRemoteArtifactStore.overrideVariable: "file:///tmp/assets"]))
         XCTAssertNil(HCRemoteArtifactStore.overrideBase([:]))
+    }
+
+    /// C11-716: the cache folder swapped for another right after its check.
+    /// A download lands in the folder checked, never the one swapped in, and
+    /// a copy waiting in a folder swapped in before a read is never used.
+    func testACacheFolderSwappedAfterItsCheckIsNeitherWrittenNorUsed() throws {
+        addTeardownBlock { StoreSwap.disarm() }
+        let c11 = try artifact("c11", cliBytes)
+        let served = Served(cliBytes, dir: tmp)
+        let folder = store(served).cachedURL(c11).deletingLastPathComponent()
+        let decoy = tmp.appendingPathComponent("decoy", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoy, withIntermediateDirectories: true)
+        let moved = tmp.appendingPathComponent("moved", isDirectory: true)
+        StoreSwap.arm(folder, decoy: decoy, movedTo: moved)
+        _ = store(served).resolve(c11)
+        XCTAssertTrue(StoreSwap.happened(folder))
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(c11.name)), cliBytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+
+        let readServed = Served(cliBytes, dir: tmp)
+        let readStore = HCRemoteArtifactStore(cacheRoot: tmp.appendingPathComponent("cache-2"),
+                                              fetch: { readServed.fetch($0, $1) }, overrideBase: nil)
+        let readFolder = readStore.cachedURL(c11).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: readFolder, withIntermediateDirectories: true)
+        let planted = tmp.appendingPathComponent("planted", isDirectory: true)
+        try FileManager.default.createDirectory(at: planted, withIntermediateDirectories: true)
+        try cliBytes.write(to: planted.appendingPathComponent(c11.name))
+        StoreSwap.arm(readFolder, decoy: planted, movedTo: tmp.appendingPathComponent("moved-2", isDirectory: true))
+        _ = readStore.resolve(c11)
+        XCTAssertTrue(StoreSwap.happened(readFolder))
+        XCTAssertEqual(readServed.asked.count, 1, "the copy in the folder swapped in was used")
     }
 }
 

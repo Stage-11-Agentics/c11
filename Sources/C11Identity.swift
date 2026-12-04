@@ -450,8 +450,10 @@ enum C11Identity {
         /// else gives nil: a real folder, another target (absolute, or any other
         /// name), another owner, or a sibling that is itself a link. The answer
         /// is the sibling beside `link`, never whatever the link points at.
-        /// `inspect` is `lstat`; a test passes its own to see a sibling another
-        /// account owns, which a test cannot make.
+        /// `inspect` is `lstat` and `destination` reads the link; the store
+        /// walk passes its own, on the folder it holds, and a test passes its
+        /// own `inspect` to see a sibling another account owns, which a test
+        /// cannot make.
         static func adoptedFolder(
             behind link: URL,
             named sibling: String,
@@ -459,7 +461,8 @@ enum C11Identity {
             inspect: (String) -> stat? = { path in
                 var info = stat()
                 return lstat(path, &info) == 0 ? info : nil
-            }
+            },
+            destination: (String) -> String? = { try? FileManager.default.destinationOfSymbolicLink(atPath: $0) }
         ) -> URL? {
             // `lstat` never follows the name it is given, so a link is seen as a link.
             func isOwn(_ url: URL, _ kind: mode_t) -> Bool {
@@ -468,7 +471,7 @@ enum C11Identity {
             }
             let real = link.deletingLastPathComponent().appendingPathComponent(sibling, isDirectory: true)
             guard isOwn(link, S_IFLNK),
-                  (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == sibling,
+                  destination(link.path) == sibling,
                   isOwn(real, S_IFDIR) else { return nil }
             return real
         }
@@ -476,17 +479,29 @@ enum C11Identity {
         /// The state root's real folder on an adopted Mac: `<Application
         /// Support>/c11` linked to its sibling `stateDirectoryName`.
         static func adoptedStateRoot(appSupport: URL, uid: uid_t = getuid()) -> URL? {
-            adoptedFolder(behind: appSupport.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true),
-                          named: stateDirectoryName, uid: uid)
+            adoptedStoreRoot(appSupport.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true), uid: uid)
         }
 
-        /// The same for the two store roots in the home folder the migration
-        /// links: `~/.c11-snapshots` and `~/.c11`. Nil for any other root.
-        static func adoptedStoreRoot(_ root: URL, uid: uid_t = getuid()) -> URL? {
+        /// The one rule for every link the migration makes: `~/.c11-snapshots`,
+        /// `~/.c11` and `<Application Support>/c11`, each to the sibling it
+        /// adopted (`adoptedFolder`). Nil for any other folder or link; a
+        /// `c11` folder counts only inside a folder named Application Support.
+        static func adoptedStoreRoot(
+            _ root: URL,
+            uid: uid_t = getuid(),
+            inspect: (String) -> stat? = { path in
+                var info = stat()
+                return lstat(path, &info) == 0 ? info : nil
+            },
+            destination: (String) -> String? = { try? FileManager.default.destinationOfSymbolicLink(atPath: $0) }
+        ) -> URL? {
             let siblings = [C11Identity.snapshotDirectoryName: snapshotDirectoryName,
-                            C11Identity.runtimeDirectoryName: runtimeDirectoryName]
+                            C11Identity.runtimeDirectoryName: runtimeDirectoryName,
+                            C11Identity.stateDirectoryName: stateDirectoryName]
             guard let sibling = siblings[root.lastPathComponent] else { return nil }
-            return adoptedFolder(behind: root, named: sibling, uid: uid)
+            if root.lastPathComponent == C11Identity.stateDirectoryName,
+               root.deletingLastPathComponent().lastPathComponent != "Application Support" { return nil }
+            return adoptedFolder(behind: root, named: sibling, uid: uid, inspect: inspect, destination: destination)
         }
     }
     // c11-2.0:end-keep

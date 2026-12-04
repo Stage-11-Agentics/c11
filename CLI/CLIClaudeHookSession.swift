@@ -107,16 +107,16 @@ final class ClaudeHookSessionStore {
         guard !normalized.isEmpty else { return .missing }
         // A lookup makes nothing: with no state folder there is no state. The
         // lock file is created in an existing folder only once it passes the
-        // same check a write makes (C11-715).
-        let folder = URL(fileURLWithPath: statePath).deletingLastPathComponent()
-        guard PrivateFileWriter.linkInfo(folder.path) != nil else { return .missing }
-        guard (try? ensureStateFolder()) != nil else { return .unavailable }
-        let fd = openLockFile()
+        // same check a write makes (C11-715), and in the folder checked (C11-716).
+        let opened: PrivateFileWriter.StoreFolder?
+        do { opened = try openStateFolder(.tighten) } catch { return .unavailable }
+        guard let folder = opened else { return .missing }
+        let fd = openLockFile(in: folder)
         guard fd >= 0 else { return .unavailable }
         defer { Darwin.close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return .unavailable }
         defer { _ = flock(fd, LOCK_UN) }
-        let state = loadUnlocked()
+        let state = loadUnlocked(from: folder)
         guard let record = state.sessions[normalized] else { return .missing }
         return .found(record)
     }
@@ -210,10 +210,15 @@ final class ClaudeHookSessionStore {
         return nil
     }
 
+    /// The state folder is checked once and held: the lock, the read and the
+    /// write all land in that folder, however long the lock wait, so a folder
+    /// put at its path meanwhile is never used (C11-716).
     private func withLockedState<T>(_ body: (inout ClaudeHookSessionStoreFile) throws -> T) throws -> T {
-        try ensureStateFolder()
+        guard let folder = try openStateFolder(.write) else {
+            throw CLIError(message: "Failed to open Claude hook state folder: \(stateFolderURL.path)")
+        }
         let lockPath = statePath + ".lock"
-        let fd = openLockFile()
+        let fd = openLockFile(in: folder)
         if fd < 0 {
             throw CLIError(message: "Failed to open Claude hook state lock: \(lockPath)")
         }
@@ -224,52 +229,45 @@ final class ClaudeHookSessionStore {
         }
         defer { _ = flock(fd, LOCK_UN) }
 
-        var state = loadUnlocked()
+        var state = loadUnlocked(from: folder)
         pruneExpired(&state)
         let result = try body(&state)
-        try saveUnlocked(state)
+        try saveUnlocked(state, to: folder)
         return result
     }
 
-    private func loadUnlocked() -> ClaudeHookSessionStoreFile {
-        guard fileManager.fileExists(atPath: statePath) else {
-            return ClaudeHookSessionStoreFile()
-        }
+    private var stateFolderURL: URL { URL(fileURLWithPath: statePath).deletingLastPathComponent() }
+    private var stateFileName: String { URL(fileURLWithPath: statePath).lastPathComponent }
+
+    private func loadUnlocked(from folder: PrivateFileWriter.StoreFolder) -> ClaudeHookSessionStoreFile {
         // Read as a private file: never through a link, never one another
         // account could have written.
-        guard let data = try? PrivateFileWriter.readPrivateFile(at: URL(fileURLWithPath: statePath), maxBytes: 32 << 20),
+        guard let data = try? folder.read(named: stateFileName, maxBytes: 32 << 20),
               let decoded = try? decoder.decode(ClaudeHookSessionStoreFile.self, from: data) else {
             return ClaudeHookSessionStoreFile()
         }
         return decoded
     }
 
-    private func saveUnlocked(_ state: ClaudeHookSessionStoreFile) throws {
-        let stateURL = URL(fileURLWithPath: statePath)
+    private func saveUnlocked(_ state: ClaudeHookSessionStoreFile, to folder: PrivateFileWriter.StoreFolder) throws {
         let data = try encoder.encode(state)
         // Agent text: folder 0700, file 0600 (C11H-364 L18).
-        try PrivateFileWriter.writePrivateStore(data, to: stateURL, tightenFolder: tightensStateFolder)
+        try folder.write(data, named: stateFileName)
     }
 
-    private func ensureStateFolder() throws {
-        let folder = URL(fileURLWithPath: statePath).deletingLastPathComponent()
-        if tightensStateFolder {
-            try PrivateFileWriter.ensurePrivateStoreDirectory(at: folder, storeRoot: folder)
-        } else {
-            // The operator's own path: c11 makes its missing parts and changes
-            // no folder's mode, but writes agent text only where no other
-            // account can add or swap a file (C11-715).
-            try PrivateFileWriter.createMissingPrivateDirectories(at: folder)
-            let isLink = PrivateFileWriter.linkInfo(folder.path)
-                .map { $0.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) } ?? false
-            try PrivateFileWriter.verifyFolderOthersCannotWrite(at: folder, followLink: isLink)
-        }
+    /// The state folder by the store walk. The default `~/.c11` is c11's; the
+    /// operator's own path gets its missing parts, no folder's mode changes,
+    /// and agent text is written only where no other account can add or swap
+    /// a file (C11-715).
+    private func openStateFolder(_ access: PrivateFileWriter.StoreAccess) throws -> PrivateFileWriter.StoreFolder? {
+        try PrivateFileWriter.openStoreFolder(stateFolderURL, storeRoot: stateFolderURL, access: access,
+                                              storeIsC11s: tightensStateFolder)
     }
 
-    /// Opens (creating it 0600) the lock beside the state file, never through
-    /// a link at the lock's own name (C11-715).
-    private func openLockFile() -> Int32 {
-        open(statePath + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, mode_t(S_IRUSR | S_IWUSR))
+    /// Opens (creating it 0600) the lock beside the state file, in the folder
+    /// checked, never through a link at the lock's own name (C11-715).
+    private func openLockFile(in folder: PrivateFileWriter.StoreFolder) -> Int32 {
+        folder.open(named: stateFileName + ".lock", flags: O_CREAT | O_RDWR, mode: mode_t(S_IRUSR | S_IWUSR))
     }
 
     private func pruneExpired(_ state: inout ClaudeHookSessionStoreFile) {

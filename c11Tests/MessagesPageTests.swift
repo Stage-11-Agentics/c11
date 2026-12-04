@@ -1542,3 +1542,26 @@ extension MessagesPageTests {
         XCTAssertTrue(FileManager.default.fileExists(atPath: MessagesPageLayout.pageURL(state: tempDir).path))
     }
 }
+
+extension MessagesPageTests {
+    /// C11-716: the page's folder swapped for another right after its check:
+    /// the page lands in the folder checked, never the one swapped in.
+    func testThePageFolderSwappedAfterItsCheckReceivesNothing() throws {
+        addTeardownBlock { StoreSwap.disarm() }
+        let directory = MessagesPageLayout.directoryURL(state: tempDir)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let decoy = tempDir.appendingPathComponent("decoy", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoy, withIntermediateDirectories: true)
+        let moved = tempDir.appendingPathComponent("moved", isDirectory: true)
+        StoreSwap.arm(directory, decoy: decoy, movedTo: moved)
+        let writer = MessagesPageWriter(stateURL: tempDir, debounceInterval: 0, observeEvents: false,
+                                        label: "com.stage11.c11.messages-page-tests-\(UUID().uuidString)")
+        writer.start()
+        defer { writer.stopForTesting() }
+        try writer.rebuildNowForTesting()
+        XCTAssertTrue(StoreSwap.happened(directory))
+        let page = MessagesPageLayout.pageURL(state: tempDir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appendingPathComponent(page.lastPathComponent).path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+}

@@ -1542,11 +1542,17 @@ final class HCRemoteArtifactTests: XCTestCase {
         let shared = tmp.appendingPathComponent("shared", isDirectory: true)
         XCTAssertEqual(mkdir(shared.path, mode_t(0o777)), 0)
         XCTAssertEqual(chmod(shared.path, mode_t(0o777)), 0)
+        // What another account could leave there: a file where the cached copy goes.
+        let planted = shared.appendingPathComponent(c11.sha256, isDirectory: true)
+        try FileManager.default.createDirectory(at: planted, withIntermediateDirectories: true)
+        try Data("planted".utf8).write(to: planted.appendingPathComponent(c11.name))
         let open = tmp.appendingPathComponent("open-cache")
         try FileManager.default.createSymbolicLink(atPath: open.path, withDestinationPath: shared.path)
         let refused = HCRemoteArtifactStore(cacheRoot: open, fetch: { served.fetch($0, $1) }, overrideBase: nil).resolve(c11)
         guard case .failure(.cacheFailed) = refused else { return XCTFail("\(refused)") }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: planted.path), [c11.name],
+                       "c11 cleared or wrote in a cache folder it refused")
+        XCTAssertEqual(try Data(contentsOf: planted.appendingPathComponent(c11.name)), Data("planted".utf8))
     }
 
     /// C11H-392 (Astra 3 on #384): the store gives a download thirty minutes in

@@ -316,7 +316,8 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
     }
 
     /// A snapshot or set file in c11's own store that other accounts can
-    /// write is neither listed nor read.
+    /// write is not read: the snapshot lists only as unreadable, the set not
+    /// at all.
     func testAStoreFileOthersCanWriteIsNeitherListedNorRead() throws {
         let store = makeStore()
         let snapshotId = "01KQ0OPENFILE0000000000001"
@@ -330,7 +331,8 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         XCTAssertEqual(chmod(set.path, mode_t(0o666)), 0)
 
         XCTAssertThrowsError(try store.read(byId: snapshotId))
-        XCTAssertEqual(try store.list().map(\.snapshotId), [])
+        let row = try XCTUnwrap(try store.list().first { $0.snapshotId == snapshotId })
+        guard case .unreadable = row.readability else { return XCTFail("listed as readable: \(row.readability)") }
         XCTAssertThrowsError(try store.readSet(byId: setId))
         XCTAssertEqual(try store.listSets().map(\.setId), [])
     }

@@ -82,6 +82,29 @@ enum WorkspaceSnapshotConverter {
         if !supportedPlanVersions.contains(snapshot.plan.version) {
             return .failure(.planVersionUnsupported(snapshot.plan.version))
         }
-        return .success(snapshot.plan)
+        guard snapshot.commandsWithheld else { return .success(snapshot.plan) }
+        var plan = snapshot.plan
+        for index in plan.surfaces.indices {
+            plan.surfaces[index].command = nil
+            plan.surfaces[index].submitCommand = false
+        }
+        return .success(plan)
+    }
+
+    /// The options to restore `snapshot` with. One whose commands are
+    /// withheld (read from a disk that keeps no owners) gets no restart
+    /// registry, so no agent is resumed from it either (C11-716).
+    nonisolated static func restoreOptions(_ options: ApplyOptions, for snapshot: WorkspaceSnapshotFile) -> ApplyOptions {
+        guard snapshot.commandsWithheld else { return options }
+        var withheld = options
+        withheld.restartRegistry = nil
+        return withheld
+    }
+
+    /// The warning a restore reports when it left a snapshot's commands out.
+    nonisolated static func commandsWithheldWarning(for snapshot: WorkspaceSnapshotFile) -> String? {
+        guard snapshot.commandsWithheld else { return nil }
+        return "snapshot \(snapshot.snapshotId) was read from a disk that keeps no owners, so another account "
+            + "could have written it: its layout is restored with no command typed, run or resumed"
     }
 }

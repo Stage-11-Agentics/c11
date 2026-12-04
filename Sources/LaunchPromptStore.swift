@@ -205,6 +205,8 @@ final class LaunchPromptStore: @unchecked Sendable {
             root = opened
         } catch let error as StoreError {
             throw error
+        } catch let error as POSIXError {
+            throw StoreError.io(operation: "directory", code: error.code.rawValue)
         } catch {
             throw StoreError.unsafeDirectory
         }

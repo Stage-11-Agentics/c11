@@ -85,9 +85,11 @@ struct WorkspaceSnapshotStore: Sendable {
     private func readableStoreFolder(_ folder: URL, root: URL) throws -> PrivateFileWriter.StoreFolder? {
         do {
             return try PrivateFileWriter.openStoreFolder(folder, storeRoot: root, access: .read)
-        } catch {
+        } catch is PrivateFileWriter.DirectoryError {
             let path = folder.standardizedFileURL.path
             throw StoreError.readFailed(path, underlying: PrivateFileWriter.DirectoryError.unsafeLinkedFolder(path).description)
+        } catch {
+            throw StoreError.readFailed(folder.standardizedFileURL.path, underlying: "\(error)")
         }
     }
 
@@ -417,6 +419,8 @@ struct WorkspaceSnapshotStore: Sendable {
         }
     }
 
+    #if DEBUG
+    // Check-only, for tests: `read(byId:)` reads in the folder it checked.
     /// Resolve an id to a path (current dir first, then legacy). Returns the
     /// first match. Throws `.notFound` when neither path exists.
     ///
@@ -432,14 +436,18 @@ struct WorkspaceSnapshotStore: Sendable {
             throw StoreError.invalidSnapshotId(snapshotId)
         }
         let name = "\(snapshotId).json"
+        var refusal: Error?
         for directory in legacyDirectory == currentDirectory ? [currentDirectory] : [currentDirectory, legacyDirectory] {
-            guard let folder = try readableStoreFolder(directory, root: directory), folder.contains(name) else { continue }
+            let folder: PrivateFileWriter.StoreFolder?
+            do { folder = try readableStoreFolder(directory, root: directory) } catch { refusal = refusal ?? error; continue }
+            guard let folder, folder.contains(name) else { continue }
             let url = folder.fileURL(name)
             try assertPathUnderSnapshotRoots(url)
             return url
         }
-        throw StoreError.notFound(snapshotId)
+        throw refusal ?? StoreError.notFound(snapshotId)
     }
+    #endif
 
     /// Read a snapshot by id, checking `~/.c11-snapshots/` then the legacy
     /// directory. Throws `.notFound` if neither has it. A file c11 wrote to
@@ -451,8 +459,13 @@ struct WorkspaceSnapshotStore: Sendable {
             throw StoreError.invalidSnapshotId(snapshotId)
         }
         let name = "\(snapshotId).json"
+        // A refused folder is passed over, as `list()` passes it over; its
+        // refusal is the answer only when no folder has the snapshot.
+        var refusal: Error?
         for directory in legacyDirectory == currentDirectory ? [currentDirectory] : [currentDirectory, legacyDirectory] {
-            guard let folder = try readableStoreFolder(directory, root: directory), folder.contains(name) else { continue }
+            let folder: PrivateFileWriter.StoreFolder?
+            do { folder = try readableStoreFolder(directory, root: directory) } catch { refusal = refusal ?? error; continue }
+            guard let folder, folder.contains(name) else { continue }
             let path = folder.fileURL(name).path
             let data: Data
             do {
@@ -460,9 +473,11 @@ struct WorkspaceSnapshotStore: Sendable {
             } catch {
                 throw StoreError.readFailed(path, underlying: "\(error)")
             }
-            return try decodeSnapshot(data, path: path)
+            var snapshot = try decodeSnapshot(data, path: path)
+            snapshot.commandsWithheld = folder.ignoresOwnership
+            return snapshot
         }
-        throw StoreError.notFound(snapshotId)
+        throw refusal ?? StoreError.notFound(snapshotId)
     }
 
     private static func readStoreFile(_ name: String, in folder: PrivateFileWriter.StoreFolder) throws -> Data {

@@ -149,6 +149,9 @@ struct CMUXTermMain {
         // The socket refusal names the variable the caller set, not its mirrored twin.
         CLISocketEnvironmentOverride.launchEnvironment = ProcessInfo.processInfo.environment
         mirrorC11CmuxEnv()
+        #if DEBUG
+        CLIStoreTestSeams.install(ProcessInfo.processInfo.environment)
+        #endif
         let cli = CMUXCLI(args: CommandLine.arguments)
         do {
             try cli.run()
@@ -158,3 +161,44 @@ struct CMUXTermMain {
         }
     }
 }
+
+#if DEBUG
+/// Test seams for the store walk, read only by a Debug CLI (C11-716).
+/// `C11_CLI_TEST_STORE_PAUSE` is `<folder>|<signals>`, or
+/// `<folder>|<signals>|<n>`: once a walk has checked that folder for the
+/// nth time (the first by default), the CLI makes `<signals>/checked` and
+/// waits up to 10 s for `<signals>/go`, so a test can put another folder
+/// there in between. `C11_CLI_TEST_FOLDERS_KEEPING_NO_OWNERS` lists folders
+/// (`|`-separated, every link resolved) treated as on a volume that keeps no
+/// owners, with all beneath them.
+enum CLIStoreTestSeams {
+    static func install(_ environment: [String: String]) {
+        if let list = environment["C11_CLI_TEST_FOLDERS_KEEPING_NO_OWNERS"], !list.isEmpty {
+            PrivateFileWriter.foldersKeepingNoOwnersForTesting = list.split(separator: "|").map(String.init)
+        }
+        guard let pause = environment["C11_CLI_TEST_STORE_PAUSE"] else { return }
+        let fields = pause.split(separator: "|").map(String.init)
+        guard fields.count >= 2 else { return }
+        let folder = PrivateFileWriter.lexical(URL(fileURLWithPath: fields[0])).path
+        let signals = fields[1]
+        var remaining = fields.count > 2 ? Int(fields[2]) ?? 1 : 1
+        // The same folder by either spelling (`/var` or `/private/var`).
+        func resolved(_ path: String) -> String? {
+            guard let real = realpath(path, nil) else { return nil }
+            defer { free(real) }
+            return String(cString: real)
+        }
+        PrivateFileWriter.folderCheckedForTesting = { checked in
+            let named = PrivateFileWriter.lexical(checked).path
+            guard named == folder || (resolved(named).map { $0 == resolved(folder) } ?? false) else { return }
+            remaining -= 1
+            guard remaining == 0 else { return }
+            FileManager.default.createFile(atPath: signals + "/checked", contents: nil)
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline, !FileManager.default.fileExists(atPath: signals + "/go") {
+                usleep(2_000)
+            }
+        }
+    }
+}
+#endif

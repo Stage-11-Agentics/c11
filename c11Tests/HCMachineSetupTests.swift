@@ -1644,6 +1644,28 @@ final class HCRemoteArtifactTests: XCTestCase {
         XCTAssertEqual(served.asked.count, before, "an imported file needs no fetch")
     }
 
+    /// The Linux CLI reaches the kit from c11's cache by its path, so the
+    /// copy laid out must hash to its pin: a file put at that path after the
+    /// cache was checked is never sent (C11-716).
+    func testTheKitSendsOnlyACLIThatHashesToItsPin() throws {
+        let cli = tmp.appendingPathComponent("cached-c11")
+        try cliBytes.write(to: cli)
+        let pin = HCRemoteArtifactStore.sha256(cliBytes)
+        let laidOut = try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                   at: tmp.appendingPathComponent("kit-pinned"))
+        XCTAssertEqual(try Data(contentsOf: laidOut), cliBytes)
+
+        try Data("planted".utf8).write(to: cli)
+        XCTAssertThrowsError(try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                          at: tmp.appendingPathComponent("kit-planted"))) { error in
+            guard case HCRemoteArtifactError.hashMismatch(let name, _, let expected) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(name, "c11")
+            XCTAssertEqual(expected, pin)
+        }
+    }
+
     /// The setup flow names the folder when it holds no match.
     func testAnImportFolderWithNoMatchIsANamedSetupFailure() throws {
         let manifest = try XCTUnwrap(HCRemoteArtifactManifest.parse(try manifestData([entry("herdr-core", hcBytes), entry("c11", cliBytes)])))

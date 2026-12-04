@@ -19,6 +19,7 @@ final class PrivateFileWriterTests: XCTestCase {
 
     override func tearDownWithError() throws {
         StoreSwap.disarm()
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = []
         if let sandbox { try FileManager.default.removeItem(at: sandbox) }
     }
 
@@ -486,23 +487,67 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(try permissions(root), 0o755, "a read changed a mode")
     }
 
-    /// On a volume that keeps no owners, a file c11 wrote reads back whatever
-    /// mode the volume reports; a link at its name and a folder are still
-    /// refused, and so is a file over the limit.
-    func testOnAVolumeThatIgnoresOwnershipAPrivateReadTakesTheFileAsItIs() throws {
-        let file = sandbox.appendingPathComponent("marker")
+    /// On a volume that keeps no owners, only a read in a store folder the
+    /// walk judged takes a file as it is (C11-718). Any other read, such as a
+    /// browser state load from a path the caller names, makes the full check
+    /// there too: a file others could have written is refused, a private one
+    /// is read. A link at a file's name and a file over the limit are refused
+    /// either way.
+    func testOnAVolumeThatKeepsNoOwnersOnlyAStoreFolderReadTakesAFileAsItIs() throws {
+        let store = try looseFolder(sandbox.appendingPathComponent("ownerless"), mode: 0o700)
+        let file = store.appendingPathComponent("marker")
         try PrivateFileWriter.write(Data("1000\n".utf8), to: file)
         XCTAssertEqual(chmod(file.path, mode_t(0o777)), 0)
-        let ownerless: (Int32) -> Bool = { _ in true }
-
-        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 4096))
-        XCTAssertEqual(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 4096, volumeIgnoresOwnership: ownerless),
-                       Data("1000\n".utf8))
-        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 2, volumeIgnoresOwnership: ownerless))
-        let link = sandbox.appendingPathComponent("marker-link")
+        let kept = store.appendingPathComponent("kept")
+        try PrivateFileWriter.write(Data("kept".utf8), to: kept)
+        let link = store.appendingPathComponent("marker-link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
-        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: link, maxBytes: 4096, volumeIgnoresOwnership: ownerless))
-        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: sandbox, maxBytes: 4096, volumeIgnoresOwnership: ownerless))
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(store)]
+
+        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 4096),
+                             "a read outside a store took a file others could have written")
+        XCTAssertEqual(try PrivateFileWriter.readPrivateFile(at: kept, maxBytes: 4096), Data("kept".utf8))
+        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: link, maxBytes: 4096))
+
+        let folder = try XCTUnwrap(PrivateFileWriter.openStoreFolder(store, storeRoot: store, access: .read))
+        XCTAssertTrue(folder.ignoresOwnership)
+        XCTAssertEqual(try folder.read(named: "marker", maxBytes: 4096), Data("1000\n".utf8))
+        XCTAssertThrowsError(try folder.read(named: "marker", maxBytes: 2))
+        XCTAssertThrowsError(try folder.read(named: "marker-link", maxBytes: 4096))
+    }
+
+    /// A helper c11 writes and something later runs by its path (the Claude
+    /// teams `tmux` helper) is used only from a folder whose path no other
+    /// account can change (C11-716): every folder above it root's or the
+    /// user's and closed to others unless sticky, the path leading to the
+    /// folder checked even after it moved, and never on a volume that keeps
+    /// no owners.
+    func testAHelperFolderIsTrustedOnlyWhereNoOtherAccountCanChangeItsPath() throws {
+        func helperFolder(_ name: String, parentMode: mode_t, keepsNoOwners: Bool = false) throws -> PrivateFileWriter.StoreFolder {
+            let parent = try looseFolder(sandbox.appendingPathComponent(name), mode: parentMode)
+            XCTAssertEqual(chmod(parent.path, parentMode), 0)
+            if keepsNoOwners { PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(parent)] }
+            let store = parent.appendingPathComponent("store", isDirectory: true)
+            return try PrivateFileWriter.storeFolderForWriting(store.appendingPathComponent("bin"), storeRoot: store)
+        }
+        let own = try helperFolder("own", parentMode: 0o755)
+        let ownPath = try Self.physical(sandbox.appendingPathComponent("own/store/bin"))
+        XCTAssertEqual(own.pathNoOtherAccountCanChange(), ownPath)
+        XCTAssertNil(try helperFolder("open", parentMode: 0o777).pathNoOtherAccountCanChange(),
+                     "another account could rename a folder on the way")
+        XCTAssertEqual(try helperFolder("sticky", parentMode: 0o1777).pathNoOtherAccountCanChange(),
+                       try Self.physical(sandbox.appendingPathComponent("sticky/store/bin")),
+                       "a sticky folder lets no other account rename what is in it")
+
+        // Moved after its check, with another folder put in its place: the
+        // path given is where the folder checked now is.
+        let moved = ownPath + "-checked"
+        XCTAssertEqual(rename(ownPath, moved), 0)
+        XCTAssertEqual(mkdir(ownPath, 0o700), 0)
+        XCTAssertEqual(own.pathNoOtherAccountCanChange(), moved)
+
+        XCTAssertNil(try helperFolder("no-owners", parentMode: 0o755, keepsNoOwners: true).pathNoOtherAccountCanChange(),
+                     "a helper ran from a volume that keeps no owners")
     }
 
     /// An executable c11 writes for itself (the Claude teams `tmux` helper).
@@ -973,6 +1018,29 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(try permissions(base.appendingPathComponent("plain")), 0o700)
     }
 
+    /// Inside the home folder too, a link of root's above a store root (one
+    /// an administrator or a management profile made) is the system's
+    /// layout: followed, and the store beyond it is still c11's.
+    func testARootLinkAboveAStoreRootInsideHomeIsFollowed() throws {
+        let home = try realHome()
+        let managed = try looseFolder(home.appendingPathComponent("ManagedLibrary", isDirectory: true))
+        let store = try looseFolder(managed.appendingPathComponent("store", isDirectory: true))
+        let link = home.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "ManagedLibrary")
+        let root = link.appendingPathComponent("store", isDirectory: true)
+        let byRoot: (String) -> stat? = { path in
+            guard path == link.path else { return nil }
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            info.st_uid = 0
+            return info
+        }
+        let folder = try XCTUnwrap(PrivateFileWriter.openStoreFolder(
+            root, storeRoot: root, access: .write, walkFrom: home, inspect: byRoot))
+        XCTAssertTrue(folder.isC11s)
+        XCTAssertEqual(try permissions(store), 0o700, "past a link of root's the store is still c11's")
+    }
+
     /// A link that sits on a volume that keeps no owners could have been
     /// made by anyone there: it may lead only to a folder on such a volume.
     func testALinkOnAVolumeThatKeepsNoOwnersMayLeadOnlyToSuchAVolume() throws {
@@ -990,6 +1058,12 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertThrowsError(try PrivateFileWriter.openStoreFolder(
             root, storeRoot: root, access: .write, volumeIgnoresOwnership: ownerless))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: privateFolder.path), [])
+        // Nor is anything made on the way before the refusal.
+        XCTAssertThrowsError(try PrivateFileWriter.openStoreFolder(
+            root.appendingPathComponent("runtime", isDirectory: true), storeRoot: root, access: .write,
+            volumeIgnoresOwnership: ownerless))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: privateFolder.path), [],
+                       "a folder was made past a link any account could have written")
 
         // The same link leading to a folder on that disk is the user's choice.
         try FileManager.default.removeItem(at: disk.appendingPathComponent("steer"))
@@ -1062,6 +1136,13 @@ final class PrivateFileWriterTests: XCTestCase {
     }
 
     /// A fresh home folder under the sandbox, named by its real path.
+    /// `url` with every link resolved, `/private` kept, as a descriptor reports it.
+    private static func physical(_ url: URL) throws -> String {
+        guard let resolved = Darwin.realpath(url.path, nil) else { throw POSIXError(.ENOENT) }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     private func realHome() throws -> URL {
         let home = try makeHome()
         guard let resolved = realpath(home.path, nil) else { throw POSIXError(.ENOENT) }
@@ -1105,7 +1186,8 @@ final class PrivateFileWriterTests: XCTestCase {
 /// checked it. Armed for one folder; the swap runs once, from
 /// `PrivateFileWriter.folderCheckedForTesting`.
 enum StoreSwap {
-    private static var done: Set<String> = []
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var done: Set<String> = []
 
     static func arm(_ folder: URL, decoy: URL, movedTo moved: URL,
                     file: StaticString = #filePath, line: UInt = #line) {
@@ -1116,11 +1198,17 @@ enum StoreSwap {
             PrivateFileWriter.folderCheckedForTesting = nil
             XCTAssertEqual(rename(physical, moved.path), 0, "move the checked folder away", file: file, line: line)
             XCTAssertEqual(rename(decoy.path, physical), 0, "put another folder in its place", file: file, line: line)
+            lock.lock()
             done.insert(target)
+            lock.unlock()
         }
     }
 
-    static func happened(_ folder: URL) -> Bool { done.contains(PrivateFileWriter.lexical(folder).path) }
+    static func happened(_ folder: URL) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return done.contains(PrivateFileWriter.lexical(folder).path)
+    }
 
     static func disarm() { PrivateFileWriter.folderCheckedForTesting = nil }
 }

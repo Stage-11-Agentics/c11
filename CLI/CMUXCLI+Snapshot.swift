@@ -102,11 +102,16 @@ extension CMUXCLI {
             do {
                 // The copy is 0600, missing folders 0700, and a non-empty
                 // folder at --out is refused, never deleted (C11H-364 L15).
-                // The store's file goes only once the copy is written.
-                let data = try Data(contentsOf: src)
+                // The store's file goes only once the copy is written. It is
+                // read and removed in the store folder as checked (C11-716).
+                let store = src.deletingLastPathComponent()
+                guard let folder = try PrivateFileWriter.openStoreFolder(store, storeRoot: store, access: .read) else {
+                    throw CocoaError(.fileReadNoSuchFile)
+                }
+                let data = try folder.read(named: src.lastPathComponent, maxBytes: Int.max)
                 try PrivateFileWriter.writeCopy(data, to: dst)
                 if dst.standardizedFileURL.path != src.standardizedFileURL.path {
-                    try? FileManager.default.removeItem(at: src)
+                    folder.remove(named: src.lastPathComponent)
                 }
                 resolvedPath = dst.path
             } catch let error as PrivateFileWriter.CopyError {

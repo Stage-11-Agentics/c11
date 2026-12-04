@@ -66,6 +66,40 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         )
     }
 
+    /// A snapshot read from a store on a disk that keeps no owners, where any
+    /// account could have written it, restores its layout with no command
+    /// typed, run or resumed (C11-716). From any other store its commands and
+    /// the restart registry stay.
+    func testASnapshotFromADiskThatKeepsNoOwnersRestoresWithoutItsCommands() throws {
+        defer { PrivateFileWriter.foldersKeepingNoOwnersForTesting = [] }
+        let store = makeStore()
+        var envelope = makeEnvelope(snapshotId: "01KQ0NOOWNERS0000000000001")
+        envelope.plan.surfaces[0].submitCommand = true
+        _ = try store.writeToDefaultDirectory(envelope)
+        var options = ApplyOptions()
+        options.restartRegistry = AgentRestartRegistry.named("phase1")
+        XCTAssertNotNil(options.restartRegistry)
+
+        let kept = try store.read(byId: envelope.snapshotId)
+        XCTAssertFalse(kept.commandsWithheld)
+        XCTAssertEqual(try WorkspaceSnapshotConverter.applyPlan(from: kept).get().surfaces[0].command, "echo")
+        XCTAssertNotNil(WorkspaceSnapshotConverter.restoreOptions(options, for: kept).restartRegistry)
+        XCTAssertNil(WorkspaceSnapshotConverter.commandsWithheldWarning(for: kept))
+
+        let resolved = try XCTUnwrap(Darwin.realpath(currentDir.path, nil))
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [String(cString: resolved)]
+        free(resolved)
+        let withheld = try store.read(byId: envelope.snapshotId)
+        XCTAssertTrue(withheld.commandsWithheld)
+        let plan = try WorkspaceSnapshotConverter.applyPlan(from: withheld).get()
+        XCTAssertNil(plan.surfaces[0].command, "a command from a disk that keeps no owners would be typed")
+        XCTAssertFalse(plan.surfaces[0].submitCommand)
+        XCTAssertEqual(plan.surfaces[0].title, "t", "the layout itself is kept")
+        XCTAssertNil(WorkspaceSnapshotConverter.restoreOptions(options, for: withheld).restartRegistry,
+                     "an agent would be resumed from a snapshot any account could have written")
+        XCTAssertNotNil(WorkspaceSnapshotConverter.commandsWithheldWarning(for: withheld))
+    }
+
     // MARK: - writeToDefaultDirectory: rejects unsafe snapshot ids
 
     func testWriteToDefaultDirectoryAcceptsULIDLikeId() throws {

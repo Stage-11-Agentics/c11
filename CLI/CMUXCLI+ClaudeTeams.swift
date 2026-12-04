@@ -181,13 +181,33 @@ extension CMUXCLI {
 
     func createClaudeTeamsShimDirectory() throws -> URL {
         let homePath = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let store = URL(fileURLWithPath: homePath, isDirectory: true)
-            .appendingPathComponent(".cmuxterm", isDirectory: true)
-        let root = store.appendingPathComponent("claude-teams-bin", isDirectory: true)
-        // The store rule (C11-715): through the user's link only to a folder
-        // only they can write to, whose mode c11 leaves alone. The shim is read
-        // and written in the folder checked (C11-716).
-        let folder = try PrivateFileWriter.storeFolderForWriting(root, storeRoot: store)
+        let home = URL(fileURLWithPath: homePath, isDirectory: true)
+        // Claude runs the shim by its path (PATH), so it lives only in a
+        // folder whose path no other account can change, on a disk that keeps
+        // owners (C11-716): `~/.cmuxterm`'s, else c11's own `~/.c11`. Each is
+        // judged by the store rule first (C11-715), and the shim is read and
+        // written in the folder checked.
+        for storeName in [".cmuxterm", C11Identity.runtimeDirectoryName] {
+            let store = home.appendingPathComponent(storeName, isDirectory: true)
+            if let existing = try PrivateFileWriter.openStoreFolder(store, storeRoot: store, access: .read),
+               existing.pathNoOtherAccountCanChange() == nil {
+                continue
+            }
+            let root = store.appendingPathComponent("claude-teams-bin", isDirectory: true)
+            let folder = try PrivateFileWriter.storeFolderForWriting(root, storeRoot: store)
+            guard let path = folder.pathNoOtherAccountCanChange() else { continue }
+            try writeClaudeTeamsShim(in: folder)
+            guard folder.pathNoOtherAccountCanChange() == path else { continue }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        let fallback = home.appendingPathComponent(C11Identity.runtimeDirectoryName, isDirectory: true).path
+        throw CLIError(message: String(
+            localized: "cli.claudeTeams.shimFolderUntrusted",
+            defaultValue: "Refusing to run the Claude teams tmux helper from ~/.cmuxterm or \(fallback): another account could change those folders, or their disk keeps no owners."
+        ))
+    }
+
+    private func writeClaudeTeamsShim(in folder: PrivateFileWriter.StoreFolder) throws {
         let tmuxName = "tmux"
         let script = """
         #!/usr/bin/env bash
@@ -205,7 +225,6 @@ extension CMUXCLI {
         if !current {
             try folder.write(Data(script.utf8), named: tmuxName, mode: 0o700)
         }
-        return root
     }
 
     func runClaudeTeams(

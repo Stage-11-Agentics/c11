@@ -568,20 +568,30 @@ extension CMUXCLI {
         var hooks: [String: String] = [:]
     }
 
-    func tmuxCompatStoreURL() -> URL {
-        let root = NSString(string: "~/.cmuxterm").expandingTildeInPath
-        return URL(fileURLWithPath: root).appendingPathComponent("tmux-compat-store.json")
+    /// The tmux-compat store's folder. Its buffers are typed into terminals,
+    /// so it is `~/.cmuxterm`, judged by the store rule (C11-715) and used as
+    /// checked (C11-716), unless that folder is on a disk that keeps no
+    /// owners, where any account could change a buffer; then c11's own
+    /// `~/.c11`, unless that is on such a disk too. Nil when neither may be
+    /// used, or, for a read, when the store has no folder yet.
+    func tmuxCompatStoreFolder(forWriting: Bool) throws -> PrivateFileWriter.StoreFolder? {
+        let home = URL(fileURLWithPath: NSString(string: "~").expandingTildeInPath, isDirectory: true)
+        for name in [".cmuxterm", C11Identity.runtimeDirectoryName] {
+            let folder = home.appendingPathComponent(name, isDirectory: true)
+            guard let checked = try PrivateFileWriter.openStoreFolder(
+                folder, storeRoot: folder, access: forWriting ? .write : .read) else { return nil }
+            if !checked.ignoresOwnership { return checked }
+        }
+        return nil
     }
 
+    static let tmuxCompatStoreName = "tmux-compat-store.json"
+
     func loadTmuxCompatStore() -> TmuxCompatStore {
-        let url = tmuxCompatStoreURL()
-        let folder = url.deletingLastPathComponent()
-        // Its buffers are typed into terminals, so nothing is read from a
-        // folder c11 would refuse to write (C11-715), or from a file that is
-        // a link or that another account could have written; it is read from
-        // the folder checked (C11-716).
-        guard let checked = try? PrivateFileWriter.openStoreFolder(folder, storeRoot: folder, access: .read),
-              let data = try? checked.read(named: url.lastPathComponent, maxBytes: 64 << 20),
+        // Nothing is read from a folder c11 would refuse to write, or from a
+        // file that is a link or that another account could have written.
+        guard let checked = (try? tmuxCompatStoreFolder(forWriting: false)) ?? nil,
+              let data = try? checked.read(named: Self.tmuxCompatStoreName, maxBytes: 64 << 20),
               let decoded = try? JSONDecoder().decode(TmuxCompatStore.self, from: data) else {
             return TmuxCompatStore()
         }
@@ -589,10 +599,15 @@ extension CMUXCLI {
     }
 
     func saveTmuxCompatStore(_ store: TmuxCompatStore) throws {
-        let url = tmuxCompatStoreURL()
         let data = try JSONEncoder().encode(store)
         // Captured pane text: folder 0700, file 0600 (C11H-364 L17).
-        try PrivateFileWriter.writePrivateStore(data, to: url)
+        guard let folder = try tmuxCompatStoreFolder(forWriting: true) else {
+            throw CLIError(message: String(
+                localized: "cli.tmuxCompat.storeFolderUntrusted",
+                defaultValue: "Refusing to keep tmux buffers in ~/.cmuxterm or ~/.c11: their disk keeps no owners, so another account could change what c11 types into a terminal."
+            ))
+        }
+        try folder.write(data, named: Self.tmuxCompatStoreName)
     }
 
     func runShellCommand(_ command: String, stdinText: String) throws -> (status: Int32, stdout: String, stderr: String) {

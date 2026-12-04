@@ -131,6 +131,10 @@ extension CMUXCLI {
             }
             planData = data
         }
+        // The plan travels to c11 as one request line.
+        guard planData.count <= maximumJSONBlueprintBytes else {
+            throw CLIError(message: "\(commandLabel): --file exceeds the \(maximumJSONBlueprintBytes)-byte limit")
+        }
         guard let planObject = try? JSONSerialization.jsonObject(with: planData, options: []) else {
             throw CLIError(message: "\(commandLabel): --file contents are not valid JSON")
         }

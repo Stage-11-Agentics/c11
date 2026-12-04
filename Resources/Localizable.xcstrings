@@ -14901,6 +14901,53 @@
         }
       }
     },
+    "socket.reader.requestTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request line is longer than c11 reads (%lld bytes). The connection is closed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リクエスト行が c11 の読み取り上限 (%lld バイト) を超えています。接続を閉じました。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рядок запиту довший, ніж c11 читає (%lld байт). З’єднання закрито."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "요청 줄이 c11이 읽을 수 있는 길이(%lld바이트)를 초과했습니다. 연결을 닫습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求行超出 c11 可读取的长度（%lld 字节）。连接已关闭。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請求行超出 c11 可讀取的長度（%lld 位元組）。連線已關閉。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Строка запроса длиннее, чем c11 читает (%lld байт). Соединение закрыто."
+          }
+        }
+      }
+    },
     "socket.send.target_unavailable": {
       "extractionState": "manual",
       "localizations": {

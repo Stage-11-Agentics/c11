@@ -30,8 +30,8 @@ this taxonomy:
 - **Agents inside c11 terminals (semi-trusted).** Processes spawned
   inside a c11 panel — typically Claude Code, Codex, shell sessions.
   Treated as semi-trusted by default: the socket-control mode
-  (`c11Only`) admits commands from processes it traces to the c11 app or
-  to a terminal c11's own hc core holds (section 8), and those processes
+  (`c11Only`) admits commands only from processes it traces to the c11 app
+  or to a terminal c11's own hc core holds (section 8), and those processes
   can run arbitrary code in the operator's environment. The trust
   delegation is "the operator put this agent here on purpose" — c11
   doesn't sandbox agents beyond what macOS hardened runtime gives it.
@@ -55,8 +55,10 @@ this taxonomy:
   machine attempting to talk to the c11 socket. Processes of other
   accounts cannot open it outside `allowAll` (section 8). Default
   `c11Only` admits a caller it can trace to the c11 app or to a terminal
-  c11's own hc core holds, and refuses the commands of callers it traces
-  elsewhere. It keeps unrelated tools off c11's socket; it is a same-user
+  c11's own hc core holds, and refuses every command, reads included, from
+  any other caller: one it traces elsewhere, and one it cannot identify
+  because that caller had closed its connection before c11 read who it was.
+  It keeps unrelated tools off c11's socket; it is a same-user
   attribution gate, not a boundary against code already running as the
   operator, which has other ways to act as the operator.
   `automation` opens to any same-uid process. `password` requires the
@@ -67,9 +69,10 @@ Evidence:
 
 ```
 Sources/SocketControlSettings.swift                   (mode definitions)
-Sources/TerminalController.swift:2478-2505            (c11Only gate: ancestry, then hc terminal ownership)
-Sources/HC/HCProcessAdmission.swift:279-304           (admission check against c11's own hc core)
-Sources/HC/HCProcessAdmission.swift:447-490           (the ownership walk)
+Sources/TerminalController.swift:1280-1305            (the peer, read once at accept)
+Sources/TerminalController.swift:2550-2582            (c11Only gate: an identified caller, ancestry, then hc terminal ownership)
+Sources/HC/HCProcessAdmission.swift:196-218           (admission check against c11's own hc core)
+Sources/HC/HCProcessAdmission.swift:452-495           (the ownership walk)
 ```
 
 ---
@@ -1042,7 +1045,7 @@ entry another account owns is left alone. Control modes are defined by
 | Mode         | Who can connect                                  | Socket perms |
 | ------------ | ------------------------------------------------ | ------------ |
 | `off`        | Nobody — listener disabled.                       | n/a          |
-| `c11Only`    | Processes whose ancestry includes the c11 app or a terminal c11's own hc core holds. | `0o600`      |
+| `c11Only`    | Processes c11 identifies at accept whose ancestry includes the c11 app or a terminal c11's own hc core holds. | `0o600`      |
 | `automation` | Any local process with the same uid.              | `0o600`      |
 | `password`   | Any same-uid local process that authenticates.    | `0o600`      |
 | `allowAll`   | Anyone with filesystem access to the socket file. | `0o666`      |
@@ -1056,17 +1059,59 @@ older readers) are written `0600` through an exclusive, no-follow temporary
 file and a rename. One another account owns is left alone, and a breadcrumb
 is read only when it is a regular file the operator owns with a single link.
 
-Default mode on a fresh install: `c11Only`. The gate walks the connecting
-process's parents (`TerminalController.parentPid(of:)`,
-`TerminalController.swift:1274`). A process with c11 on that chain is
-admitted. Terminals that hc holds are not descendants of c11, so a caller
-outside c11's chain is traced, with the operator's uid at every step, to the
-root process of a terminal that c11's own hc core records (that recorded
-root, such as `login`, may run root-effective when its real uid is the
-operator's); commands from a caller it cannot place there are refused
-(`hc_inventory_pending`, `hc_caller_not_owned`). Like the ancestry check,
-this is a same-user attribution gate, not a boundary against code running
-as the operator (section 1). As of v0.58.0,
+Default mode on a fresh install: `c11Only`. Its rule, for every command:
+
+1. c11 reads who is calling once, when it accepts the connection: the
+   peer's pid (`LOCAL_PEERPID`) and the start time of the process that
+   holds that pid then. The kernel names a peer only while the peer still
+   holds its end of the connection. For one that has already closed, the
+   pid, effective pid, executable UUID and audit token are all unreadable,
+   and what remains (`LOCAL_PEERCRED`) is a uid with no process.
+2. A caller c11 could not identify that way gets no command at all, reads
+   included. One that was already gone when c11 accepted is dropped with
+   its command unread (macOS allows no socket option on such a connection,
+   so c11 could not answer it safely either). One that closed after that
+   and before c11 read its pid has every command refused
+   (`hc_caller_not_owned`, `stop=caller_unidentified`). Having closed,
+   neither could have read a reply. Each refusal writes one line to the
+   unified log (`hc.admission`), with no command text; a connection that
+   closed without sending anything writes none. A client that waits for
+   its reply, or only shuts down its sending side, stays readable; c11's
+   CLI and every sender in its shell integration wait.
+3. The gate walks an identified caller's parents
+   (`TerminalController.descends`). A process with c11 on that chain is
+   admitted, provided every parent on the way started before its child and
+   the caller's pid is still the process seen at accept (same start time).
+   A process that took a dead process's number is judged neither as the
+   caller nor as one of its parents.
+4. Terminals that hc holds are not descendants of c11, so a caller outside
+   c11's chain is traced, with the operator's uid at every step, to the
+   root process of a terminal that c11's own hc core records (that recorded
+   root, such as `login`, may run root-effective when its real uid is the
+   operator's); commands from a caller it cannot place there are refused
+   (`hc_inventory_pending` while the core's inventory settles, then
+   `hc_caller_not_owned`).
+
+Like the ancestry check, this is a same-user attribution gate, not a
+boundary against code running as the operator (section 1). The other modes
+ask for no ancestry: an unidentified caller is judged by the password login
+in `password`, and by nothing further in `automation` and `allowAll`.
+
+The connection reader bounds what a caller can make c11 hold before a
+command is complete, checked after each 4 KiB read. One command line may
+be 64 MiB; a longer one is refused (`request_too_large`), nothing of it is
+run and the connection is closed, which a client still writing sees as a
+failed write. c11's own clients send nothing near that: the CLI stops a
+JSON workspace plan at 16 MiB and hc stops one terminal input under 1 MiB,
+each somewhat larger on the wire once escaped. A connection that would be
+refused at that moment (the `c11Only` rule above, or no password login
+yet) may hold 1 MiB of an unfinished line; past that c11 answers with the
+refusal that connection would get and closes it without reading the rest.
+One whose answer at that size is `hc_inventory_pending` is held there,
+unread, for up to 2 seconds, as long as the CLI retries that answer on a
+short command, and is then admitted or refused. The bound is per
+connection, on bytes held; it is not a limit on how many connections a
+process the socket's permissions let in may open. As of v0.58.0,
 command *dispatch* lives in per-domain handlers
 under `Sources/SocketHandlers/`; the connection ACL and ancestry gate
 remain in `TerminalController`, and the hc ownership walk is in
@@ -1391,13 +1436,14 @@ Sources/C11UserRuntime.swift:5-14                      (per-user folder rules)
 Sources/C11UserRuntime.swift:52-64                     (folder location, 0700, owned, not a symlink)
 Sources/C11UserRuntime.swift:100-139                   (breadcrumb write and read)
 Sources/C11UserRuntime.swift:283-322                   (legacy /tmp alias install)
-Sources/TerminalController.swift:461                   (accessMode = .c11Only default)
-Sources/TerminalController.swift:1276-1304             (ancestry walk: isDescendant, parentPid(of:))
-Sources/TerminalController.swift:2158                  (authResponseIfNeeded, per-connection login)
-Sources/TerminalController.swift:2478-2505             (c11Only connection check and hc ownership admission)
-Sources/HC/HCProcessAdmission.swift:447-490            (ownership walk against c11's own hc core)
-Sources/TerminalController.swift:2514                  (serveClientCommandLines; watch-stream login check :2552)
-Sources/TerminalController.swift:2649-2698             (serveCommandLines, newline framing)
+Sources/TerminalController.swift:462                   (accessMode = .c11Only default)
+Sources/TerminalController.swift:1280-1305             (prepareAcceptedSocket, acceptedPeer: the peer read at accept)
+Sources/TerminalController.swift:1308-1355             (ancestry walk: isDescendant, descends, processLink)
+Sources/TerminalController.swift:2209                  (authResponseIfNeeded, per-connection login)
+Sources/TerminalController.swift:2550-2582             (serveAcceptedClient: the c11Only caller rule and hc ownership admission)
+Sources/HC/HCProcessAdmission.swift:452-495            (ownership walk against c11's own hc core)
+Sources/TerminalController.swift:2594                  (serveClientCommandLines; watch-stream login check :2645)
+Sources/TerminalController.swift:2742-2874             (serveCommandLines: newline framing and the reader bounds)
 Sources/PrivateFileWriter.swift:69-91                  (store folders tightened to 0700 at launch)
 Sources/PrivateFileWriter.swift:978-990                (state save --out copy: 0600, non-empty folder refused)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
@@ -1412,7 +1458,7 @@ Sources/Events/EventLogLayout.swift:117-143            (per-launch file names, r
 Sources/SessionPersistence.swift:574-597               (session snapshot scrollback)
 Sources/SocketHandlers/                                (per-domain command dispatch, v0.58.0)
 Sources/Metadata/SocketPanelRefValidator.swift         (unresolvedTarget: routing-key classification, 1.7.9)
-Sources/TerminalController.swift:3750-3774             (v2RejectUnresolvableTargetHandles; stream entry :2578)
+Sources/TerminalController.swift:3932-3956             (v2RejectUnresolvableTargetHandles; stream entry :2671)
 Sources/SocketHandlers/SocketDispatch.swift:88         (worker v2 entry; main v2 entry :1188)
 Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store and c11.relaunch envelope)
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)

@@ -21,8 +21,12 @@ enum MessagesPageLayout {
         )
     }
 
-    static func defaultPageURL() throws -> URL {
-        pageURL(state: try EventLogLayout.defaultStateURL())
+    /// `<user temp>c11/messages`, in c11's own per-user folder on the boot
+    /// volume: where the page goes when no other account's change can be
+    /// ruled out on the path to `<state>/messages` (C11-729).
+    static func defaultFallbackDirectoryURL() -> URL {
+        URL(fileURLWithPath: C11UserRuntime.directoryPath(), isDirectory: true)
+            .appendingPathComponent(directoryName, isDirectory: true)
     }
 
     static func pageFileName(bundleIdentifier: String?) -> String {
@@ -45,6 +49,14 @@ enum MessagesPageLayout {
         let isPage = name == fileName
             || (name.hasPrefix("messages-") && name.hasSuffix(".html"))
         return isPage && url.deletingLastPathComponent().lastPathComponent == directoryName
+    }
+
+    /// `page`, with the fragment (the view and scope) a browser at `url` shows.
+    static func page(_ page: URL, keepingFragmentOf url: URL) -> URL {
+        guard let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment,
+              var components = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return page }
+        components.percentEncodedFragment = fragment
+        return components.url ?? page
     }
 }
 

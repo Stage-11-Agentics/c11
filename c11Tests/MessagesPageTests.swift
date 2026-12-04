@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 
 #if canImport(c11_DEV)
@@ -1563,5 +1564,265 @@ extension MessagesPageTests {
         let page = MessagesPageLayout.pageURL(state: tempDir)
         XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appendingPathComponent(page.lastPathComponent).path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+}
+
+extension MessagesPageTests {
+    private static func physical(_ url: URL) throws -> String {
+        guard let resolved = Darwin.realpath(url.path, nil) else { throw POSIXError(.ENOENT) }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    private static func loaded(_ load: MessagesPageWriter.PageLoad) -> String? {
+        if case let .load(url) = load { return url.path }
+        return nil
+    }
+
+    private func pageWriter(state: URL, fallback: URL?) -> MessagesPageWriter {
+        MessagesPageWriter(stateURL: state, fallbackDirectoryURL: fallback, debounceInterval: 0,
+                           observeEvents: false, allowStartUnderXCTest: true,
+                           label: "com.stage11.c11.messages-page-tests-\(UUID().uuidString)")
+    }
+
+    /// The page as `ensurePage` hands it back, and the page `ensureFreshPage` hands back after it.
+    private func readyPages(_ writer: MessagesPageWriter) -> (URL?, URL?) {
+        var ensured: URL?
+        var fresh: URL?
+        let first = expectation(description: "ensurePage")
+        writer.ensurePage { ensured = try? $0.get(); first.fulfill() }
+        wait(for: [first], timeout: 10)
+        let second = expectation(description: "ensureFreshPage")
+        writer.ensureFreshPage { fresh = try? $0.get(); second.fulfill() }
+        wait(for: [second], timeout: 10)
+        return (ensured, fresh)
+    }
+
+    /// C11-729: a browser loads the page by path, so it gets the launch-prompt
+    /// rule. On a volume that keeps no owners the page is written in c11's own
+    /// per-user folder, and every way to the page hands that one back: never a
+    /// page already at the default path, which another account could have put
+    /// there, and nothing is written there.
+    func testOnAVolumeThatKeepsNoOwnersThePageIsKeptInC11sOwnFolder() throws {
+        addTeardownBlock { PrivateFileWriter.foldersKeepingNoOwnersForTesting = [] }
+        let state = tempDir.appendingPathComponent("state", isDirectory: true)
+        let directory = MessagesPageLayout.directoryURL(state: state)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = MessagesPageLayout.pageURL(state: state).lastPathComponent
+        let planted = Data("<script>another account's page</script>".utf8)
+        try planted.write(to: directory.appendingPathComponent(name))
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(directory)]
+        let userTemp = tempDir.appendingPathComponent("user-temp", isDirectory: true)
+        XCTAssertEqual(mkdir(userTemp.path, mode_t(0o700)), 0)
+        let fallback = userTemp.appendingPathComponent("c11/messages", isDirectory: true)
+
+        let writer = pageWriter(state: state, fallback: fallback)
+        writer.start()
+        defer { writer.stopForTesting() }
+        XCTAssertNil(writer.existingPageURL(), "the page at the default path was handed back unchecked")
+
+        let expected = try Self.physical(userTemp) + "/c11/messages/" + name
+        let posted = expectation(forNotification: MessagesPageWriter.pageDidWriteNotification, object: nil) {
+            ($0.object as? URL)?.path == expected
+        }
+        posted.assertForOverFulfill = false
+        let (ensured, fresh) = readyPages(writer)
+        wait(for: [posted], timeout: 10)
+        XCTAssertEqual(ensured?.path, expected)
+        XCTAssertEqual(fresh?.path, expected)
+        XCTAssertEqual(writer.existingPageURL()?.path, expected)
+        XCTAssertTrue(try String(contentsOfFile: expected, encoding: .utf8).contains(#"data-view="traffic""#))
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(name)), planted)
+    }
+
+    /// C11-729: under a folder another account can rename things in, the page
+    /// goes to c11's own folder; under a sticky one it stays. With nowhere
+    /// safe to keep it, there is no page.
+    func testThePageIsKeptOnlyUnderAPathNoOtherAccountCanChange() throws {
+        func state(under name: String, mode: mode_t) -> URL {
+            let parent = tempDir.appendingPathComponent(name, isDirectory: true)
+            XCTAssertEqual(mkdir(parent.path, mode), 0)
+            XCTAssertEqual(chmod(parent.path, mode), 0)
+            let state = parent.appendingPathComponent("state", isDirectory: true)
+            XCTAssertEqual(mkdir(state.path, mode_t(0o700)), 0)
+            return state
+        }
+        let userTemp = tempDir.appendingPathComponent("user-temp", isDirectory: true)
+        XCTAssertEqual(mkdir(userTemp.path, mode_t(0o700)), 0)
+        let fallback = userTemp.appendingPathComponent("c11/messages", isDirectory: true)
+
+        let open = state(under: "open", mode: 0o777)
+        let name = MessagesPageLayout.pageURL(state: open).lastPathComponent
+        let moved = pageWriter(state: open, fallback: fallback)
+        moved.start()
+        XCTAssertEqual(readyPages(moved).0?.path, try Self.physical(userTemp) + "/c11/messages/" + name)
+        moved.stopForTesting()
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: MessagesPageLayout.directoryURL(state: open).appendingPathComponent(name).path),
+            "a page was kept where another account could rename its folder")
+
+        let sticky = state(under: "sticky", mode: 0o1777)
+        let kept = pageWriter(state: sticky, fallback: fallback)
+        kept.start()
+        XCTAssertEqual(readyPages(kept).0?.path,
+                       try Self.physical(MessagesPageLayout.directoryURL(state: sticky)) + "/" + name)
+        kept.stopForTesting()
+
+        // A page kept where its folder later opened to others is forgotten.
+        let later = state(under: "later-open", mode: 0o755)
+        let forgetting = pageWriter(state: later, fallback: nil)
+        forgetting.start()
+        defer { forgetting.stopForTesting() }
+        XCTAssertNotNil(readyPages(forgetting).0)
+        XCTAssertNotNil(forgetting.keptPage())
+        XCTAssertEqual(chmod(later.deletingLastPathComponent().path, mode_t(0o777)), 0)
+        XCTAssertThrowsError(try forgetting.rebuildNowForTesting())
+        XCTAssertNil(forgetting.keptPage(), "a page kept where another account can now rename its folder was still handed out")
+
+        let nowhere = state(under: "open-no-fallback", mode: 0o777)
+        let refused = pageWriter(state: nowhere, fallback: nil)
+        refused.start()
+        defer { refused.stopForTesting() }
+        XCTAssertThrowsError(try refused.rebuildNowForTesting())
+        XCTAssertNil(refused.existingPageURL())
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: MessagesPageLayout.directoryURL(state: nowhere).appendingPathComponent(name).path))
+    }
+
+    /// C11-729: with the state folder reached through a link (the migration's
+    /// `c11` to `c11h`, or the user's own), the page is handed back by its
+    /// path with every link resolved, the one its check judged.
+    func testThePageIsHandedBackByItsPathWithNoLinkOnIt() throws {
+        let support = tempDir.appendingPathComponent("Application Support", isDirectory: true)
+        let real = support.appendingPathComponent("c11h", isDirectory: true)
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let state = support.appendingPathComponent("c11", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: state.path, withDestinationPath: "c11h")
+        let writer = pageWriter(state: state, fallback: nil)
+        writer.start()
+        defer { writer.stopForTesting() }
+        let name = MessagesPageLayout.pageURL(state: state).lastPathComponent
+        let expected = try Self.physical(real) + "/messages/" + name
+        XCTAssertEqual(readyPages(writer).0?.path, expected)
+        XCTAssertEqual(writer.existingPageURL()?.path, expected)
+        XCTAssertEqual(try Self.physical(URL(fileURLWithPath: expected)), expected)
+        // A panel saved with the page's path through the link loads it here.
+        let throughLink = MessagesPageLayout.pageURL(state: state)
+        XCTAssertEqual(Self.loaded(writer.pageLoad(for: throughLink)), expected)
+        // A page others could have changed is not handed back as found, by
+        // its mode or by an allow ACL.
+        XCTAssertEqual(chmod(expected, mode_t(0o646)), 0)
+        XCTAssertNil(writer.existingPageURL())
+        XCTAssertEqual(chmod(expected, mode_t(0o600)), 0)
+        XCTAssertEqual(writer.existingPageURL()?.path, expected)
+        let chmodACL = Process()
+        chmodACL.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        chmodACL.arguments = ["+a", "everyone allow write", expected]
+        try chmodACL.run()
+        chmodACL.waitUntilExit()
+        XCTAssertEqual(chmodACL.terminationStatus, 0)
+        XCTAssertNil(writer.existingPageURL())
+        XCTAssertNil(writer.keptPage(), "a page found unsafe was still handed out")
+    }
+
+    /// C11-729: this build's page loads only from where the writer keeps it.
+    /// A load from any place the page is or was kept goes there with its view
+    /// and scope; until the writer has written or found the page such a load
+    /// waits; any other file loads as it is.
+    func testThePageLoadsOnlyFromWhereTheWriterKeepsIt() throws {
+        addTeardownBlock { PrivateFileWriter.foldersKeepingNoOwnersForTesting = [] }
+        let state = tempDir.appendingPathComponent("state", isDirectory: true)
+        let directory = MessagesPageLayout.directoryURL(state: state)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(directory)]
+        let userTemp = tempDir.appendingPathComponent("user-temp", isDirectory: true)
+        XCTAssertEqual(mkdir(userTemp.path, mode_t(0o700)), 0)
+        let fallback = userTemp.appendingPathComponent("c11/messages", isDirectory: true)
+        let writer = pageWriter(state: state, fallback: fallback)
+        defer { writer.stopForTesting() }
+        let name = MessagesPageLayout.pageURL(state: state).lastPathComponent
+        let scope = "web:panel=8D3B0F7E-2C1A-4E59-9C1D-1F0B7A6E5D42&n=3"
+        let earlier = try XCTUnwrap(URL(string: MessagesPageLayout.pageURL(state: state).absoluteString + "#" + scope))
+
+        // Before the writer starts, nothing by the page's name loads.
+        XCTAssertEqual(writer.pageLoad(for: earlier), .wait)
+        var held: URL?
+        let ready = expectation(description: "held load")
+        writer.whenPageReady(for: earlier) { held = $0; ready.fulfill() }
+        writer.start()
+        wait(for: [ready], timeout: 10)
+        let kept = URL(fileURLWithPath: try Self.physical(userTemp) + "/c11/messages/" + name)
+        XCTAssertEqual(held?.path, kept.path)
+        XCTAssertEqual(held?.fragment, scope)
+
+        guard case let .load(sent) = writer.pageLoad(for: earlier) else { return XCTFail("the earlier place was loaded as it is") }
+        XCTAssertEqual(sent.path, kept.path)
+        XCTAssertEqual(sent.fragment, scope)
+        XCTAssertEqual(Self.loaded(writer.pageLoad(for: kept)), kept.path)
+        XCTAssertEqual(Self.loaded(writer.pageLoad(for: URL(fileURLWithPath: try Self.physical(directory) + "/" + name))), kept.path)
+        let elsewhere = tempDir.appendingPathComponent("elsewhere/messages/\(name)")
+        XCTAssertEqual(writer.pageLoad(for: elsewhere), .ordinary, "another folder's file by the page's name was taken for it")
+        XCTAssertEqual(writer.pageLoad(for: directory.appendingPathComponent("messages-com.example.other.html")), .ordinary)
+        XCTAssertEqual(writer.pageLoad(for: directory.appendingPathComponent("notes.html")), .ordinary)
+        XCTAssertEqual(writer.pageLoad(for: try XCTUnwrap(URL(string: "https://example.com/messages/\(name)"))), .ordinary)
+    }
+
+    /// C11-729: a load of the page where an earlier run kept it in c11's
+    /// per-user folder follows it, by the folder's `/var` name or its
+    /// `/private/var` one, though this run never opened that folder. A
+    /// writer that never writes a page holds nothing.
+    func testThePagesPerUserPlaceMatchesByEitherNameAndAWriterThatNeverWritesHoldsNothing() throws {
+        let state = tempDir.appendingPathComponent("state", isDirectory: true)
+        XCTAssertEqual(mkdir(state.path, mode_t(0o700)), 0)
+        let fallback = URL(fileURLWithPath: "/var/folders/zz/c11-729-\(UUID().uuidString)/T/c11/messages", isDirectory: true)
+        let writer = pageWriter(state: state, fallback: fallback)
+        defer { writer.stopForTesting() }
+        writer.start()
+        let kept = try XCTUnwrap(readyPages(writer).0)
+        let name = kept.lastPathComponent
+        XCTAssertEqual(Self.loaded(writer.pageLoad(for: fallback.appendingPathComponent(name))), kept.path)
+        XCTAssertEqual(Self.loaded(writer.pageLoad(for: URL(fileURLWithPath: "/private" + fallback.path + "/" + name))), kept.path)
+
+        let idle = MessagesPageWriter(stateURL: state, fallbackDirectoryURL: fallback, allowStartUnderXCTest: false)
+        idle.start()
+        XCTAssertEqual(idle.pageLoad(for: MessagesPageLayout.pageURL(state: state)), .ordinary)
+        var target: URL?
+        idle.whenPageReady(for: MessagesPageLayout.pageURL(state: state)) { target = $0 }
+        XCTAssertEqual(target?.path, MessagesPageLayout.pageURL(state: state).path)
+    }
+
+    /// C11-729: with nowhere safe to keep the page, a held load of the page is
+    /// dropped, and a file elsewhere by the page's name still loads.
+    func testWithNowhereSafeForThePageItsLoadsAreDroppedAndOtherFilesLoad() throws {
+        addTeardownBlock { PrivateFileWriter.foldersKeepingNoOwnersForTesting = [] }
+        let state = tempDir.appendingPathComponent("state", isDirectory: true)
+        let directory = MessagesPageLayout.directoryURL(state: state)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(directory)]
+        let writer = pageWriter(state: state, fallback: nil)
+        defer { writer.stopForTesting() }
+        writer.start()
+        let name = MessagesPageLayout.pageURL(state: state).lastPathComponent
+        let elsewhere = tempDir.appendingPathComponent("elsewhere/messages/\(name)")
+        XCTAssertEqual(writer.pageLoad(for: elsewhere), .wait)
+        let other = expectation(description: "the other file loads")
+        writer.whenPageReady(for: elsewhere) { XCTAssertEqual($0.path, elsewhere.path); other.fulfill() }
+        let dropped = expectation(description: "the page's own load is dropped")
+        dropped.isInverted = true
+        writer.whenPageReady(for: MessagesPageLayout.pageURL(state: state)) { _ in dropped.fulfill() }
+        wait(for: [other], timeout: 10)
+        wait(for: [dropped], timeout: 0.5)
+        XCTAssertNil(writer.keptPage())
+    }
+
+    /// C11-729: a page load sent where the page is kept keeps its view and
+    /// scope exactly, an escaped character included.
+    func testAPageSentWhereItIsKeptKeepsItsViewAndScope() throws {
+        let page = URL(fileURLWithPath: "/private/var/folders/xy/T/c11/messages/messages.html")
+        let earlier = try XCTUnwrap(URL(string: "file:///tmp/earlier/Application%20Support/c11/messages/messages.html#web:workspace=a%20b&n=3"))
+        let sent = MessagesPageLayout.page(page, keepingFragmentOf: earlier)
+        XCTAssertEqual(sent.path, page.path)
+        XCTAssertTrue(sent.absoluteString.hasSuffix("#web:workspace=a%20b&n=3"), sent.absoluteString)
+        XCTAssertEqual(MessagesPageLayout.page(page, keepingFragmentOf: URL(fileURLWithPath: page.path)), page)
     }
 }

@@ -43,7 +43,7 @@ extension TerminalController {
     /// opening a monitoring view must preserve the operator's workspace/tab.
     private func v2MessagesView(params: [String: Any]) -> V2CallResult {
         MessagesPageWriter.shared.start()
-        guard let pageURL = try? MessagesPageLayout.defaultPageURL() else {
+        guard (try? EventLogLayout.defaultStateURL()) != nil else {
             return .err(code: "unavailable", message: "Messages page path is unavailable", data: nil)
         }
         guard let workspaceManager = v2ResolveWorkspaceManager(params: params) else {
@@ -73,7 +73,9 @@ extension TerminalController {
             )
         }
 
-        if !FileManager.default.fileExists(atPath: pageURL.path) {
+        // Only the page where the writer keeps it, never one at c11's default
+        // path unchecked: the browser loads it by path (C11-729).
+        guard let pageURL = MessagesPageWriter.shared.keptPage() else {
             MessagesPageWriter.shared.ensurePage { [weak self, weak workspaceManager] result in
                 guard case let .success(readyURL) = result,
                       let self,
@@ -88,7 +90,6 @@ extension TerminalController {
                 }
             }
             return .ok([
-                "url": pageURL.absoluteString,
                 "workspace_id": targetWorkspaceID.uuidString,
                 "pending": true,
             ])
@@ -117,14 +118,23 @@ extension TerminalController {
             ])
         }
 
-        if let existingPanel = targetWorkspace.panels.values
-            .compactMap({ $0 as? BrowserPanel })
-            .first(where: { panel in
-                guard let currentURL = panel.currentURL else { return false }
-                return currentURL.standardizedFileURL.path == pageURL.standardizedFileURL.path
+        let browsers = targetWorkspace.panels.values.compactMap { $0 as? BrowserPanel }
+        let pagePath = pageURL.standardizedFileURL.path
+        if let existingPanel = browsers.first(where: { $0.currentURL?.standardizedFileURL.path == pagePath })
+            ?? browsers.first(where: { panel in
+                panel.currentURL.map { MessagesPageWriter.shared.pageLoad(for: $0) != .ordinary } == true
             }) {
             // Reload the page in place, but do not select its workspace or tab.
-            existingPanel.reload()
+            // A panel on one of the page's earlier places follows it here
+            // (C11-729); a hibernated one is left asleep and loads it here
+            // when it wakes.
+            if existingPanel.lifecycleState != .hibernated {
+                if let currentURL = existingPanel.currentURL, currentURL.standardizedFileURL.path != pagePath {
+                    _ = existingPanel.navigate(to: MessagesPageLayout.page(pageURL, keepingFragmentOf: currentURL))
+                } else {
+                    existingPanel.reload()
+                }
+            }
             return .ok([
                 "url": pageURL.absoluteString,
                 "workspace_id": targetWorkspace.id.uuidString,

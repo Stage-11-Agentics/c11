@@ -2942,6 +2942,9 @@ final class BrowserPanel: Panel, ObservableObject {
     /// notification reloads only this local page and never touches ordinary
     /// browser tabs.
     private var messagesPageURL: URL?
+    /// A load of the messages page held until its writer knows where the
+    /// page is kept (C11-729).
+    private var heldMessagesPageLoad: URL?
 
     /// Whether the browser panel should render its WKWebView in the content area.
     /// New browser tabs stay in an empty "new tab" state until first navigation.
@@ -3647,6 +3650,9 @@ final class BrowserPanel: Panel, ObservableObject {
         }
         navDelegate.shouldBlockInsecureHTTPNavigation = { [weak self] url in
             self?.shouldBlockInsecureHTTPNavigation(to: url) ?? false
+        }
+        navDelegate.reroutesMessagesPageLoad = { [weak self] url in
+            self?.reroutesMessagesPageLoad(url) ?? false
         }
         navDelegate.handleBlockedInsecureHTTPNavigation = { [weak self] request, intent in
             self?.presentInsecureHTTPAlert(for: request, intent: intent, recordTypedNavigation: false)
@@ -4921,14 +4927,22 @@ final class BrowserPanel: Panel, ObservableObject {
                       let messagesPageURL = self.messagesPageURL,
                       let currentURL = self.currentURL,
                       MessagesPageLayout.isMessagesPageURL(currentURL),
-                      writtenURL.standardizedFileURL.path == messagesPageURL.standardizedFileURL.path,
                       currentURL.standardizedFileURL.path == messagesPageURL.standardizedFileURL.path else {
                     // A browser back/forward navigation may leave the
                     // observer installed while the current document is no
                     // longer the messages page. Never reload that document.
                     return
                 }
-                self.reload()
+                if writtenURL.standardizedFileURL.path == messagesPageURL.standardizedFileURL.path {
+                    self.reload()
+                } else if self.lifecycleState != .hibernated,
+                          case let .load(target) = MessagesPageWriter.shared.pageLoad(for: currentURL),
+                          target != currentURL {
+                    // The page moved since this panel loaded it: follow it
+                    // to where c11 keeps it now (C11-729). A hibernated
+                    // panel is not woken; its next load goes there anyway.
+                    _ = self.navigate(to: target)
+                }
             }
         }
     }
@@ -4948,6 +4962,21 @@ final class BrowserPanel: Panel, ObservableObject {
         }
         messagesPageURL = nextURL
         installMessagesPageReloadObserverIfNeeded()
+    }
+
+    /// C11-729: WebKit is about to load `url` in the main frame. When it is
+    /// this build's messages page from anywhere but where its writer keeps
+    /// it, the load is taken over by `navigate(to:)` and this returns true.
+    private func reroutesMessagesPageLoad(_ url: URL) -> Bool {
+        switch MessagesPageWriter.shared.pageLoad(for: url) {
+        case .ordinary:
+            return false
+        case let .load(target) where target == url:
+            return false
+        case .load, .wait:
+            DispatchQueue.main.async { [weak self] in _ = self?.navigate(to: url) }
+            return true
+        }
     }
 
     /// Navigate to a URL
@@ -4978,6 +5007,28 @@ final class BrowserPanel: Panel, ObservableObject {
             }
             return record(disposition: .proceeded)
         }
+        // C11-729: this build's messages page loads only from where its
+        // writer keeps it, never from a place another account could have
+        // changed (a panel restored or woken on an earlier place included).
+        switch MessagesPageWriter.shared.pageLoad(for: url) {
+        case .ordinary:
+            break
+        case let .load(target):
+            if target != url { return navigate(to: target, recordTypedNavigation: recordTypedNavigation) }
+        case .wait:
+            currentURL = url
+            heldMessagesPageLoad = url
+            MessagesPageWriter.shared.whenPageReady(for: url) { [weak self] target in
+                DispatchQueue.main.async {
+                    // Not when another load has come since, the page's own
+                    // write-follow included.
+                    guard let self, self.heldMessagesPageLoad == url, self.currentURL == url else { return }
+                    _ = self.navigate(to: target, recordTypedNavigation: recordTypedNavigation)
+                }
+            }
+            return record(disposition: .proceeded)
+        }
+        heldMessagesPageLoad = nil
         updateMessagesPageReloadObserver(for: url)
         supersedeInsecureHTTPConsentIfNeeded(for: url)
         let request = URLRequest(url: url)
@@ -7646,6 +7697,9 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
     /// input on it, on screen); a refusal shows its notice. Unset refuses.
     var pageMayOpenWindow: ((WKWebView, String?) -> Bool)?
     var shouldBlockInsecureHTTPNavigation: ((URL) -> Bool)?
+    /// C11-729: true when a main-frame load is the messages page from a
+    /// place other than where its writer keeps it; the panel has taken it.
+    var reroutesMessagesPageLoad: ((URL) -> Bool)?
     var handleBlockedInsecureHTTPNavigation: ((URLRequest, BrowserInsecureHTTPNavigationIntent) -> Void)?
     /// Page-initiated opens of non-web schemes; never NSWorkspace directly.
     var requestExternalOpen: ((URL, BrowserExternalOpenOrigin, Bool, WKWebView) -> Void)?
@@ -7955,6 +8009,18 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
             )
 #endif
             handleBlockedInsecureHTTPNavigation?(navigationAction.request, intent)
+            decisionHandler(.cancel)
+            return
+        }
+
+        // C11-729: a load of the messages page that did not come through the
+        // panel's own navigation (a restored back or forward entry, a link
+        // in a page) is cancelled and sent through it, which loads the page
+        // only from where its writer keeps it.
+        if let url = navigationAction.request.url,
+           navigationAction.targetFrame?.isMainFrame == true,
+           !shouldOpenInNewPanel,
+           reroutesMessagesPageLoad?(url) == true {
             decisionHandler(.cancel)
             return
         }

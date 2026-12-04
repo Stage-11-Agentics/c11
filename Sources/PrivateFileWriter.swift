@@ -6,6 +6,10 @@ enum PrivateFileWriter {
         case invalidSizeLimit
         case unsafeFile
         case tooLarge
+        /// On a volume that keeps no owners (FAT, exFAT, or a disk set to
+        /// ignore ownership), where any account could have written the file
+        /// and nothing says otherwise (C11-729).
+        case volumeKeepsNoOwners
 
         var errorDescription: String? {
             switch self {
@@ -15,6 +19,8 @@ enum PrivateFileWriter {
                 return String(localized: "browser.state.file.unsafeWithACL", defaultValue: "State file must be a regular file (not a symlink) owned by the current user, not writable by group or others, and without allow ACLs")
             case .tooLarge:
                 return String(localized: "browser.state.file.tooLarge", defaultValue: "State file exceeds the maximum allowed size")
+            case .volumeKeepsNoOwners:
+                return String(localized: "browser.state.file.volumeKeepsNoOwners", defaultValue: "State file is on a disk that keeps no owners (FAT, exFAT, or a disk set to ignore ownership), where any account could change it. c11 reads such a file only from a disk that keeps owners.")
             }
         }
     }
@@ -454,6 +460,15 @@ enum PrivateFileWriter {
             }
             defer { Darwin.close(file) }
             return try PrivateFileWriter.readOpenedPrivateFile(file, maxBytes: maxBytes, ignoresOwnership: ignoresOwnership)
+        }
+
+        /// `name` here is a file `read(named:)` would take; reads none of it.
+        func holdsPrivateFile(named name: String) -> Bool {
+            guard (try? requirePlainName(name)) != nil else { return false }
+            let file = openat(descriptor, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            guard file >= 0 else { return false }
+            defer { Darwin.close(file) }
+            return (try? PrivateFileWriter.checkOpenedPrivateFile(file, ignoresOwnership: ignoresOwnership)) != nil
         }
 
         /// What `name` here is, never what it leads to.
@@ -1011,7 +1026,7 @@ enum PrivateFileWriter {
     /// Writes `data` to `url` with exactly `mode` (0600 unless a caller needs
     /// an executable of its own, 0700) through an exclusive no-follow temporary
     /// file renamed over `url`, so a link at `url` is replaced, never followed.
-    static func write(_ data: Data, to url: URL, mode: mode_t = 0o600) throws {
+    static func write(_ data: Data, to url: URL, mode: mode_t = 0o600, refusingVolumeKeepingNoOwners: Bool = false) throws {
         let temporaryURL = url.deletingLastPathComponent()
             .appendingPathComponent(".c11-state.\(UUID().uuidString).tmp")
         let descriptor = try openPrivateTemporaryFile(at: temporaryURL)
@@ -1021,6 +1036,11 @@ enum PrivateFileWriter {
         defer {
             if descriptorIsOpen { Darwin.close(descriptor) }
             if temporaryFileExists { unlink(temporaryURL.path) }
+        }
+        // Judged on the file itself, so a folder changed after an earlier
+        // check by path is judged where the file really lands (C11-729).
+        if refusingVolumeKeepingNoOwners, volumeIgnoresOwnership(descriptor) {
+            throw ReadError.volumeKeepsNoOwners
         }
 
         try fill(descriptor, with: data, mode: mode)
@@ -1098,9 +1118,9 @@ enum PrivateFileWriter {
 
     /// Reads a regular file, never through a link at its own name, of at most
     /// `maxBytes`. It must be the user's, with no group or other write bit and
-    /// no allow ACL, on every volume. Only a read in a store folder the walk
-    /// judged (`StoreFolder.read`) takes a file on a volume that keeps no
-    /// owners as it is (C11-718).
+    /// no allow ACL, and not on a volume that keeps no owners, where that
+    /// proves nothing (C11-729). Only a read in a store folder the walk judged
+    /// (`StoreFolder.read`) takes a file on such a volume as it is (C11-718).
     static func readPrivateFile(at url: URL, maxBytes: Int) throws -> Data {
         guard maxBytes >= 0 else { throw ReadError.invalidSizeLimit }
 
@@ -1110,19 +1130,27 @@ enum PrivateFileWriter {
             throw posixError()
         }
         defer { Darwin.close(descriptor) }
+        // Owner and mode mean nothing there: on a disk set to ignore ownership
+        // every file reads as the reader's own (C11-729).
+        if volumeIgnoresOwnership(descriptor) { throw ReadError.volumeKeepsNoOwners }
         return try readOpenedPrivateFile(descriptor, maxBytes: maxBytes, ignoresOwnership: false)
+    }
+
+    /// Refuses a private file c11 would keep by path in `folder` when that
+    /// folder is on a volume that keeps no owners, where any account could
+    /// change it, as `readPrivateFile` refuses to read one (C11-729). A
+    /// folder that does not exist is left to the write, which fails there.
+    static func requireOwnersKept(in folder: URL) throws {
+        let descriptor = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { return }
+        defer { Darwin.close(descriptor) }
+        if volumeIgnoresOwnership(descriptor) { throw ReadError.volumeKeepsNoOwners }
     }
 
     /// The checks and the bounded read `readPrivateFile` makes, on a file
     /// already opened without following a link at its name.
     fileprivate static func readOpenedPrivateFile(_ descriptor: Int32, maxBytes: Int, ignoresOwnership: Bool) throws -> Data {
-        var info = stat()
-        guard fstat(descriptor, &info) == 0 else { throw posixError() }
-        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw ReadError.unsafeFile }
-        if !ignoresOwnership {
-            guard info.st_uid == getuid(), info.st_mode & mode_t(0o022) == 0 else { throw ReadError.unsafeFile }
-            if try hasExtendedAllowACL(descriptor) { throw ReadError.unsafeFile }
-        }
+        let info = try checkOpenedPrivateFile(descriptor, ignoresOwnership: ignoresOwnership)
         guard info.st_size >= 0 else { throw ReadError.unsafeFile }
         guard info.st_size <= off_t(maxBytes) else { throw ReadError.tooLarge }
 
@@ -1143,6 +1171,19 @@ enum PrivateFileWriter {
             guard count <= remaining else { throw ReadError.tooLarge }
             data.append(contentsOf: buffer.prefix(count))
         }
+    }
+
+    /// A regular file, and unless its volume keeps no owners the user's, with
+    /// no group or other write bit and no allow ACL.
+    fileprivate static func checkOpenedPrivateFile(_ descriptor: Int32, ignoresOwnership: Bool) throws -> stat {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw posixError() }
+        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw ReadError.unsafeFile }
+        if !ignoresOwnership {
+            guard info.st_uid == getuid(), info.st_mode & mode_t(0o022) == 0 else { throw ReadError.unsafeFile }
+            if try hasExtendedAllowACL(descriptor) { throw ReadError.unsafeFile }
+        }
+        return info
     }
 
     private static func posixError() -> POSIXError {

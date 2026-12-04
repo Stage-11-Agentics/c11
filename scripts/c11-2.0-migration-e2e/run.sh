@@ -9,7 +9,9 @@
 #       [--app-env K=V,K=V] [--app-sock <guest socket path>]
 #
 # baseline     c11h -> quit -> c11h again (the harness checking itself).
-# h15-to-2.0   c11h -> quit -> the --app build with C11_MIGRATION_QA=1; then a panel gets a journal state.
+# h15-to-2.0   c11h -> quit -> the --app build with C11_MIGRATION_QA=1; then a panel gets a journal state,
+#              an agent reads its staged launch prompt, and the messages page opens from c11h's folder,
+#              where a page panel restored on the c11 link's path loads it after a relaunch.
 # twice        h15-to-2.0, then quit and launch the --app build again.
 # back-to-c11h h15-to-2.0, then quit it and launch c11h: its own state and terminals.
 # baseline1x   c11 1.8.x world -> quit -> 1.8.x again (the 1.x checker checking itself).
@@ -285,8 +287,16 @@ case "$scenario" in
     guest check "app=$guest_app" label=first-2.0-launch $sock_arg || rc=1
     guest shot label=first-2.0-launch
     if [[ "$scenario" == h15-to-2.0 ]]; then
-      # C11-711: a panel of the adopted world gets a journal state. Last: it changes that panel.
+      # C11-711: a panel of the adopted world gets a journal state. After every check: it changes that panel.
       guest checkjournalstate "app=$guest_app" label=journal-state $sock_arg || rc=1
+      # C11-716 and C11-729: what is later read or loaded by path is kept with the migration's link resolved.
+      guest checkprompt "app=$guest_app" label=launch-prompt $sock_arg || rc=1
+      guest checkmessages "app=$guest_app" label=messages-page $sock_arg || rc=1
+      guest shot label=messages-page
+      guest quit "app=$guest_app" || rc=1
+      guest sessionearlierpage "app=$guest_app" label=messages-session-earlier || rc=1
+      guest relaunch "app=$guest_app" "env=$mig_env" $sock_arg || exit 2
+      guest checkmessagesrestored "app=$guest_app" label=messages-page-restored $sock_arg || rc=1
     elif [[ "$scenario" == twice ]]; then
       guest quit "app=$guest_app" || rc=1
       guest relaunch "app=$guest_app" "env=$mig_env" $sock_arg || exit 2

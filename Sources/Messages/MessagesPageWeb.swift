@@ -61,9 +61,13 @@ enum MessagesPageWeb {
     @MainActor
     private static func present(_ target: URL, page: URL, centredOn panelID: UUID, in workspace: Workspace) {
         let pagePath = page.standardizedFileURL.path
-        if let existing = workspace.panels.values
-            .compactMap({ $0 as? BrowserPanel })
-            .first(where: { $0.currentURL?.standardizedFileURL.path == pagePath }) {
+        let browsers = workspace.panels.values.compactMap { $0 as? BrowserPanel }
+        // A panel on one of the page's earlier places is the page too; its
+        // load goes where the page is kept (C11-729).
+        if let existing = browsers.first(where: { $0.currentURL?.standardizedFileURL.path == pagePath })
+            ?? browsers.first(where: { panel in
+                panel.currentURL.map { MessagesPageWriter.shared.pageLoad(for: $0) != .ordinary } == true
+            }) {
             _ = existing.navigate(to: target)
             workspace.focusPanel(existing.id)
             return

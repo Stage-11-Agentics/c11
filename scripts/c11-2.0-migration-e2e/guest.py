@@ -19,7 +19,21 @@ check     every recorded panel is back attached: same shell pid, same stand-in
           (c11h's, from its inherited env) still reaches the running app. For
           the 2.0 app, the lifecycle journal is available too (C11-711).
 checkjournalstate  a panel of the adopted world gets a journal state. It
-          changes the panel it uses, so it runs last.
+          changes the panel it uses, so it runs after every `check`.
+checkprompt  an agent launched with a staged prompt in the adopted world reads
+          it from Application Support/c11h (the migration's link resolved), in
+          0700 folders, as a 0600 file (C11-716).
+checkmessages  `messages view` in the adopted world opens the page from
+          Application Support/c11h/messages, with no link on its path, and a
+          browser panel asked for the same page through the c11 link loads it
+          from there too (C11-729).
+sessionearlierpage  with the app quit, the session names the page through
+          the c11 link, as a session saved before the page moved does, and
+          that second panel sits on a plain page with the earlier place as
+          its back entry.
+checkmessagesrestored  after the relaunch, the viewer restored on the
+          earlier place loads the page from c11h/messages, and so does the
+          second panel going back (C11-729).
 
 Never run on a host: it kills every herdr-core and wipes c11h state in $HOME.
 """
@@ -940,6 +954,300 @@ def check_journal_state(a):
         raise SystemExit(1)  # failed verdict
 
 
+# C11-716 and C11-729: what an agent or the browser later loads by path is kept
+# under Application Support/c11h, the migration's link resolved, never through it.
+SUPPORT = f"{HOME}/Library/Application Support"
+
+READER_SRC = r"""
+import json, os, sys
+out = sys.argv[1]
+instruction = sys.argv[2] if len(sys.argv) > 2 else ""
+pre, suf = "Read the file at ", ". It is your brief."
+v = {"argv_count": len(sys.argv), "instruction": instruction[-400:], "uid": os.getuid()}
+path = instruction[len(pre):-len(suf)] if instruction.startswith(pre) and instruction.endswith(suf) else None
+v["path"] = path
+def m(p):
+    try:
+        st = os.lstat(p)
+        return {"mode": oct(st.st_mode & 0o7777), "uid": st.st_uid, "link": os.path.islink(p)}
+    except OSError as e:
+        return {"error": repr(e)}
+if path:
+    v["realpath"] = os.path.realpath(path)
+    v["file"] = m(path)
+    v["namespace"] = m(os.path.dirname(path))
+    v["launch_prompts"] = m(os.path.dirname(os.path.dirname(path)))
+    v["links_on_path"] = [p for p in ("/" + "/".join(path.split("/")[1:i + 1]) for i in range(1, len(path.split("/"))))
+                          if os.path.islink(p)]
+    try:
+        v["text"] = open(path, encoding="utf-8").read()
+    except OSError as e:
+        v["read_error"] = repr(e)
+json.dump(v, open(out + ".tmp", "w"))
+os.rename(out + ".tmp", out)
+"""
+
+
+def lstat_of(path):
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return {"error": repr(e)}
+    return {"mode": oct(st.st_mode & 0o7777), "uid": st.st_uid, "link": stat.S_ISLNK(st.st_mode),
+            "target": os.readlink(path) if stat.S_ISLNK(st.st_mode) else None}
+
+
+def links_on(path):
+    parts = path.split("/")[1:]
+    return [p for p in ("/" + "/".join(parts[:i + 1]) for i in range(len(parts))) if os.path.islink(p)]
+
+
+def finish(label, verdict):
+    verdict["result"] = "pass" if all(verdict["assertions"].values()) else "fail"
+    save_verdict(label, verdict)
+    print("===MIG-VERDICT-BEGIN===")
+    print(json.dumps(verdict, indent=1))
+    print("===MIG-VERDICT-END===")
+    say(label, verdict["result"], {k: v for k, v in verdict["assertions"].items() if not v} or "all pass")
+    if verdict["result"] != "pass":
+        raise SystemExit(1)  # failed verdict
+
+
+def check_prompt(a):
+    """C11-716: `launch-agent --prompt-file` for a custom kind whose command
+    reads the prompt it is handed. The prompt is staged with the migration's
+    link resolved, 0700 folders and a 0600 file, and read back exactly."""
+    app = a["app"]
+    label = a.get("label", "launch-prompt")
+    cli = CLI(app, a.get("sock") or default_sock(app))
+    tag = uuid.uuid4().hex[:12]
+    reader, out = f"{W}/prompt-reader.py", f"{W}/prompt-reader-{tag}.json"
+    os.makedirs(W, exist_ok=True)
+    open(reader, "w").write(READER_SRC)
+    kind = "mig-e2e-prompt-reader"
+    agents = f"{HOME}/.config/c11/agents"
+    os.makedirs(agents, exist_ok=True)
+    json.dump({"command": f"/usr/bin/python3 {reader} {out}", "promptDelivery": "positional"},
+              open(f"{agents}/{kind}.json", "w"))
+    text = f"migration e2e launch prompt {tag}\nline two 'quoted' $HOME `true`\n"
+    src = f"{W}/prompt-{tag}.txt"
+    open(src, "w").write(text)
+    p = cli.run("--json", "launch-agent", "--type", kind, "--new-workspace", "--prompt-file", src,
+                "--cwd", "/tmp", "--title", "prompt-proof", check=False, timeout=60)
+    wait_for(lambda: os.path.exists(out), 30)
+    r = json.load(open(out)) if os.path.exists(out) else {}
+    staged = f"{SUPPORT}/c11h/runtime/launch-prompts"
+    launch_out = (p.stdout + p.stderr)[-600:]
+    verdict = {"label": label, "app": app, "at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
+               "state_root": lstat_of(f"{SUPPORT}/c11"), "launch_rc": p.returncode, "launch_out": launch_out,
+               "reader": json.loads(json.dumps(r).replace(HOME, "~")),
+               "assertions": {
+                   "state_root_is_the_adoption_link": lstat_of(f"{SUPPORT}/c11").get("target") == "c11h",  # c11-2.0:legacy
+                   "launched": p.returncode == 0 and "unsafe" not in launch_out.lower(),
+                   "staged_under_c11h": (r.get("path") or "").startswith(staged + "/"),
+                   "no_link_on_its_path": r.get("links_on_path") == [] and r.get("realpath") == r.get("path"),
+                   "folders_0700": (r.get("launch_prompts") or {}).get("mode") == "0o700"
+                                   and (r.get("namespace") or {}).get("mode") == "0o700",
+                   "file_0600_and_ours": (r.get("file") or {}).get("mode") == "0o600"
+                                         and (r.get("file") or {}).get("uid") == os.getuid(),
+                   "read_back_exactly": r.get("text") == text,
+               }}
+    finish(label, verdict)
+
+
+def messages_page_name(app):
+    """`MessagesPageLayout.pageFileName`: c11's release page, else one per bundle."""
+    bid = plistlib.load(open(f"{app}/Contents/Info.plist", "rb"))["CFBundleIdentifier"]
+    if bid == "com.stage11.c11":
+        return "messages.html"
+    import re
+    return f"messages-{re.sub(r'[^A-Za-z0-9._-]', '_', bid) or 'c11'}.html"
+
+
+def browser_urls(cli):
+    """Each browser panel's current URL, from the app."""
+    _, panels = tree_panels(cli)
+    out = {}
+    for pid, p in panels.items():
+        if p.get("type") != "browser":
+            continue
+        r = cli.run("--json", "browser", pid, "get", "url", check=False)
+        try:
+            out[pid] = json.loads(r.stdout).get("url")
+        except ValueError:
+            out[pid] = None
+    return out
+
+
+def url_path(url):
+    from urllib.parse import unquote, urlsplit
+    return unquote(urlsplit(url).path) if url and url.startswith("file:") else None
+
+
+def check_messages(a):
+    """C11-729: `messages view` opens the page from c11h/messages, with no link
+    on its path, 0700 folder, 0600 page. A browser panel asked to load the
+    same page through the c11 link loads it from c11h too; its id is kept for
+    `sessionearlierpage` and `checkmessagesrestored`."""
+    app = a["app"]
+    label = a.get("label", "messages-page")
+    cli = CLI(app, a.get("sock") or default_sock(app))
+    name = messages_page_name(app)
+    page = f"{SUPPORT}/c11h/messages/{name}"  # c11-2.0:legacy
+    earlier = f"{SUPPORT}/c11/messages/{name}"
+    t, _ = tree_panels(cli)
+    ws = next((w["id"] for w in tree_workspaces(t) if w.get("selected")), None) \
+        or next((w["id"] for w in tree_workspaces(t)), None)
+    verdict = {"label": label, "app": app, "at": time.strftime("%Y-%m-%d %H:%M:%S %Z"), "workspace": ws,
+               "page": page.replace(HOME, "~"), "assertions": {"a_workspace_to_open_in": ws is not None}}
+    if ws is None:
+        return finish(label, verdict)
+    view = cli.run("--json", "messages", "view", "--workspace", ws, check=False, timeout=60)
+    shown = {}
+    wait_for(lambda: page in [url_path(u) for u in shown.update(browser_urls(cli)) or shown.values()], 30, 1.0)
+    viewer = next((pid for pid, u in shown.items() if url_path(u) == page), None)
+    try:
+        html = open(page, encoding="utf-8").read()
+    except OSError:
+        html = ""
+    before = set(browser_urls(cli))
+    from urllib.parse import quote
+    opened = cli.run("--json", "browser", "open", "file://" + quote(earlier), "--workspace", ws, check=False, timeout=60)
+    wait_for(lambda: set(browser_urls(cli)) - before, 15, 1.0)
+    added = sorted(set(browser_urls(cli)) - before)
+    held = added[0] if added else None
+    urls = {}
+    wait_for(lambda: url_path(urls.update(browser_urls(cli)) or urls.get(held)) == page, 15, 1.0)
+    json.dump({"panel": held, "viewer": viewer, "page": page, "earlier": earlier}, open(f"{W}/messages.json", "w"))
+    # Control: an ordinary file opened through the same link keeps the link's
+    # path, so the page's c11h path above is c11's doing, not WebKit's.
+    control = f"{SUPPORT}/c11/messages/mig-e2e-control.html"
+    with open(control, "w") as f:
+        f.write("<!doctype html><meta charset=utf-8><title>control</title><p>control</p>\n")
+    before = set(browser_urls(cli))
+    cli.run("--json", "browser", "open", "file://" + quote(control), "--workspace", ws, check=False, timeout=60)
+    wait_for(lambda: set(browser_urls(cli)) - before, 15, 1.0)
+    added = sorted(set(browser_urls(cli)) - before)
+    curls = {}
+    wait_for(lambda: url_path(curls.update(browser_urls(cli)) or curls.get(added[0] if added else None)) == control, 15, 1.0)
+    control_url = curls.get(added[0]) if added else None
+    verdict.update({
+        "view_rc": view.returncode, "view_out": (view.stdout + view.stderr)[-400:],
+        "browsers": {k: (v or "").replace(HOME, "~") for k, v in shown.items()},
+        "page_file": lstat_of(page), "page_folder": lstat_of(os.path.dirname(page)),
+        "earlier_panel": held, "earlier_panel_url": (urls.get(held) or "").replace(HOME, "~"),
+        "open_rc": opened.returncode, "open_out": (opened.stdout + opened.stderr)[-400:]})
+    verdict["assertions"].update({
+        "state_root_is_the_adoption_link": lstat_of(f"{SUPPORT}/c11").get("target") == "c11h",  # c11-2.0:legacy
+        "view_ran": view.returncode == 0,
+        "open_ran": opened.returncode == 0,
+        "view_opens_the_page_in_c11h": viewer is not None,
+        "no_link_on_its_path": links_on(page) == [] and os.path.realpath(page) == page,
+        "page_0600_and_ours": lstat_of(page).get("mode") == "0o600" and lstat_of(page).get("uid") == os.getuid(),
+        "folder_0700": lstat_of(os.path.dirname(page)).get("mode") == "0o700",
+        "it_is_c11s_page": 'data-view="traffic"' in html,
+        "a_load_through_the_link_lands_in_c11h": held is not None and url_path(urls.get(held)) == page,
+        "control_another_file_keeps_the_link_path": url_path(control_url) == control,
+    })
+    verdict["control_url"] = (control_url or "").replace(HOME, "~")
+    finish(label, verdict)
+
+
+def session_earlier_page(a):
+    """C11-729, with the app quit: the session names the page through the c11
+    link, as a session saved before the page moved does. Every URL of the page
+    in the session file is rewritten to that earlier place; then the panel
+    `checkmessages` opened is put on a plain local page with the earlier place
+    as its one back entry."""
+    app = a["app"]
+    label = a.get("label", "messages-session-earlier")
+    from urllib.parse import quote
+    st = json.load(open(f"{W}/messages.json"))
+    bid = plistlib.load(open(f"{app}/Contents/Info.plist", "rb"))["CFBundleIdentifier"]
+    import re
+    session = f"{SUPPORT}/c11/session-{re.sub(r'[^A-Za-z0-9._-]', '_', bid)}.json"
+    swaps = {st["page"]: st["earlier"], quote(st["page"]): quote(st["earlier"])}
+    count = [0]
+
+    def rewrite(v):
+        if isinstance(v, dict):
+            return {k: rewrite(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [rewrite(x) for x in v]
+        if isinstance(v, str):
+            for old, new in swaps.items():
+                if old in v:
+                    count[0] += v.count(old)
+                    v = v.replace(old, new)
+        return v
+    plain = f"{W}/plain-page.html"
+    with open(plain, "w") as f:
+        f.write("<!doctype html><meta charset=utf-8><title>plain</title><p>plain</p>\n")
+    held = [None]
+
+    def put_back_entry(v):
+        if isinstance(v, dict):
+            if str(v.get("id", "")).upper() == str(st["panel"]).upper() and isinstance(v.get("browser"), dict):
+                v["browser"]["urlString"] = "file://" + quote(plain)
+                v["browser"]["backHistoryURLStrings"] = ["file://" + quote(st["earlier"])]
+                v["browser"]["forwardHistoryURLStrings"] = []
+                held[0] = v["browser"]
+            for x in v.values():
+                put_back_entry(x)
+        elif isinstance(v, list):
+            for x in v:
+                put_back_entry(x)
+    doc = rewrite(json.load(open(session)))
+    put_back_entry(doc)
+    json.dump(doc, open(session + ".tmp", "w"))
+    os.replace(session + ".tmp", session)
+    after = open(session).read()
+    st["plain"] = plain
+    json.dump(st, open(f"{W}/messages.json", "w"))
+    verdict = {"label": label, "app": app, "at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
+               "session": session.replace(HOME, "~"), "rewritten": count[0], "held_panel_browser": held[0],
+               "assertions": {"the_session_held_the_page": count[0] > 0,
+                              "now_names_the_earlier_place": quote(st["earlier"]) in after or st["earlier"] in after,
+                              "the_held_panel_has_the_earlier_place_behind_it": held[0] is not None}}
+    finish(label, verdict)
+
+
+def check_messages_restored(a):
+    """C11-729: after the relaunch (the session as `sessionearlierpage` left
+    it), the viewer restored on the page's earlier place loads the page from
+    c11h/messages, and so does the other panel going back to that place."""
+    app = a["app"]
+    label = a.get("label", "messages-page-restored")
+    cli = CLI(app, a.get("sock") or default_sock(app))
+    st = json.load(open(f"{W}/messages.json"))
+    viewer, held = st.get("viewer"), st["panel"]
+    urls = {}
+
+    def look():
+        urls.update(browser_urls(cli))
+        return urls
+    wait_for(lambda: url_path(look().get(viewer)) == st["page"], 45, 1.0)
+    viewer_after = urls.get(viewer)
+    wait_for(lambda: url_path(look().get(held)) == st["plain"], 30, 1.0)
+    held_restored = urls.get(held)
+    back = cli.run("--json", "browser", held, "back", check=False, timeout=30)
+    wait_for(lambda: url_path(look().get(held)) not in (st["plain"], None), 20, 1.0)
+    time.sleep(2)
+    held_after = look().get(held)
+    verdict = {"label": label, "app": app, "at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
+               "viewer": viewer, "viewer_after_relaunch": (viewer_after or "").replace(HOME, "~"),
+               "panel": held, "panel_after_relaunch": (held_restored or "").replace(HOME, "~"),
+               "back_rc": back.returncode, "back_out": (back.stdout + back.stderr)[-300:],
+               "panel_after_back": (held_after or "").replace(HOME, "~"),
+               "assertions": {
+                   "viewer_restored": viewer in urls,
+                   "viewer_loads_the_page_from_c11h": url_path(viewer_after) == st["page"],
+                   "panel_restored_on_the_plain_page": url_path(held_restored) == st["plain"],
+                   "back_ran": back.returncode == 0,
+                   "going_back_loads_the_page_from_c11h": url_path(held_after) == st["page"],
+               }}
+    finish(label, verdict)
+
 def check(a):
     app = a.get("app", C11H_APP)
     label = a.get("label", "check")
@@ -1219,6 +1527,14 @@ def main():
         check(a)
     elif phase == "checkjournalstate":
         check_journal_state(a)
+    elif phase == "checkprompt":
+        check_prompt(a)
+    elif phase == "checkmessages":
+        check_messages(a)
+    elif phase == "sessionearlierpage":
+        session_earlier_page(a)
+    elif phase == "checkmessagesrestored":
+        check_messages_restored(a)
     elif phase == "shot":
         shot(a)
     elif phase == "crashlaunch":

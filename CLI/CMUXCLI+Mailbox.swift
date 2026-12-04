@@ -71,7 +71,8 @@ extension CMUXCLI {
 
         Open the self-contained local page that renders explicit `c11 send`
         events and durable mailbox traffic. The page is written under c11's
-        Application Support state directory and does not start a server.
+        Application Support state directory (or c11's per-user folder when
+        another account could change that path) and does not start a server.
 
           view                 open or refresh the messages browser panel
 

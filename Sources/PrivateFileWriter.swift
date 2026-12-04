@@ -217,6 +217,7 @@ enum PrivateFileWriter {
         var walk = StoreWalk(access: access, expectedOwner: expectedOwner,
                              ignoresOwnership: volumeIgnoresOwnership, inspect: inspect,
                              folder: Descriptor(opened), path: anchor.path, c11Owns: storeIsC11s)
+        walk.followsSystemLinks = anchor.path == "/"
         for name in root.pathComponents.dropFirst(anchor.pathComponents.count).dropLast() {
             guard try walk.step(into: name, at: .aboveRoot) else { return nil }
         }
@@ -261,12 +262,12 @@ enum PrivateFileWriter {
     #endif
 
     /// Where a walk starts by default: the home folder when the store root is
-    /// under it, so a link between the two is walked too; else the store
-    /// root's parent, which c11 makes when it is missing and never judges.
+    /// under it, so a link between the two is walked too; else the top of the
+    /// disk, so no link on the way goes unjudged.
     static func walkStart(for root: URL) -> URL {
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL
-        if home.path != "/", root.path.hasPrefix(home.path + "/") { return home }
-        return root.deletingLastPathComponent()
+        if home.path != "/", root.standardizedFileURL.path.hasPrefix(home.path + "/") { return home }
+        return URL(fileURLWithPath: "/", isDirectory: true)
     }
 
     /// Checks a folder c11 reached through a link of the user's, and changes
@@ -444,7 +445,15 @@ enum PrivateFileWriter {
                 errno = EINVAL
                 return -1
             }
-            return openat(descriptor, name, flags | O_NOFOLLOW | O_CLOEXEC, mode)
+            let file = openat(descriptor, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode)
+            guard file >= 0 else { return -1 }
+            var info = stat()
+            guard fstat(file, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                Darwin.close(file)
+                errno = EFTYPE
+                return -1
+            }
+            return file
         }
 
         private func requirePlainName(_ name: String) throws {
@@ -498,8 +507,16 @@ enum PrivateFileWriter {
         var path: String
         /// The same folder's path with every link resolved, for `inspect`.
         var physicalPath: String
-        /// False once the walk passed a link of the user's.
+        /// Whether c11 may set the mode of its folders from here: false for the
+        /// operator's own path, and once the walk passed a link of the user's.
         var c11Owns: Bool
+        /// Once the walk passed a link of the user's, every folder from there
+        /// on must be one no other account can write to.
+        var pastUsersLink = false
+        /// Above the store root, on a walk from the top of the disk, a link of
+        /// root's (`/tmp`, `/var`) is the system's layout, followed as a path
+        /// is followed, and judges nothing past it differently.
+        var followsSystemLinks = false
         /// Whether a write or a tighten sets c11's own folder at this step to 0700.
         var tightens = true
         /// A link the walk followed sat on a volume that keeps no owners.
@@ -569,7 +586,7 @@ enum PrivateFileWriter {
                 if place != .aboveRoot, c11Owns || !ignoresOwnership(next.raw) {
                     try checkOwnFolder(next, named, setTo: 0o700)
                 }
-            } else if !c11Owns {
+            } else if pastUsersLink || (!c11Owns && place != .aboveRoot) {
                 try checkOthersCannotWrite(next, named)
             } else if place != .aboveRoot {
                 try checkOwnFolder(next, named, setTo: access == .read || !tightens ? nil : 0o700)
@@ -631,11 +648,21 @@ enum PrivateFileWriter {
                 }
             }
 
+            if place == .aboveRoot, followsSystemLinks, info.st_uid == 0 {
+                links += 1
+                let reached = try resolve(target, from: folder, refusal: refusal, lastMayBeAFile: false)
+                if pastUsersLink { try checkOthersCannotWrite(reached, named) }
+                folder = reached
+                path = named
+                lastWasLink = false
+                return true
+            }
             guard info.st_uid == expectedOwner else { throw refusal }
             links += 1
             let start = folder
             let reached = try resolve(target, from: start, refusal: refusal, lastMayBeAFile: false)
             c11Owns = false
+            pastUsersLink = true
             try checkOthersCannotWrite(reached, named)
             folder = reached
             path = named

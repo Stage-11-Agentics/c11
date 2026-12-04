@@ -484,7 +484,8 @@ enum C11Identity {
 
         /// The one rule for every link the migration makes: `~/.c11-snapshots`,
         /// `~/.c11` and `<Application Support>/c11`, each to the sibling it
-        /// adopted (`adoptedFolder`). Nil for any other folder or link.
+        /// adopted (`adoptedFolder`). Nil for any other folder or link; a
+        /// `c11` folder counts only inside a folder named Application Support.
         static func adoptedStoreRoot(
             _ root: URL,
             uid: uid_t = getuid(),
@@ -498,6 +499,8 @@ enum C11Identity {
                             C11Identity.runtimeDirectoryName: runtimeDirectoryName,
                             C11Identity.stateDirectoryName: stateDirectoryName]
             guard let sibling = siblings[root.lastPathComponent] else { return nil }
+            if root.lastPathComponent == C11Identity.stateDirectoryName,
+               root.deletingLastPathComponent().lastPathComponent != "Application Support" { return nil }
             return adoptedFolder(behind: root, named: sibling, uid: uid, inspect: inspect, destination: destination)
         }
     }

@@ -198,7 +198,7 @@ final class LaunchPromptStore: @unchecked Sendable {
         let root: PrivateFileWriter.StoreFolder
         do {
             guard let opened = try PrivateFileWriter.openStoreFolder(
-                rootDirectory, storeRoot: rootDirectory, access: .write, walkFrom: Self.walkStart(rootDirectory),
+                rootDirectory, storeRoot: rootDirectory, access: .write,
                 tightensFolder: false, volumeIgnoresOwnership: volumeIgnoresOwnership) else {
                 throw StoreError.unsafeDirectory
             }
@@ -275,16 +275,4 @@ final class LaunchPromptStore: @unchecked Sendable {
         if matchesFile(entry) { unlinkat(directoryFD, entry.prompt.url.lastPathComponent, 0) }
     }
 
-    /// Where the walk to `root` starts: the home folder when `root` is under
-    /// it, so a link to a relocated Library or Application Support is walked
-    /// too; for the default layout elsewhere, its Application Support folder,
-    /// so the state root and `runtime` are; else `root`'s parent.
-    private static func walkStart(_ root: URL) -> URL {
-        let root = root.standardizedFileURL
-        let start = PrivateFileWriter.walkStart(for: root)
-        guard start.path == root.deletingLastPathComponent().path else { return start }
-        let support = root.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        guard defaultRootDirectory(applicationSupport: support).standardizedFileURL.path == root.path else { return start }
-        return support
-    }
 }

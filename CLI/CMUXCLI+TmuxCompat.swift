@@ -578,9 +578,10 @@ extension CMUXCLI {
         let folder = url.deletingLastPathComponent()
         // Its buffers are typed into terminals, so nothing is read from a
         // folder c11 would refuse to write (C11-715), or from a file that is
-        // a link or that another account could have written.
-        guard PrivateFileWriter.storeFolderIsReadable(folder, storeRoot: folder),
-              let data = try? PrivateFileWriter.readPrivateFile(at: url, maxBytes: 64 << 20),
+        // a link or that another account could have written; it is read from
+        // the folder checked (C11-716).
+        guard let checked = try? PrivateFileWriter.openStoreFolder(folder, storeRoot: folder, access: .read),
+              let data = try? checked.read(named: url.lastPathComponent, maxBytes: 64 << 20),
               let decoded = try? JSONDecoder().decode(TmuxCompatStore.self, from: data) else {
             return TmuxCompatStore()
         }

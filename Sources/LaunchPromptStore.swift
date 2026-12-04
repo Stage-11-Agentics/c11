@@ -191,32 +191,45 @@ final class LaunchPromptStore: @unchecked Sendable {
 
     private func prepareDirectory() throws {
         if directoryFD >= 0 { try verifyDirectoryPath(); return }
-        let c11Owns = try Self.ensureDirectory(rootDirectory)
-        let rootFD = open(rootDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard rootFD >= 0 else { throw StoreError.unsafeDirectory }
-        defer { Darwin.close(rootFD) }
-        var info = stat()
-        guard fstat(rootFD, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o700 == 0o700 else {
-            throw StoreError.unsafeDirectory
-        }
-        ownerless = volumeIgnoresOwnership(rootFD)
-        if ownerless {
-            // Nothing to set or judge by mode there (see `ownerless`).
-        } else if c11Owns {
-            guard fchmod(rootFD, mode_t(0o700)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
-        } else {
-            // Reached through a link the user made: c11 leaves its mode alone
-            // and uses it only as it is already, 0700, with no allow ACL a
-            // prompt could inherit (C11-715).
-            guard info.st_mode & 0o777 == 0o700,
-                  (try? PrivateFileWriter.verifyFolderOthersCannotWrite(at: rootDirectory, followLink: false)) != nil else {
+        // The store walk (`PrivateFileWriter.openStoreFolder`), held open: the
+        // migration's link for the state root is c11's own, any other link on
+        // the way must be the user's and lead only to folders others cannot
+        // write to, and nothing past such a link is changed (C11-715, C11-716).
+        let root: PrivateFileWriter.StoreFolder
+        do {
+            guard let opened = try PrivateFileWriter.openStoreFolder(
+                rootDirectory, storeRoot: rootDirectory, access: .write, walkFrom: Self.walkStart(rootDirectory),
+                tightensFolder: false, volumeIgnoresOwnership: volumeIgnoresOwnership) else {
                 throw StoreError.unsafeDirectory
             }
+            root = opened
+        } catch let error as StoreError {
+            throw error
+        } catch {
+            throw StoreError.unsafeDirectory
         }
-        guard mkdirat(rootFD, namespaceName, mode_t(0o700)) == 0 else {
+        // `root` itself is a real folder: an agent reads its prompt by path,
+        // which `verifyDirectoryPath` checks again without following a link.
+        guard !root.isReachedThroughLink else { throw StoreError.unsafeDirectory }
+        var info = stat()
+        guard fstat(root.descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o700 == 0o700 else {
+            throw StoreError.unsafeDirectory
+        }
+        ownerless = root.ignoresOwnership
+        if ownerless {
+            // Nothing to set or judge by mode there (see `ownerless`).
+        } else if root.isC11s {
+            guard fchmod(root.descriptor, mode_t(0o700)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
+        } else {
+            // Reached through a link the user made: c11 leaves its mode alone
+            // and uses it only as it is already, 0700; the walk refused an
+            // allow ACL a prompt could inherit (C11-715).
+            guard info.st_mode & 0o777 == 0o700 else { throw StoreError.unsafeDirectory }
+        }
+        guard mkdirat(root.descriptor, namespaceName, mode_t(0o700)) == 0 else {
             throw StoreError.io(operation: "directory creation", code: errno)
         }
-        let fd = openat(rootFD, namespaceName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = openat(root.descriptor, namespaceName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw StoreError.unsafeDirectory }
         guard ownerless || fchmod(fd, mode_t(0o700)) == 0 else {
             let code = errno
@@ -262,82 +275,16 @@ final class LaunchPromptStore: @unchecked Sendable {
         if matchesFile(entry) { unlinkat(directoryFD, entry.prompt.url.lastPathComponent, 0) }
     }
 
-    /// The folders on the way to `root` that are c11's own: for the default
-    /// layout the state root, `runtime` and `launch-prompts`; for any other
-    /// root, the root alone.
-    private static func storeFolders(_ root: URL) -> [URL] {
+    /// Where the walk to `root` starts: the home folder when `root` is under
+    /// it, so a link to a relocated Library or Application Support is walked
+    /// too; for the default layout elsewhere, its Application Support folder,
+    /// so the state root and `runtime` are; else `root`'s parent.
+    private static func walkStart(_ root: URL) -> URL {
         let root = root.standardizedFileURL
-        let runtime = root.deletingLastPathComponent()
-        let stateRoot = runtime.deletingLastPathComponent()
-        guard defaultRootDirectory(applicationSupport: stateRoot.deletingLastPathComponent()).standardizedFileURL.path == root.path else {
-            return [root]
-        }
-        return [stateRoot, runtime, root]
-    }
-
-    /// Makes the folders on the way to `root`, judging every one of c11's own
-    /// folders whether or not it already exists, by the rule the home stores
-    /// follow (`PrivateFileWriter.ensurePrivateStoreDirectory`, C11-715):
-    /// - the state root may be the migration's own link to the folder it
-    ///   adopted (`C11Identity.Legacy.adoptedStateRoot`), treated as c11's;
-    /// - any other link above `root` must be the user's and lead to a folder
-    ///   only they can write to, and every folder under it must be one too;
-    /// - `root` itself is a real folder, never a link.
-    /// Returns whether c11 may set `root`'s mode: false once the walk passed a
-    /// link the user made.
-    private static func ensureDirectory(_ root: URL) throws -> Bool {
-        let folders = storeFolders(root)
-        var c11Owns = true
-        for (index, folder) in folders.enumerated() {
-            let isRoot = index == folders.count - 1
-            var info = stat()
-            if lstat(folder.path, &info) != 0 {
-                guard errno == ENOENT else { throw StoreError.io(operation: "directory inspection", code: errno) }
-                if index == 0 { try ensureParent(folder.deletingLastPathComponent()) }
-                if mkdir(folder.path, mode_t(0o700)) != 0 && errno != EEXIST {
-                    throw StoreError.io(operation: "directory creation", code: errno)
-                }
-                guard lstat(folder.path, &info) == 0 else { throw StoreError.unsafeDirectory }
-            }
-            switch info.st_mode & mode_t(S_IFMT) {
-            case mode_t(S_IFDIR):
-                // `root` is judged when it is opened; a folder between a link
-                // of the user's and `root` must be one only they can write to.
-                if !c11Owns, !isRoot {
-                    do { try PrivateFileWriter.verifyFolderOthersCannotWrite(at: folder, followLink: false) } catch {
-                        throw StoreError.unsafeDirectory
-                    }
-                }
-            case mode_t(S_IFLNK) where !isRoot:
-                if index == 0, folders.count > 1,
-                   C11Identity.Legacy.adoptedStateRoot(appSupport: folder.deletingLastPathComponent()) != nil {
-                    continue
-                }
-                do { try PrivateFileWriter.verifyFolderOthersCannotWrite(at: folder, followLink: true) } catch {
-                    throw StoreError.unsafeDirectory
-                }
-                c11Owns = false
-            default:
-                throw StoreError.unsafeDirectory
-            }
-        }
-        return c11Owns
-    }
-
-    /// Above c11's own folders: missing ones are created 0700, and the first
-    /// one that exists must be a folder.
-    private static func ensureParent(_ url: URL) throws {
-        var info = stat()
-        if lstat(url.path, &info) == 0 {
-            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { throw StoreError.unsafeDirectory }
-            return
-        }
-        guard errno == ENOENT else { throw StoreError.io(operation: "directory inspection", code: errno) }
-        let parent = url.deletingLastPathComponent()
-        guard parent.path != url.path else { throw StoreError.unsafeDirectory }
-        try ensureParent(parent)
-        if mkdir(url.path, mode_t(0o700)) != 0 && errno != EEXIST {
-            throw StoreError.io(operation: "directory creation", code: errno)
-        }
+        let start = PrivateFileWriter.walkStart(for: root)
+        guard start.path == root.deletingLastPathComponent().path else { return start }
+        let support = root.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard defaultRootDirectory(applicationSupport: support).standardizedFileURL.path == root.path else { return start }
+        return support
     }
 }

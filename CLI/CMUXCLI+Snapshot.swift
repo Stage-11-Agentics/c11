@@ -316,9 +316,10 @@ extension CMUXCLI {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let root = home.appendingPathComponent(C11Identity.snapshotDirectoryName, isDirectory: true)
         let sets = root.appendingPathComponent("sets", isDirectory: true)
-        // The app reads sets only from a folder this rule allows (C11-715).
-        guard PrivateFileWriter.storeFolderIsReadable(sets, storeRoot: root) else { return false }
-        return FileManager.default.fileExists(atPath: sets.appendingPathComponent("\(trimmed).json").path)
+        // The app reads sets only from a folder this rule allows (C11-715),
+        // and looks in the folder it checked (C11-716).
+        guard let folder = try? PrivateFileWriter.openStoreFolder(sets, storeRoot: root, access: .read) else { return false }
+        return folder.contains("\(trimmed).json")
     }
 
     /// Read a snapshot file at `pathOnDisk`, extract `snapshot_id`, and
@@ -407,11 +408,10 @@ extension CMUXCLI {
             // file. The migration's own link for the store is followed as the
             // store; a link the user made is followed to a folder only they can
             // write to, and its mode is left alone (C11-715).
-            try PrivateFileWriter.ensurePrivateStoreDirectory(
-                at: stagingDir,
+            try PrivateFileWriter.storeFolderForWriting(
+                stagingDir,
                 storeRoot: home.appendingPathComponent(C11Identity.snapshotDirectoryName, isDirectory: true)
-            )
-            try PrivateFileWriter.write(data, to: destURL)
+            ).write(data, named: destURL.lastPathComponent)
         } catch {
             throw CLIError(message: "restore: failed to stage '\(pathOnDisk)' into ~/\(stagingSubdir)/: \(error)")
         }

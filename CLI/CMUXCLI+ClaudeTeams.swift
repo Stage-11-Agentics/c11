@@ -185,9 +185,10 @@ extension CMUXCLI {
             .appendingPathComponent(".cmuxterm", isDirectory: true)
         let root = store.appendingPathComponent("claude-teams-bin", isDirectory: true)
         // The store rule (C11-715): through the user's link only to a folder
-        // only they can write to, whose mode c11 leaves alone.
-        try PrivateFileWriter.ensurePrivateStoreDirectory(at: root, storeRoot: store)
-        let tmuxURL = root.appendingPathComponent("tmux", isDirectory: false)
+        // only they can write to, whose mode c11 leaves alone. The shim is read
+        // and written in the folder checked (C11-716).
+        let folder = try PrivateFileWriter.storeFolderForWriting(root, storeRoot: store)
+        let tmuxName = "tmux"
         let script = """
         #!/usr/bin/env bash
         set -euo pipefail
@@ -197,13 +198,12 @@ extension CMUXCLI {
         // Kept only when it is this user's own file (never a link), that only
         // they can write and can run, with this script; otherwise replaced by
         // a rename, never written through.
-        let existingScript = (try? PrivateFileWriter.readPrivateFile(at: tmuxURL, maxBytes: 64 * 1024))
+        let existingScript = (try? folder.read(named: tmuxName, maxBytes: 64 * 1024))
             .map { String(decoding: $0, as: UTF8.self) }
-        var info = stat()
         let current = existingScript?.trimmingCharacters(in: .whitespacesAndNewlines) == normalizedScript
-            && lstat(tmuxURL.path, &info) == 0 && info.st_mode & mode_t(S_IXUSR) != 0
+            && (folder.info(named: tmuxName).map { $0.st_mode & mode_t(S_IXUSR) != 0 } ?? false)
         if !current {
-            try PrivateFileWriter.write(Data(script.utf8), to: tmuxURL, mode: 0o700)
+            try folder.write(Data(script.utf8), named: tmuxName, mode: 0o700)
         }
         return root
     }

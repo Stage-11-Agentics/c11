@@ -100,6 +100,24 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         XCTAssertNotNil(WorkspaceSnapshotConverter.commandsWithheldWarning(for: withheld))
     }
 
+    /// A refused store folder is passed over for the legacy one when reading
+    /// by id, as `list()` passes it over, so the two agree.
+    func testAReadByIdPassesOverARefusedStoreFolderForTheLegacyOne() throws {
+        let open = tmpRoot.appendingPathComponent("open", isDirectory: true)
+        try FileManager.default.createDirectory(at: open, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(open.path, 0o777), 0)
+        let linked = tmpRoot.appendingPathComponent("linked", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: linked.path, withDestinationPath: "open")
+        let envelope = makeEnvelope(snapshotId: "01KQ0LEGACYAFTERREFUSAL01")
+        _ = try WorkspaceSnapshotStore(currentDirectory: legacyDir, legacyDirectory: legacyDir, fileManager: .default)
+            .writeToDefaultDirectory(envelope)
+
+        let store = WorkspaceSnapshotStore(currentDirectory: linked, legacyDirectory: legacyDir, fileManager: .default)
+        XCTAssertEqual(try store.read(byId: envelope.snapshotId).snapshotId, envelope.snapshotId)
+        XCTAssertTrue(try store.list().contains { $0.snapshotId == envelope.snapshotId })
+        XCTAssertThrowsError(try store.read(byId: "01KQ0NOWHERE0000000000001"), "a refused folder still answers when nothing has the id")
+    }
+
     // MARK: - writeToDefaultDirectory: rejects unsafe snapshot ids
 
     func testWriteToDefaultDirectoryAcceptsULIDLikeId() throws {

@@ -1039,6 +1039,20 @@ final class PrivateFileWriterTests: XCTestCase {
             root, storeRoot: root, access: .write, walkFrom: home, inspect: byRoot))
         XCTAssertTrue(folder.isC11s)
         XCTAssertEqual(try permissions(store), 0o700, "past a link of root's the store is still c11's")
+
+        // A link of root's that leads on through a link of the user's is the
+        // user's choice: written through, nothing changed.
+        let real = try looseFolder(home.appendingPathComponent("RealLibrary", isDirectory: true))
+        let usersStore = try looseFolder(real.appendingPathComponent("store", isDirectory: true))
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(atPath: home.appendingPathComponent("UsersLibrary").path,
+                                                   withDestinationPath: "RealLibrary")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "UsersLibrary")
+        let through = try XCTUnwrap(PrivateFileWriter.openStoreFolder(
+            root, storeRoot: root, access: .write, walkFrom: home, inspect: byRoot))
+        XCTAssertFalse(through.isC11s)
+        try through.write(Data("x".utf8), named: "x")
+        XCTAssertEqual(try permissions(usersStore), 0o755, "c11 changed a folder the user's link leads to")
     }
 
     /// A link that sits on a volume that keeps no owners could have been

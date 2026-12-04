@@ -211,7 +211,7 @@ final class PanelLinkPolicyTests: XCTestCase {
         let held = press(.command, captured: true, follows: elsewhere)
         XCTAssertEqual(held, .held(CapturedPanelLinkClick(href: link, origin: origin)))
         if case .held(let click) = held {
-            XCTAssertEqual(click.finish(hrefAtPointer: { link }, plainClickFollows: { true }), link)
+            XCTAssertEqual(click.finish(hrefAtPointer: { link }), link)
         }
         // Without capture a Cmd-click is Ghostty's own link path, which follows
         // a native click as before.
@@ -373,10 +373,10 @@ final class PanelLinkPolicyTests: XCTestCase {
     func testCapturedClickNavigatesOnlyWhenReleasedOnItsLink() {
         let link = "c11://panel/\(id)"
         let click = CapturedPanelLinkClick(href: link, origin: .zero)
-        XCTAssertEqual(click.finish(hrefAtPointer: { link }, plainClickFollows: { true }), link)
-        XCTAssertNil(click.finish(hrefAtPointer: { nil }, plainClickFollows: { true }), "released off any link")
-        XCTAssertNil(click.finish(hrefAtPointer: { "c11://workspace/\(self.id)" }, plainClickFollows: { true }), "released on another link")
-        XCTAssertNil(click.finish(hrefAtPointer: { "https://example.com" }, plainClickFollows: { true }))
+        XCTAssertEqual(click.finish(hrefAtPointer: { link }), link)
+        XCTAssertNil(click.finish(hrefAtPointer: { nil }), "released off any link")
+        XCTAssertNil(click.finish(hrefAtPointer: { "c11://workspace/\(self.id)" }), "released on another link")
+        XCTAssertNil(click.finish(hrefAtPointer: { "https://example.com" }))
     }
 
     func testCapturedPreviewNeedsCommandAlone() {

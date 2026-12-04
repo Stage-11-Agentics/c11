@@ -17679,13 +17679,13 @@
     "privateFile.directory.unsafeLink": {
       "extractionState": "manual",
       "localizations": {
-        "en": {"stringUnit": {"state": "translated", "value": "Refusing to use %@: it is a link, and the folder it leads to must belong to the current user and must not be writable by other users."}},
-        "ja": {"stringUnit": {"state": "translated", "value": "%@ は使用しません。これはシンボリックリンクであり、リンク先のフォルダは現在のユーザーが所有し、他のユーザーが書き込めないものである必要があります。"}},
-        "uk": {"stringUnit": {"state": "translated", "value": "Відмовляюся використовувати %@: це символічне посилання, а тека, на яку воно веде, має належати поточному користувачу й не повинна бути доступна для запису іншим користувачам."}},
-        "ko": {"stringUnit": {"state": "translated", "value": "%@을(를) 사용하지 않습니다. 심볼릭 링크이며, 링크가 가리키는 폴더는 현재 사용자가 소유해야 하고 다른 사용자가 쓸 수 없어야 합니다."}},
-        "zh-Hans": {"stringUnit": {"state": "translated", "value": "拒绝使用 %@：它是符号链接，其指向的文件夹必须归当前用户所有，且不得被其他用户写入。"}},
-        "zh-Hant": {"stringUnit": {"state": "translated", "value": "拒絕使用 %@：它是符號連結，其指向的資料夾必須由目前使用者擁有，且不得被其他使用者寫入。"}},
-        "ru": {"stringUnit": {"state": "translated", "value": "Отказ от использования %@: это символическая ссылка, а папка, на которую она указывает, должна принадлежать текущему пользователю и не должна быть доступна для записи другим пользователям."}}
+        "en": {"stringUnit": {"state": "translated", "value": "Refusing to use %@: a folder c11 reaches through a link must belong to the current user and must not be writable by other users."}},
+        "ja": {"stringUnit": {"state": "translated", "value": "%@ は使用しません。c11 がリンク経由で到達するフォルダは、現在のユーザーが所有し、他のユーザーが書き込めないものである必要があります。"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Відмовляюся використовувати %@: тека, до якої c11 доходить через посилання, має належати поточному користувачу й не повинна бути доступна для запису іншим користувачам."}},
+        "ko": {"stringUnit": {"state": "translated", "value": "%@을(를) 사용하지 않습니다. c11이 링크를 통해 접근하는 폴더는 현재 사용자가 소유해야 하며 다른 사용자가 쓸 수 없어야 합니다."}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "拒绝使用 %@：c11 通过链接访问的文件夹必须归当前用户所有，且不得被其他用户写入。"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "拒絕使用 %@：c11 透過連結存取的資料夾必須由目前使用者擁有，且不得被其他使用者寫入。"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Отказ от использования %@: папка, к которой c11 обращается через ссылку, должна принадлежать текущему пользователю и не должна быть доступна для записи другим пользователям."}}
       }
     },
     "session.save.out.failed": {

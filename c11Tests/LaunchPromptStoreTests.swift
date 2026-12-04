@@ -185,6 +185,46 @@ final class LaunchPromptStoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [])
     }
 
+    /// Under the user's link, a 0700 launch-prompts folder with an allow ACL
+    /// a prompt would inherit is refused.
+    func testALaunchPromptsFolderWithAnAllowACLUnderTheUsersLinkIsRefused() throws {
+        let (support, elsewhere) = try stateRootLinkedElsewhere(mode: 0o755)
+        let prompts = elsewhere.appendingPathComponent("runtime/launch-prompts", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompts, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(prompts.path, mode_t(0o700)), 0)
+        try addACL("everyone allow add_file,add_subdirectory,file_inherit,directory_inherit", to: prompts)
+        let store = LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
+        XCTAssertThrowsError(try store.stage(prompt: "must not be written")) {
+            XCTAssertEqual($0 as? LaunchPromptStore.StoreError, .unsafeDirectory)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [])
+    }
+
+    /// The migration's own link keeps c11's right to set launch-prompts 0700.
+    func testTheAdoptedStateRootLinkStillHasItsLaunchPromptsFolderTightened() throws {
+        let support = sandbox.appendingPathComponent("Application Support", isDirectory: true)
+        let earlier = support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true)
+        let prompts = earlier.appendingPathComponent("runtime/launch-prompts", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompts, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(prompts.path, mode_t(0o755)), 0)
+        try FileManager.default.createSymbolicLink(
+            atPath: support.appendingPathComponent(C11Identity.stateDirectoryName).path,
+            withDestinationPath: C11Identity.Legacy.stateDirectoryName)
+        let prompt = try LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
+            .stage(prompt: "adopted fixture")
+        XCTAssertEqual(try String(contentsOf: prompt.url, encoding: .utf8), "adopted fixture")
+        XCTAssertEqual(try permissions(prompts), 0o700)
+    }
+
+    private func addACL(_ text: String, to url: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        process.arguments = ["+a", text, url.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
     /// `<support>/c11` linked to `<support>/elsewhere` (made with `mode`),
     /// beside the earlier line's real folder.
     private func stateRootLinkedElsewhere(mode: mode_t) throws -> (support: URL, elsewhere: URL) {

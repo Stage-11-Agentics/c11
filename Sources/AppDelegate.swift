@@ -3962,11 +3962,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         isTerminatingApp = true
         let bundleId = Bundle.main.bundleIdentifier ?? C11Identity.releaseBundleIdentifier
 
-        if !resume, let url = Self.restartNoResumeSentinelURL(bundleId: bundleId) {
-            try? FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try? "1\n".write(to: url, atomically: true, encoding: .utf8)
+        if !resume, let url = Self.restartNoResumeSentinelURL(bundleId: bundleId),
+           (try? ShutdownSentinel.prepareDirectory(url.deletingLastPathComponent())) != nil {
+            // The sentinel folder's rule (C11-715), never written through a link.
+            try? PrivateFileWriter.write(Data("1\n".utf8), to: url)
         }
 
         _ = persistCleanShutdownSnapshot(bundleId: bundleId)
@@ -4127,7 +4126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         // Resolve the one-shot policy before any slow work. The shared
         // decision engine applies it to every panel whatever the audit does.
-        let noResumeURL = Self.restartNoResumeSentinelURL()
+        // A marker in a folder c11 would not write to (C11-715) decides nothing.
+        let noResumeURL = Self.restartNoResumeSentinelURL().flatMap {
+            ShutdownSentinel.directoryIsReadable($0.deletingLastPathComponent()) ? $0 : nil
+        }
         // C11H-38: resume is the default and nothing is asked. Option held
         // (or "On launch" = ask) offers the choice for ended conversations;
         // "Start fresh" (Option and Shift) restores nothing and sends running

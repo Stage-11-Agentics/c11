@@ -24,9 +24,9 @@ enum PrivateFileWriter {
     enum DirectoryError: LocalizedError, Equatable, CustomStringConvertible {
         /// The path is a symlink, not a folder, or a folder another uid owns.
         case unsafeDirectory(String)
-        /// The path is a link on the way to one of c11's stores that c11 may
-        /// not follow: another account's link, or one that leads to a folder
-        /// another account owns or that other accounts can write to (C11-715).
+        /// A link on the way to one of c11's stores that c11 may not follow,
+        /// or a folder it reached through one that it may not use: another
+        /// account's link or folder, or one other accounts can write to (C11-715).
         case unsafeLinkedFolder(String)
 
         var errorDescription: String? {
@@ -34,7 +34,7 @@ enum PrivateFileWriter {
             case .unsafeDirectory(let path):
                 return String(localized: "privateFile.directory.unsafe", defaultValue: "Refusing to use \(path): it must be a folder owned by the current user, not a symlink.")
             case .unsafeLinkedFolder(let path):
-                return String(localized: "privateFile.directory.unsafeLink", defaultValue: "Refusing to use \(path): it is a link, and the folder it leads to must belong to the current user and must not be writable by other users.")
+                return String(localized: "privateFile.directory.unsafeLink", defaultValue: "Refusing to use \(path): a folder c11 reaches through a link must belong to the current user and must not be writable by other users.")
             }
         }
 
@@ -149,35 +149,62 @@ enum PrivateFileWriter {
         storeRoot: URL,
         expectedOwner: uid_t = getuid()
     ) throws {
+        try walkStore(folder, storeRoot: storeRoot, create: true, expectedOwner: expectedOwner)
+    }
+
+    /// Whether `folder` (`storeRoot` or a folder under it) may be read, by the
+    /// rule `ensurePrivateStoreDirectory` writes by, without creating or
+    /// changing anything (C11-715). A folder that does not exist yet is
+    /// readable: there is nothing in it. A refused one is not, so nothing
+    /// another account could have put there is read.
+    static func storeFolderIsReadable(
+        _ folder: URL,
+        storeRoot: URL,
+        expectedOwner: uid_t = getuid()
+    ) -> Bool {
+        (try? walkStore(folder, storeRoot: storeRoot, create: false, expectedOwner: expectedOwner)) != nil
+    }
+
+    private static func walkStore(_ folder: URL, storeRoot: URL, create: Bool, expectedOwner: uid_t) throws {
         let root = storeRoot.standardizedFileURL
         let target = folder.standardizedFileURL
         guard target.path == root.path || target.path.hasPrefix(root.path + "/") else {
             throw DirectoryError.unsafeDirectory(target.path)
         }
-        try createMissingPrivateDirectories(at: root.deletingLastPathComponent())
+        if create { try createMissingPrivateDirectories(at: root.deletingLastPathComponent()) }
         var cursor = root
-        var c11Owns = try prepareStoreFolder(cursor, isStoreRoot: true, c11Owns: true, expectedOwner: expectedOwner)
+        guard var c11Owns = try prepareStoreFolder(
+            cursor, isStoreRoot: true, c11Owns: true, create: create, expectedOwner: expectedOwner) else { return }
         for name in target.pathComponents.dropFirst(root.pathComponents.count) {
             cursor = cursor.appendingPathComponent(name, isDirectory: true)
-            c11Owns = try prepareStoreFolder(cursor, isStoreRoot: false, c11Owns: c11Owns, expectedOwner: expectedOwner)
+            guard let next = try prepareStoreFolder(
+                cursor, isStoreRoot: false, c11Owns: c11Owns, create: create, expectedOwner: expectedOwner) else { return }
+            c11Owns = next
         }
     }
 
-    /// One step of `ensurePrivateStoreDirectory`. `c11Owns` is false once the
-    /// walk has passed a link of the user's. Returns it for the next step.
+    /// One step of the store walk. `c11Owns` is false once the walk has passed
+    /// a link of the user's. Returns it for the next step, or nil when a
+    /// read meets a folder that does not exist yet.
     private static func prepareStoreFolder(
         _ url: URL,
         isStoreRoot: Bool,
         c11Owns: Bool,
+        create: Bool,
         expectedOwner: uid_t
-    ) throws -> Bool {
+    ) throws -> Bool? {
         let path = url.path
         var info = stat()
         if lstat(path, &info) != 0 {
             guard errno == ENOENT else { throw posixError() }
+            guard create else { return nil }
             if mkdir(path, mode_t(0o700)) == 0 {
-                // c11 made it, so it is c11's to set, wherever it stands.
-                try verifyOwnedDirectory(path: path, expectedOwner: expectedOwner, chmodTo: 0o700)
+                // c11 made it, so it is c11's to set, wherever it stands; on a
+                // volume that keeps no owners (`volumeIgnoresOwnership`) there
+                // is nothing to set, and c11 changes nothing there.
+                if c11Owns || !folderIsOnAVolumeThatIgnoresOwnership(path) {
+                    try verifyOwnedDirectory(path: path, expectedOwner: expectedOwner, chmodTo: 0o700)
+                }
                 return c11Owns
             }
             // Raced by our own process: judge what is there now.
@@ -185,15 +212,15 @@ enum PrivateFileWriter {
         }
         switch info.st_mode & mode_t(S_IFMT) {
         case mode_t(S_IFDIR):
-            if c11Owns {
-                try verifyOwnedDirectory(path: path, expectedOwner: expectedOwner, chmodTo: 0o700)
-            } else {
+            if !c11Owns {
                 try verifyFolderOthersCannotWrite(at: url, followLink: false, expectedOwner: expectedOwner)
+            } else if create {
+                try verifyOwnedDirectory(path: path, expectedOwner: expectedOwner, chmodTo: 0o700)
             }
             return c11Owns
         case mode_t(S_IFLNK):
             if isStoreRoot, let adopted = C11Identity.Legacy.adoptedStoreRoot(url, uid: expectedOwner) {
-                try verifyOwnedDirectory(path: adopted.path, expectedOwner: expectedOwner, chmodTo: 0o700)
+                if create { try verifyOwnedDirectory(path: adopted.path, expectedOwner: expectedOwner, chmodTo: 0o700) }
                 return true
             }
             try verifyFolderOthersCannotWrite(at: url, followLink: true, expectedOwner: expectedOwner)
@@ -207,36 +234,109 @@ enum PrivateFileWriter {
     /// nothing (C11-715). It must be a folder `expectedOwner` owns, with no
     /// group or other write bit and no allow ACL, so no other account can put
     /// a file in it. With `followLink`, `url` must be a link `expectedOwner`
-    /// owns and the folder it leads to is the one checked; without it, a link
-    /// at `url` is refused.
+    /// owns, every link met on the way to the folder must be theirs or root's
+    /// (`linksOnTheWayAreTrusted`), and the folder it leads to is the one
+    /// checked; without it, a link at `url` is refused.
+    ///
+    /// On a volume that ignores ownership (`volumeIgnoresOwnership`), every
+    /// account has the owner's rights whatever the mode says, so owner, mode
+    /// and ACL say nothing there. A user's link to such a disk is their
+    /// choice: c11 writes there without judging or changing any of them,
+    /// which is no weaker than before this check existed.
     static func verifyFolderOthersCannotWrite(
         at url: URL,
         followLink: Bool,
-        expectedOwner: uid_t = getuid()
+        expectedOwner: uid_t = getuid(),
+        volumeIgnoresOwnership: (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership
     ) throws {
         let path = url.standardizedFileURL.path
+        let refusal = DirectoryError.unsafeLinkedFolder(path)
         if followLink {
             var link = stat()
             guard lstat(path, &link) == 0 else { throw posixError() }
-            guard link.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK), link.st_uid == expectedOwner else {
-                throw DirectoryError.unsafeLinkedFolder(path)
+            guard link.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK),
+                  link.st_uid == expectedOwner,
+                  linksOnTheWayAreTrusted(path, owner: expectedOwner) else {
+                throw refusal
             }
         }
-        let refusal: DirectoryError = followLink ? .unsafeLinkedFolder(path) : .unsafeDirectory(path)
         let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (followLink ? 0 : O_NOFOLLOW))
         guard descriptor >= 0 else {
-            if errno == ELOOP || errno == ENOTDIR { throw refusal }
+            if errno == ELOOP || errno == ENOTDIR || errno == ENOENT { throw refusal }
             throw posixError()
         }
         defer { Darwin.close(descriptor) }
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw posixError() }
-        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
-              info.st_uid == expectedOwner,
-              info.st_mode & mode_t(0o022) == 0 else {
-            throw refusal
-        }
+        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { throw refusal }
+        if volumeIgnoresOwnership(descriptor) { return }
+        guard info.st_uid == expectedOwner, info.st_mode & mode_t(0o022) == 0 else { throw refusal }
         if try hasExtendedAllowACL(descriptor) { throw refusal }
+    }
+
+    /// Whether every link met while resolving `path`, one name at a time,
+    /// belongs to `owner` or to root, so no other account decides where the
+    /// path leads (C11-715). False for a path that leads nowhere or through
+    /// more than 32 links. `inspect` is `lstat`; a test passes its own to see
+    /// a link another account owns, which a test cannot make.
+    static func linksOnTheWayAreTrusted(
+        _ path: String,
+        owner: uid_t,
+        inspect: (String) -> stat? = { path in
+            var info = stat()
+            return lstat(path, &info) == 0 ? info : nil
+        }
+    ) -> Bool {
+        var pending = path.split(separator: "/").map(String.init)
+        var resolved = ""
+        var links = 0
+        while !pending.isEmpty {
+            let name = pending.removeFirst()
+            if name == "." { continue }
+            if name == ".." {
+                resolved = (resolved as NSString).deletingLastPathComponent
+                if resolved == "/" { resolved = "" }
+                continue
+            }
+            let candidate = resolved + "/" + name
+            guard let info = inspect(candidate) else { return false }
+            guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) else {
+                resolved = candidate
+                continue
+            }
+            links += 1
+            guard links <= 32,
+                  info.st_uid == owner || info.st_uid == 0,
+                  let target = try? FileManager.default.destinationOfSymbolicLink(atPath: candidate) else {
+                return false
+            }
+            if target.hasPrefix("/") { resolved = "" }
+            pending = target.split(separator: "/").map(String.init) + pending
+        }
+        return true
+    }
+
+    private static func folderIsOnAVolumeThatIgnoresOwnership(_ path: String) -> Bool {
+        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else { return false }
+        defer { Darwin.close(descriptor) }
+        return volumeIgnoresOwnership(descriptor)
+    }
+
+    /// Whether the volume holding `descriptor` ignores ownership: mounted with
+    /// "Ignore ownership on this volume", or FAT or exFAT, which keep no owners.
+    static func volumeIgnoresOwnership(_ descriptor: Int32) -> Bool {
+        #if os(macOS)
+        var volume = statfs()
+        guard fstatfs(descriptor, &volume) == 0 else { return false }
+        if volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return true }
+        let type = withUnsafeBytes(of: volume.f_fstypename) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return type == "msdos" || type == "exfat"
+        #else
+        return false
+        #endif
     }
 
     /// Creates any missing folders on the way to `url` 0700 and leaves existing
@@ -310,7 +410,10 @@ enum PrivateFileWriter {
         }
     }
 
-    static func write(_ data: Data, to url: URL) throws {
+    /// Writes `data` to `url` with exactly `mode` (0600 unless a caller needs
+    /// an executable of its own, 0700) through an exclusive no-follow temporary
+    /// file renamed over `url`, so a link at `url` is replaced, never followed.
+    static func write(_ data: Data, to url: URL, mode: mode_t = 0o600) throws {
         let temporaryURL = url.deletingLastPathComponent()
             .appendingPathComponent(".c11-state.\(UUID().uuidString).tmp")
         let descriptor = try openPrivateTemporaryFile(at: temporaryURL)
@@ -330,7 +433,7 @@ enum PrivateFileWriter {
             throw posixError()
         }
         #endif
-        guard fchmod(descriptor, mode_t(0o600)) == 0 else { throw posixError() }
+        guard fchmod(descriptor, mode) == 0 else { throw posixError() }
         try data.withUnsafeBytes { bytes in
             var offset = 0
             while offset < bytes.count {

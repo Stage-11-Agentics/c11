@@ -76,16 +76,11 @@ struct WorkspaceSnapshotStore: Sendable {
         try PrivateFileWriter.ensurePrivateStoreDirectory(at: directory, storeRoot: currentDirectory)
     }
 
-    /// Whether a store root may be read: a real folder, a missing one, the
-    /// migration's own link, or a link the user made to a folder only they can
-    /// write to. The same rule writes follow (C11-715); a store root linked
-    /// anywhere else lists nothing and reads nothing.
-    private func storeRootIsReadable(_ root: URL) -> Bool {
-        var info = stat()
-        guard lstat(root.standardizedFileURL.path, &info) == 0,
-              info.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) else { return true }
-        if C11Identity.Legacy.adoptedStoreRoot(root.standardizedFileURL) != nil { return true }
-        return (try? PrivateFileWriter.verifyFolderOthersCannotWrite(at: root, followLink: true)) != nil
+    /// Whether a folder of the store may be read: by the rule writes follow
+    /// (`PrivateFileWriter.storeFolderIsReadable`, C11-715), so a store linked
+    /// anywhere c11 would not write lists nothing and reads nothing.
+    private func storeFolderIsReadable(_ folder: URL, root: URL) -> Bool {
+        PrivateFileWriter.storeFolderIsReadable(folder, storeRoot: root)
     }
 
     private func isInsideStore(_ directory: URL) -> Bool {
@@ -285,7 +280,7 @@ struct WorkspaceSnapshotStore: Sendable {
         guard fileManager.fileExists(atPath: url.path) else {
             throw StoreError.notFound(setId)
         }
-        try assertStoreRootIsReadable(currentDirectory)
+        try assertStoreFolderIsReadable(defaultSetsDirectory(), root: currentDirectory)
         try assertPathUnderSnapshotRoots(url)
         let data: Data
         do {
@@ -321,7 +316,8 @@ struct WorkspaceSnapshotStore: Sendable {
     /// CLI's polymorphic `c11 restore <id>` to decide between
     /// `snapshot.restore` and `snapshot.restore_set`.
     func setManifestExists(id: String) -> Bool {
-        guard WorkspaceSnapshotStore.isSafeSnapshotId(id), storeRootIsReadable(currentDirectory) else { return false }
+        guard WorkspaceSnapshotStore.isSafeSnapshotId(id),
+              storeFolderIsReadable(defaultSetsDirectory(), root: currentDirectory) else { return false }
         let url = defaultSetsDirectory().appendingPathComponent("\(id).json")
         return fileManager.fileExists(atPath: url.path)
     }
@@ -333,7 +329,7 @@ struct WorkspaceSnapshotStore: Sendable {
     /// listing is a discoverability aid, not the auth wire.
     func listSets() throws -> [WorkspaceSnapshotSetIndex] {
         let dir = defaultSetsDirectory()
-        guard storeRootIsReadable(currentDirectory), fileManager.fileExists(atPath: dir.path) else { return [] }
+        guard storeFolderIsReadable(dir, root: currentDirectory), fileManager.fileExists(atPath: dir.path) else { return [] }
         let entries: [URL]
         do {
             entries = try fileManager.contentsOfDirectory(
@@ -430,13 +426,13 @@ struct WorkspaceSnapshotStore: Sendable {
         }
         let primary = currentDirectory.appendingPathComponent("\(snapshotId).json")
         if fileManager.fileExists(atPath: primary.path) {
-            try assertStoreRootIsReadable(currentDirectory)
+            try assertStoreFolderIsReadable(currentDirectory, root: currentDirectory)
             try assertPathUnderSnapshotRoots(primary)
             return primary
         }
         let legacy = legacyDirectory.appendingPathComponent("\(snapshotId).json")
         if fileManager.fileExists(atPath: legacy.path) {
-            try assertStoreRootIsReadable(legacyDirectory)
+            try assertStoreFolderIsReadable(legacyDirectory, root: legacyDirectory)
             try assertPathUnderSnapshotRoots(legacy)
             return legacy
         }
@@ -449,10 +445,10 @@ struct WorkspaceSnapshotStore: Sendable {
         try read(from: resolvePath(byId: snapshotId))
     }
 
-    /// Refuses a read from a store root `storeRootIsReadable` turns down.
-    private func assertStoreRootIsReadable(_ root: URL) throws {
-        guard storeRootIsReadable(root) else {
-            let path = root.standardizedFileURL.path
+    /// Refuses a read from a folder `storeFolderIsReadable` turns down.
+    private func assertStoreFolderIsReadable(_ folder: URL, root: URL) throws {
+        guard storeFolderIsReadable(folder, root: root) else {
+            let path = folder.standardizedFileURL.path
             throw StoreError.readFailed(path, underlying: PrivateFileWriter.DirectoryError.unsafeLinkedFolder(path).description)
         }
     }
@@ -530,7 +526,7 @@ struct WorkspaceSnapshotStore: Sendable {
         directory: URL,
         source: WorkspaceSnapshotIndex.Source
     ) -> [WorkspaceSnapshotIndex] {
-        guard storeRootIsReadable(directory), fileManager.fileExists(atPath: directory.path) else { return [] }
+        guard storeFolderIsReadable(directory, root: directory), fileManager.fileExists(atPath: directory.path) else { return [] }
         // Listed by path. Foundation's URL listing refuses a folder that is
         // itself a link, which the store root is on a Mac that adopted the
         // earlier line's state, and the catch would then report no snapshots.

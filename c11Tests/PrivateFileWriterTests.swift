@@ -240,9 +240,12 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(try permissions(adopted), 0o700)
         XCTAssertEqual(try permissions(adopted.appendingPathComponent("sets")), 0o700)
         XCTAssertEqual(try fileType(link), mode_t(S_IFLNK), "the link stays a link")
-        // Judged for another account, the link is not that account's.
+        // Judged for another account, the link is not that account's, so it
+        // is not the migration's link either, and is refused as a link.
         XCTAssertThrowsError(try PrivateFileWriter.ensurePrivateStoreDirectory(
-            at: link, storeRoot: link, expectedOwner: getuid() &+ 1))
+            at: link, storeRoot: link, expectedOwner: getuid() &+ 1)) {
+            XCTAssertEqual($0 as? PrivateFileWriter.DirectoryError, .unsafeLinkedFolder(link.path))
+        }
     }
 
     // MARK: - C11-715: a store folder the user linked elsewhere
@@ -310,6 +313,89 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertNotEqual(info.st_uid, getuid())
         XCTAssertEqual(info.st_mode & mode_t(0o022), 0, "the folder must be refused for its owner alone")
         try assertStoreRootRefused(linkedTo: theirs, "another account's folder")
+    }
+
+    /// A link below the store root is judged like one at the root, and a link
+    /// that leads nowhere is refused the same way.
+    func testALinkBelowTheStoreRootIsJudgedLikeOneAtTheRoot() throws {
+        let home = try makeHome()
+        let root = try looseFolder(C11Identity.snapshotDirectory(home: home))
+        let elsewhere = try looseFolder(home.appendingPathComponent("elsewhere"))
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("sets").path,
+                                                   withDestinationPath: elsewhere.path)
+
+        try PrivateFileWriter.ensurePrivateStoreDirectory(at: root.appendingPathComponent("sets/new"), storeRoot: root)
+
+        XCTAssertEqual(try permissions(root), 0o700, "c11's own store root is tightened")
+        XCTAssertEqual(try permissions(elsewhere), 0o755, "c11 changed the mode of a folder the user linked")
+        XCTAssertEqual(try permissions(elsewhere.appendingPathComponent("new")), 0o700)
+
+        let shared = try looseFolder(home.appendingPathComponent("shared"), mode: 0o777)
+        let open = root.appendingPathComponent("open")
+        try FileManager.default.createSymbolicLink(atPath: open.path, withDestinationPath: shared.path)
+        XCTAssertThrowsError(try PrivateFileWriter.ensurePrivateStoreDirectory(
+            at: open.appendingPathComponent("x"), storeRoot: root)) {
+            XCTAssertEqual($0 as? PrivateFileWriter.DirectoryError, .unsafeLinkedFolder(open.path))
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path), [])
+        XCTAssertEqual(try permissions(shared), 0o777)
+
+        let dangling = root.appendingPathComponent("dangling")
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: "nowhere")
+        XCTAssertThrowsError(try PrivateFileWriter.ensurePrivateStoreDirectory(at: dangling, storeRoot: root)) {
+            XCTAssertEqual($0 as? PrivateFileWriter.DirectoryError, .unsafeLinkedFolder(dangling.path))
+        }
+    }
+
+    /// The user's link leads through a link another account owns: that
+    /// account, not the user, decides where it goes, so it is not trusted.
+    /// A test cannot make another account's link, so lstat reports one.
+    func testALinkThatLeadsThroughAnotherAccountsLinkIsNotTrusted() throws {
+        let home = try makeHome()
+        _ = try looseFolder(home.appendingPathComponent("Documents"))
+        let hop = home.appendingPathComponent("hop")
+        try FileManager.default.createSymbolicLink(atPath: hop.path, withDestinationPath: "Documents")
+        let root = home.appendingPathComponent(C11Identity.runtimeDirectoryName)
+        try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "hop")
+        // Matched by name: the walk meets it under the temporary folder's
+        // real path (/private/var/...), not the one the test holds.
+        let theirs: (String) -> stat? = { path in
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            if (path as NSString).lastPathComponent == hop.lastPathComponent { info.st_uid = getuid() &+ 1 }
+            return info
+        }
+
+        XCTAssertTrue(PrivateFileWriter.linksOnTheWayAreTrusted(root.path, owner: getuid()), "the user's own chain")
+        XCTAssertFalse(PrivateFileWriter.linksOnTheWayAreTrusted(root.path, owner: getuid(), inspect: theirs))
+        XCTAssertTrue(PrivateFileWriter.linksOnTheWayAreTrusted("/tmp", owner: getuid()), "root's links are the system's")
+        XCTAssertFalse(PrivateFileWriter.linksOnTheWayAreTrusted(home.appendingPathComponent("missing").path, owner: getuid()))
+    }
+
+    /// On a volume that ignores ownership, owner and mode say nothing, so a
+    /// folder there is used as it is: not refused for its mode, not changed.
+    func testOnAVolumeThatIgnoresOwnershipALinkedFolderIsUsedAsItIs() throws {
+        let home = try makeHome()
+        let external = try looseFolder(home.appendingPathComponent("external"), mode: 0o777)
+        let root = home.appendingPathComponent(C11Identity.runtimeDirectoryName)
+        try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "external")
+
+        XCTAssertThrowsError(try PrivateFileWriter.verifyFolderOthersCannotWrite(
+            at: root, followLink: true, volumeIgnoresOwnership: { _ in false }))
+        XCTAssertNoThrow(try PrivateFileWriter.verifyFolderOthersCannotWrite(
+            at: root, followLink: true, volumeIgnoresOwnership: { _ in true }))
+        XCTAssertEqual(try permissions(external), 0o777)
+        // The test's own folder is on a volume that keeps owners.
+        let descriptor = open(sandbox.path, O_RDONLY | O_DIRECTORY)
+        defer { Darwin.close(descriptor) }
+        XCTAssertFalse(PrivateFileWriter.volumeIgnoresOwnership(descriptor))
+    }
+
+    /// An executable c11 writes for itself (the Claude teams `tmux` helper).
+    func testWriteWithAModeGivesTheFileExactlyThatMode() throws {
+        let destination = sandbox.appendingPathComponent("tool")
+        try PrivateFileWriter.write(Data("#!/bin/sh\n".utf8), to: destination, mode: 0o700)
+        XCTAssertEqual(try permissions(destination), 0o700)
     }
 
     // MARK: - C11-711, C11-715: the migration's link is exactly its own

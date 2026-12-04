@@ -196,8 +196,12 @@ final class LaunchPromptStore: @unchecked Sendable {
             guard fchmod(rootFD, mode_t(0o700)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
         } else {
             // Reached through a link the user made: c11 leaves its mode alone
-            // and uses it only as it is already, 0700 (C11-715).
-            guard info.st_mode & 0o777 == 0o700 else { throw StoreError.unsafeDirectory }
+            // and uses it only as it is already, 0700, with no allow ACL a
+            // prompt could inherit (C11-715).
+            guard info.st_mode & 0o777 == 0o700,
+                  (try? PrivateFileWriter.verifyFolderOthersCannotWrite(at: rootDirectory, followLink: false)) != nil else {
+                throw StoreError.unsafeDirectory
+            }
         }
         guard mkdirat(rootFD, namespaceName, mode_t(0o700)) == 0 else {
             throw StoreError.io(operation: "directory creation", code: errno)

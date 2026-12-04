@@ -8,7 +8,7 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ### Fixed
 
-- **c11 no longer changes the permissions of a folder you linked one of its folders to.** If `~/.c11`, `~/.c11-snapshots` or `~/.cmuxterm` is a link you made, c11 set the folder it leads to owner-only the next time it wrote there, so a `~/.c11` linked to `~/Documents` left `~/Documents` closed to everyone else. c11 now writes through your link and leaves that folder, and every folder already in it, as you set them. It refuses, and writes nothing, when the folder belongs to another account or other accounts can write to it, and then lists and restores no snapshots from it either. The links c11's own move from c11h makes are still treated as c11's folders. (C11-715)
+- **c11 no longer changes the permissions of a folder you linked one of its folders to.** If `~/.c11`, `~/.c11-snapshots` or `~/.cmuxterm` is a link you made, c11 set the folder it leads to owner-only the next time it wrote there, so a `~/.c11` linked to `~/Documents` left `~/Documents` closed to everyone else. c11 now writes through your link and leaves that folder, and every folder already in it, as you set them. It refuses, and writes nothing, when the folder belongs to another account, other accounts can write to it, or another account's link is on the way to it, and then reads nothing from it either: no snapshots, shutdown markers, restart notes or tmux buffers. On a disk that keeps no owners (FAT, exFAT, or one set to ignore ownership) c11 writes through your link and changes nothing there. The links c11's own move from c11h makes are still treated as c11's folders. (C11-715)
 
 ## [2.0.4] - 2026-12-02
 

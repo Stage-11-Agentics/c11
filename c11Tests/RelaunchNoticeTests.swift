@@ -290,4 +290,59 @@ final class RelaunchNoticeTests: XCTestCase {
         XCTAssertTrue(crash["record"] is NSNull)
         XCTAssertTrue(JSONSerialization.isValidJSONObject(crash))
     }
+
+    // MARK: - C11-715: ~/.c11/runtime behind a link
+
+    private func mode(_ url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
+    }
+
+    /// `~/.c11` linked to a folder of the user's: the markers are written
+    /// there 0600 and read back, and the folder keeps its mode.
+    func testRuntimeMarkersGoThroughTheUsersLinkAndLeaveItsFolderAlone() throws {
+        let home = tempRoot.appendingPathComponent("home", isDirectory: true)
+        let documents = home.appendingPathComponent("Documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(documents.path, mode_t(0o755)), 0)
+        let c11 = home.appendingPathComponent(C11Identity.runtimeDirectoryName)
+        try FileManager.default.createSymbolicLink(atPath: c11.path, withDestinationPath: "Documents")
+        let runtime = c11.appendingPathComponent("runtime", isDirectory: true)
+
+        XCTAssertTrue(ShutdownSentinel.writeDirty(bundleId: "b", at: Date(timeIntervalSince1970: 1000), directory: runtime))
+        XCTAssertTrue(ShutdownSentinel.promoteToClean(bundleId: "b", at: Date(timeIntervalSince1970: 2000), directory: runtime))
+
+        XCTAssertEqual(ShutdownSentinel.readPriorShutdown(bundleId: "b", directory: runtime),
+                       .clean(at: Date(timeIntervalSince1970: 2000)))
+        XCTAssertEqual(try mode(try XCTUnwrap(ShutdownSentinel.cleanURL(bundleId: "b", directory: runtime))), 0o600)
+        XCTAssertEqual(try mode(documents), 0o755, "c11 changed the mode of a folder the user linked")
+        XCTAssertEqual(try mode(documents.appendingPathComponent("runtime")), 0o700)
+    }
+
+    /// Linked to a folder anyone can write to, nothing is written there, and a
+    /// marker or record another account could have left decides nothing.
+    func testRuntimeMarkersInAFolderOthersCanWriteAreNeitherWrittenNorTrusted() throws {
+        let home = tempRoot.appendingPathComponent("home", isDirectory: true)
+        let shared = home.appendingPathComponent("shared", isDirectory: true)
+        let planted = shared.appendingPathComponent("runtime", isDirectory: true)
+        try FileManager.default.createDirectory(at: planted, withIntermediateDirectories: true)
+        try Data("2000\n".utf8).write(to: planted.appendingPathComponent("shutdown.b.clean"))
+        let left = record(runLaunchedAt: 1000, reason: .quit)
+        try JSONEncoder().encode(left).write(to: planted.appendingPathComponent("relaunch.b.json"))
+        XCTAssertEqual(chmod(shared.path, mode_t(0o777)), 0)
+        let c11 = home.appendingPathComponent(C11Identity.runtimeDirectoryName)
+        try FileManager.default.createSymbolicLink(atPath: c11.path, withDestinationPath: shared.path)
+        let runtime = c11.appendingPathComponent("runtime", isDirectory: true)
+        let recordURL = try XCTUnwrap(RelaunchRecordStore.url(bundleId: "b", directory: runtime))
+
+        XCTAssertEqual(ShutdownSentinel.readPriorShutdown(bundleId: "b", directory: runtime), .unreadable)
+        XCTAssertNil(RelaunchRecordStore.consume(url: recordURL,
+                                                 priorShutdown: .clean(at: Date(timeIntervalSince1970: left.writtenAt + 1))))
+        XCTAssertFalse(ShutdownSentinel.writeDirty(bundleId: "c", directory: runtime))
+        XCTAssertFalse(RelaunchRecordStore.write(left, to: try XCTUnwrap(RelaunchRecordStore.url(bundleId: "c", directory: runtime))))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: planted.appendingPathComponent("shutdown.c.dirty").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: planted.appendingPathComponent("relaunch.c.json").path))
+        XCTAssertEqual(try mode(shared), 0o777, "c11 changed the mode of a folder it refused")
+    }
+
 }

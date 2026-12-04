@@ -1274,9 +1274,9 @@ class TerminalController {
     /// (`setsockopt` fails with `EINVAL`), so a caller that was gone by the
     /// time c11 accepted cannot be made safe to answer and is dropped here, in
     /// every socket mode. In `c11Only`, one that left a command behind was
-    /// refused by the caller rule and gets that refusal's log line. A caller that closes after this point is still connected for
-    /// `configureAcceptedClientSocket` and may be gone for `acceptedPeer`; the
-    /// caller rule in `serveAcceptedClient` refuses that one.
+    /// refused by the caller rule and is logged as one. A caller that closes
+    /// after this point is connected for `configureAcceptedClientSocket` and
+    /// may be gone for `acceptedPeer`; `serveAcceptedClient` refuses that one.
     nonisolated static func prepareAcceptedSocket(_ socket: Int32, c11Only: @autoclosure () -> Bool) -> AcceptedPeer? {
         guard configureAcceptedClientSocket(socket) else {
             var byte: UInt8 = 0

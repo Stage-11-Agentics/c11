@@ -58,8 +58,8 @@ final class PanelLivenessDeriverTests: XCTestCase {
         XCTAssertTrue(poll { reached })
     }
 
-    /// The app's detector sweep (every 10 s while any terminal in this process holds a TTY) forgets, in one
-    /// step, the deriver's shell-working marks and the prompt-cache slots of every panel it does not know.
+    /// The app's detector sweep (every 10 s while any terminal in this process holds a TTY) forgets the
+    /// deriver's shell-working marks and the prompt-cache slots of every panel it does not know.
     /// Runs `round` (which makes its own fresh panels) until one ran with no sweep inside it: the round still
     /// finds its own state (it returns nil when not), and a sentinel's mark, set before the round and read
     /// after it, is still there. At most three rounds; nil when every round was swept.
@@ -564,7 +564,9 @@ final class PanelLivenessDeriverTests: XCTestCase {
                                            detectedTerminalType: "claude-code", now: now.addingTimeInterval(10_000))
             return (inside: inside, past: past, reported: activityValue(ws, reported))
         }
-        guard let seen else { return XCTFail("a detector sweep landed in every round") }
+        guard let seen else {
+            return XCTFail("no clean round: a detector sweep landed in each, or the shell mark never decays (the behaviour under test)")
+        }
         XCTAssertEqual(seen.inside, SidebarActivityState.working.rawValue, "inside the window")
         XCTAssertNil(seen.past, "past the window the shell's working is unknown")
         XCTAssertEqual(seen.reported, SidebarActivityState.working.rawValue, "an agent edge owns its working")
@@ -899,7 +901,9 @@ final class PanelLivenessDeriverTests: XCTestCase {
             let intact = [expired, warm, touched].allSatisfy { PromptCacheReportStore.shared.slot(forPanel: $0) != nil }
             return intact ? named : nil
         }
-        guard let seen else { return XCTFail("a detector sweep landed in every round") }
+        guard let seen else {
+            return XCTFail("no clean round: a detector sweep landed in each, or the shell mark never decays (the behaviour under test)")
+        }
         XCTAssertEqual(seen["expired"]?.cold, true, "an expired cache draws cold at once")
         XCTAssertEqual(seen["expired"]?.cacheExpired, true, "the cold mark carries the cache's blue")
         XCTAssertEqual(seen["warm"]?.cold, false, "a warm cache stays idle until it expires")
@@ -952,7 +956,9 @@ final class PanelLivenessDeriverTests: XCTestCase {
             return (expired: activityValue(ws, expired), expiredCold: verdicts[expired],
                     warm: activityValue(ws, warm), warmCold: verdicts[warm])
         }
-        guard let seen else { return XCTFail("a detector sweep landed in every round") }
+        guard let seen else {
+            return XCTFail("no clean round: a detector sweep landed in each, or the shell mark never decays (the behaviour under test)")
+        }
         XCTAssertNil(seen.expired, "an expired cache: the shell's working was not a turn")
         XCTAssertEqual(seen.expiredCold, true, "and it draws cold")
         XCTAssertEqual(seen.warm, SidebarActivityState.working.rawValue, "a warm cache keeps C11-398's window")

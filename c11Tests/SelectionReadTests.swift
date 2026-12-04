@@ -72,20 +72,17 @@ final class SelectionReadTests: XCTestCase {
     }
 
     func testCallerCanLeaveWhileCaptureOwnsCleanup() {
-        // The capture must begin before the deadline: 1 s leaves a loaded host
-        // time to start the worker block.
+        // The capture begins on this thread, the line after the operation is
+        // made, so no worker start races its 1 s deadline; the worker owns the rest.
         let operation = SelectionReadOperation<String>(timeout: 1)
+        XCTAssertTrue(operation.beginCapture())
         let cleanup = expectation(description: "capture finished its cleanup")
         let gate = DispatchSemaphore(value: 0)
-        let began = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
-            guard operation.beginCapture() else { return }
-            began.signal()
             gate.wait()
             defer { cleanup.fulfill() }
             XCTAssertFalse(operation.complete("abandoned native result"))
         }
-        XCTAssertEqual(began.wait(timeout: .now() + 10), .success)
         XCTAssertNil(operation.wait())
         gate.signal()
         wait(for: [cleanup], timeout: 10)
@@ -94,7 +91,8 @@ final class SelectionReadTests: XCTestCase {
     func testValueCompletedInTimeSurvivesALateWake() {
         // C11-533 #8: the waiter can wake after the deadline although the
         // capture finished before it; that value is in time, not a timeout.
-        let operation = SelectionReadOperation<String>(timeout: 0.05)
+        // 1 s for the capture to finish; the test then waits past the deadline.
+        let operation = SelectionReadOperation<String>(timeout: 1)
         XCTAssertTrue(operation.beginCapture())
         XCTAssertTrue(operation.complete("in time"))
         let pastDeadline = DispatchSemaphore(value: 0)
@@ -104,7 +102,8 @@ final class SelectionReadTests: XCTestCase {
     }
 
     func testEncodingConsumesSameDeadline() {
-        let operation = SelectionReadOperation<String>(timeout: 0.03)
+        // 1 s for the capture and the wait; the test then waits past the deadline.
+        let operation = SelectionReadOperation<String>(timeout: 1)
         XCTAssertTrue(operation.beginCapture())
         XCTAssertTrue(operation.complete("captured"))
         XCTAssertEqual(operation.wait(), "captured")

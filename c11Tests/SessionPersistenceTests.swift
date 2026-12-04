@@ -2584,6 +2584,9 @@ final class SocketResponseWriteTests: XCTestCase {
         // A deadline that progress restarted would let the whole frame through,
         // which the two assertions on success and the terminator catch.
         XCTAssertGreaterThanOrEqual(elapsed, timeout * 0.8)
+        // The injected deadline, not the default one: a writer that ignored it
+        // would also fail without a terminator, but only at the default.
+        XCTAssertLessThan(elapsed, TerminalController.defaultSocketResponseWriteTimeout)
         // Keep backpressure, but assert the deadline and frame terminator rather
         // than reader throughput, which varies with parallel worker load.
         XCTAssertFalse(received.contains(UInt8(ascii: "\n")))
@@ -2635,7 +2638,12 @@ final class SocketResponseWriteTests: XCTestCase {
         var firstBytes = pollfd(fd: fds[0], events: Int16(POLLIN), revents: 0)
         while poll(&firstBytes, 1, Int32(Self.backstop * 1000)) < 0 && errno == EINTR {}
         if let thread = state.read().0 {
-            XCTAssertEqual(pthread_kill(thread, SIGUSR2), 0)
+            // Several, 10 ms apart, so one lands while the writer is inside its
+            // backpressure wait and not only on its way there.
+            for _ in 0..<10 {
+                XCTAssertEqual(pthread_kill(thread, SIGUSR2), 0)
+                usleep(10_000)
+            }
         } else {
             XCTFail("writer thread did not start")
         }

@@ -242,13 +242,19 @@ final class HCScreenTrackerTests: XCTestCase {
     }
 
     func testAGridMismatchHoldsTheReceiptUntilTheGridsAgree() async {
-        // A 10 s backstop: the receipt comes as soon as the grids agree.
-        let tracker = HCScreenTracker(attachmentGeneration: 1, pinVersion: pin, timeout: 10)
+        // The tracker schedules an expiry only for a request it holds, so
+        // `holding` proves the mismatch held the receipt. The 10 s expiry is a
+        // backstop: the receipt comes as soon as the grids agree.
+        let holding = expectation(description: "request held on the grid mismatch")
+        let tracker = HCScreenTracker(attachmentGeneration: 1, pinVersion: pin, timeout: 10, schedule: { delay, work in
+            holding.fulfill()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: work)
+        })
         tracker.noteDisplaySent(revision(1), grid: grid)
         tracker.noteSurfaceGrid(HCGridSize(columns: 76, rows: 24))
         tracker.didParse(chunk(HCPaintFixture.paint()))
         let waiter = Task { await tracker.screenCurrent(after: revision(1)) }
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await fulfillment(of: [holding], timeout: 10)
         tracker.noteSurfaceGrid(grid)
         let receipt = await waiter.value
         XCTAssertEqual(receipt?.columns, 80)

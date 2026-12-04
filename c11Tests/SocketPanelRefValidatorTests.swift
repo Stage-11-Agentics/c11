@@ -230,11 +230,12 @@ final class TerminalReadCompletionTests: XCTestCase {
     }
 
     func testSecondHopSharesOriginalDeadline() {
-        let deadline = DispatchTime.now() + 0.03
+        // 1 s for the first hop to complete and be read; the test then waits past the deadline.
+        let deadline = DispatchTime.now() + 1
         let first = TerminalReadCompletion<Int>(deadline: deadline)
         XCTAssertTrue(first.complete(1))
         XCTAssertEqual(first.wait(), 1)
-        Thread.sleep(forTimeInterval: 0.04)
+        _ = DispatchSemaphore(value: 0).wait(timeout: deadline + 0.01)
         let second = TerminalReadCompletion<Int>(deadline: deadline)
         XCTAssertTrue(second.isAbandoned)
         XCTAssertFalse(second.complete(2))

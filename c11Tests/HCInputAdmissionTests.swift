@@ -1520,7 +1520,8 @@ final class HCInputReadyQueueTests: XCTestCase {
         .written(HCWriteReceipt(operationID: UUID(), attachmentGeneration: 1, bodyBytesWritten: 1, returnWritten: true))
     }
 
-    private func submit(_ queue: HCInputReadyQueue, _ state: State, _ label: String, wait: TimeInterval = 3,
+    /// The default wait outlasts `until`'s 10 s backstop, so only a broken queue waits it out.
+    private func submit(_ queue: HCInputReadyQueue, _ state: State, _ label: String, wait: TimeInterval = 30,
                         screen: (@MainActor (any HCAttachment, UInt64) async -> Bool)? = nil) -> Task<HCInputOutcome, Never> {
         let attachment = attachment
         let outcome = written()
@@ -1808,7 +1809,7 @@ final class HCInputReadyQueueTests: XCTestCase {
 
     func testATurnThatNeverReachesTheHeadReportsWhatTheHeadWaitsFor() async {
         let queue = HCInputReadyQueue(), state = State()
-        let head = submit(queue, state, "head", wait: 2)
+        let head = submit(queue, state, "head", wait: 30)   // outlasts `behind`; cancelled below
         await until { queue.count == 1 }
         let behind = await submit(queue, state, "behind", wait: 0.1).value
         guard case .refused(.unavailable) = behind else { return XCTFail("want unavailable, got \(behind)") }

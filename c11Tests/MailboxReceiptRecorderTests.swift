@@ -335,8 +335,11 @@ final class MailboxReceiptRecorderTests: XCTestCase {
     func testNothingIsDeletedUntilTheEventLogRecords() throws {
         let sink = Sink()
         sink.recording = false
-        let shortRetryDelay: TimeInterval = 0.2
-        let recorder = makeRecorder(sink, retryDelay: shortRetryDelay)
+        // Longer than the default, so a retry that arrives after the default
+        // proves the configured delay drove it. Only a lower bound is checked:
+        // load can delay a retry, never bring it forward.
+        let configuredRetryDelay = MailboxReceiptRecorder.defaultRetryDelay + 1
+        let recorder = makeRecorder(sink, retryDelay: configuredRetryDelay)
         writeReceipt([idA])
         // Timed from before the sweep that schedules the retry, so a late test
         // thread can only lengthen what is measured.
@@ -348,9 +351,8 @@ final class MailboxReceiptRecorderTests: XCTestCase {
         sink.recording = true
         XCTAssertTrue(waitUntil(timeout: 10) { !sink.snapshot.isEmpty }, "the retry records the receipt")
         let retryElapsed = ProcessInfo.processInfo.systemUptime - retryBegan
-        XCTAssertGreaterThanOrEqual(retryElapsed, shortRetryDelay * 0.75)
-        // A retry at the 2 s default would arrive later than this.
-        XCTAssertLessThan(retryElapsed, MailboxReceiptRecorder.defaultRetryDelay, "the configured delay drove the retry")
+        XCTAssertGreaterThan(retryElapsed, MailboxReceiptRecorder.defaultRetryDelay + 0.5,
+                             "the configured delay drove the retry, not the default")
         XCTAssertEqual(sink.snapshot.map(\.id), [idA])
         recorder.sync()
         XCTAssertEqual(names(spool(workspace)), [])

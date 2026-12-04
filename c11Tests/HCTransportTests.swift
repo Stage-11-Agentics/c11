@@ -182,7 +182,7 @@ private final class HCWirePeer: @unchecked Sendable {
         } else if behavior == .trickle {
             for byte in helloBytes {
                 guard send(Data([byte])) else { return }
-                Thread.sleep(forTimeInterval: 0.02)
+                Thread.sleep(forTimeInterval: 0.06)
             }
         } else if !send(helloBytes) { return }
         while true {
@@ -324,7 +324,7 @@ extension HCTransportTests {
             deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + UInt64(deadlineSeconds * 1e9))
     }
     func testTrickleHelloHasOneTotalDeadlineAndMainQueueStaysResponsive() async throws {
-        // The peer trickles its hello one byte every 20 ms (about 5 s in all);
+        // The peer trickles its hello one byte every 60 ms (about 14 s in all);
         // the 1 s connection deadline covers the whole handshake.
         let peer = try HCWirePeer(.trickle); defer { peer.close() }
         let heartbeat = expectation(description: "main queue remains live")
@@ -341,8 +341,8 @@ extension HCTransportTests {
         connectReturned.mark()
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
         await fulfillment(of: [heartbeat], timeout: 10)
-        // Well under the whole trickle (about 5 s): one deadline for the handshake, not one per read.
-        XCTAssertGreaterThan(elapsed, 0.9); XCTAssertLessThan(elapsed, 3)
+        // Well under the whole trickle (about 14 s): one deadline for the handshake, not one per read.
+        XCTAssertGreaterThan(elapsed, 0.9); XCTAssertLessThan(elapsed, 10)
     }
     func testKernelPeerMismatchNeverReachesVerifier() async throws {
         let peer = try HCWirePeer(.wrongPID); defer { peer.close() }
@@ -374,7 +374,8 @@ extension HCTransportTests {
         defer { connection.close(reason: .cancelled) }
         // The peer replies only once the caller's deadline has passed; a transmitted
         // run still keeps the full run budget, so the late reply is accepted.
-        let callerDeadline = DispatchTime.now().uptimeNanoseconds + 500_000_000
+        // 2 s for the run to reach the engine, which refuses unsent a run that arrives past its deadline.
+        let callerDeadline = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
         let run = Task {
             try await connection.request(HCRPCRequest(method: "terminal.run", params: .object([:]),
                 deadlineUptimeNanoseconds: callerDeadline))
@@ -403,7 +404,7 @@ extension HCTransportTests {
         do {
             // Long enough that the run is sent before its deadline; then hc's silence outlasts it.
             _ = try await connection.request(HCRPCRequest(method: "terminal.run", params: .object([:]),
-                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 500_000_000))
+                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
             XCTFail("a run hc never answers must not report success")
         } catch let failure as HCRPCFailure {
             XCTAssertEqual(failure.reason, .deadlineExceeded)
@@ -617,7 +618,7 @@ extension HCTransportTests {
         do {
             // Long enough that the request is sent before its deadline; the dropped reply outlasts it.
             _ = try await connection.request(HCRPCRequest(method: "terminal.get", params: .object([:]),
-                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 500_000_000))
+                deadlineUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + 2_000_000_000))
             XCTFail("Dropped reply delivered")
         } catch let error as HCRPCFailure { XCTAssertEqual(error.reason, .deadlineExceeded) }
         // The peer may read the request after the caller stopped waiting.
@@ -1272,6 +1273,10 @@ extension HCTransportTests {
         let peer = try HCWirePeer(.normal); defer { peer.close() }
         let connection = try await connectForReads(peer)
         defer { connection.close(reason: .cancelled) }
+        // A reply bound no scheduling delay reaches: only the cancel can end this read in time.
+        let saved = HCComposerPaintRead.attachSeconds
+        HCComposerPaintRead.attachSeconds = 30
+        defer { HCComposerPaintRead.attachSeconds = saved }
         peer.configureAttach(paint: nil, silent: true)
         let task = Task { await HCComposerPaintRead.read(connection: connection, address: "t1",
                                                          grid: HCGridSize(columns: 80, rows: 24)) }

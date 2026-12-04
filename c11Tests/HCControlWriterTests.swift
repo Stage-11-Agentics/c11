@@ -290,20 +290,21 @@ extension HCControlWriterTests {
         let reservation = try token(writer); let counter = HCWriteCounter()
         let result = Task {
             let result = await writer.write(channel: 1, batch: HCWriteBatch(operationID: reservation.operationID,
-                attachmentGeneration: 10, frames: [.data(Data("body".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 80_000_000)],
+                attachmentGeneration: 10, frames: [.data(Data("body".utf8)), .submitReturnAfter(Data([13]), delayNanoseconds: 500_000_000)],
                 beforeReturn: { await gate.check() }), reservation: reservation)
             counter.completed(); return result
         }
         await fulfillment(of: [queued], timeout: 10)
         var output = Data()
-        // The settle starts in the first drain below, so it ends no earlier than `armed` plus 80 ms.
+        // The settle starts in the first drain below, so it ends no earlier than `armed` plus 500 ms. A
+        // predicate run before the settle passes only if its task waits that long after the body drains.
         let armed = DispatchTime.now().uptimeNanoseconds
         while !gate.hasStarted, DispatchTime.now().uptimeNanoseconds < armed + 10_000_000_000 {
             writer.drain { bytes, offset in output.append(bytes[offset...]); return bytes.count - offset }
             if !gate.hasStarted { try await Task.sleep(nanoseconds: 5_000_000) }
         }
         await fulfillment(of: [gate.started], timeout: 10)
-        XCTAssertGreaterThanOrEqual(gate.startedAt, armed + 80_000_000, "Predicate ran before paste settle")
+        XCTAssertGreaterThanOrEqual(gate.startedAt, armed + 500_000_000, "Predicate ran before paste settle")
         gate.release(false)
         try await drainUntilDone(writer, count: 1, counter: counter, output: &output)
         let outcome = await result.value

@@ -16,7 +16,9 @@ private final class HCTestLog: @unchecked Sendable {
 
 private actor HCTestReadClock {
     private(set) var start: UInt64 = 0
+    private(set) var carried: UInt64 = 0
     func begin() { start = HCMonotonic.now }
+    func carry(_ deadline: UInt64) { carried = deadline }
 }
 
 private struct HCTestVerifier: HCPeerVerifying {
@@ -1766,6 +1768,7 @@ extension HCSessionTests {
                 // A fresh RPC deadline after connecting (at least 30 ms later)
                 // would exceed this cap.
                 let connectionStart = await clock.start
+                await clock.carry(request.deadlineUptimeNanoseconds)
                 XCTAssertGreaterThan(connectionStart, 0)
                 XCTAssertLessThanOrEqual(request.deadlineUptimeNanoseconds, connectionStart + budget,
                                          "A read must not reset its budget after connecting")
@@ -1774,10 +1777,14 @@ extension HCSessionTests {
             let session = HCManagedSession(configuration: c, connections: factory, verifier: HCTestVerifier(log: log),
                 launcher: HCTestLauncher(log: log), intents: HCCreationIntentStore(directory: c.intentDirectory),
                 managedReadSeconds: TimeInterval(budget) / 1e9, prepareAttachment: { _, _, _, display in display })
+            let before = HCMonotonic.now
             let value = try await session.managedCommand(HCManagedCommand(session: c.session, socket: c.socketURL.path,
                                                                           verb: verb, terminal: "studio/t1"))
             XCTAssertEqual(value["ok"], .bool(true))
             XCTAssertEqual(log.read().filter { ["terminal.get", "server.status", "machine.list"].contains($0) }.count, 1)
+            // The request carries the read's whole budget, not a shorter connect deadline.
+            let carried = await clock.carried
+            XCTAssertGreaterThanOrEqual(carried, before + budget, "\(verb): the read's budget reaches the request")
         }
     }
 

@@ -18,14 +18,15 @@ import Security
 /// placement and source-workspace lookup. Never changes the selected workspace.
 @MainActor
 @discardableResult
-func openC11WebLink(_ url: URL, sourceWorkspaceId: UUID?, sourcePanelId: UUID?, optionHeld: Bool) -> Bool {
+func openC11WebLink(_ url: URL, sourceWorkspaceId: UUID?, sourcePanelId: UUID?, optionHeld: Bool,
+                    externalOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }) -> Bool {
     guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return false }
     let normalizedHost = BrowserInsecureHTTPSettings.normalizeHost(host)
     if optionHeld || !BrowserLinkOpenSettings.openTerminalLinksInCmuxBrowser()
         || BrowserLinkOpenSettings.shouldOpenExternally(url)
         || normalizedHost == nil
         || !BrowserLinkOpenSettings.hostMatchesWhitelist(normalizedHost ?? host) {
-        return NSWorkspace.shared.open(url)
+        return externalOpener(url)
     }
     guard let sourcePanelId, let sourceWorkspaceId,
           let workspace = AppDelegate.shared?.workspaceContainingPanel(

@@ -17,6 +17,9 @@ final class MarkdownSchemeHandler: NSObject, WKURLSchemeHandler {
         policy = policy.retargeted(documentDirectory: directory)
     }
 
+    /// The folder relative images are read from now, if any.
+    var documentImageRoot: URL? { policy.document?.directory }
+
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let key = ObjectIdentifier(urlSchemeTask)
         let token = UUID()
@@ -293,6 +296,8 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
     private var pendingNavigationToken = 0
     private(set) var navigationToken = 0
     private var activePeekRequestID: Int?
+    /// The link preview a hover asked for and the renderer is preparing, if any.
+    var pendingPeekRequestID: Int? { activePeekRequestID }
     private var restoreContentBeforeReload: String?
     private var activeQueries = 0
     private let startedAt = ProcessInfo.processInfo.systemUptime
@@ -590,9 +595,7 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
             loadedContent = content
             loadedDocumentPath = panel.filePath
             // Relative images resolve against the folder of the document now shown, not the first one.
-            webView.schemeHandler?.retargetDocument(
-                to: panel.filePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
-            )
+            webView.schemeHandler?.retargetDocument(to: Self.documentImageDirectory(for: panel))
             revision += 1
             call("load", arguments: [["markdown": content, "documentPath": panel.filePath ?? "",
                                       "baseURL": panel.filePath.map { URL(fileURLWithPath: $0).absoluteString } ?? "",
@@ -713,7 +716,7 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
                 routePeek(href, requestID: requestID, rect: body["rect"] as? [String: Any] ?? [:])
             }
         case "corpusNavigate":
-            guard let panel,
+            guard let panel, panel.remoteShowKey == nil,
                   let path = body["path"] as? String,
                   path.utf8.count <= 16 * 1024,
                   let originValue = body["origin"] as? String,
@@ -818,6 +821,8 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
         guard !PanelLinkTarget.isLink(href) else { return nil }
         guard let panel, let filePath = panel.filePath else { return nil }
         let linkTarget = MarkdownLinkTarget.resolve(href, documentPath: filePath)
+        // C11-719: a file a linked machine showed keeps every click inside its fence.
+        if panel.remoteShowKey != nil { return routeRemoteShowLink(linkTarget, panel: panel) }
         let opensNewPanel = Self.shouldOpenTargetInNewPanel(
             linkTarget,
             metaHeld: modifiers["meta"] == true,
@@ -861,12 +866,38 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
                 url,
                 sourceWorkspaceId: panel.workspaceId,
                 sourcePanelId: panel.id,
-                optionHeld: modifiers["alt"] == true
+                optionHeld: modifiers["alt"] == true,
+                externalOpener: externalOpener
             )
         case .mailto(let url):
-            _ = NSWorkspace.shared.open(url)
+            _ = externalOpener(url)
         }
         return nil
+    }
+
+    /// Hands a URL to another app (the default browser, Mail). Tests replace it.
+    var externalOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+
+    /// C11-719: a click in a linked machine's show. A web link opens in a
+    /// fenced viewer of that machine; an anchor is the page's own scroll;
+    /// anything else is refused where the operator can see it. Nothing here
+    /// reads this Mac's disk or reaches `openC11WebLink` or `externalOpener`.
+    private func routeRemoteShowLink(_ target: MarkdownLinkTarget, panel: MarkdownPanel) -> Task<Void, Never>? {
+        switch ShowMarkdownLink.decide(target) {
+        case .inPage:
+            return nil
+        case .fencedViewer(let url):
+            return ShowViewerController.shared.openOperatorLink(url, fromMarkdownViewer: panel.id) { [weak self] line in
+                self?.showLinkRefusal(line)
+            }
+        case .refused:
+            showLinkRefusal(ShowViewerController.Reason.linkOutsideShow)
+            return nil
+        }
+    }
+
+    private func showLinkRefusal(_ line: String) {
+        webView.panelLinkActivation?.showText(line, sticky: false)
     }
 
     private func openMarkdownPanel(
@@ -899,7 +930,8 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
     }
 
     func routePeek(_ href: String, requestID: Int, rect: [String: Any]) {
-        guard let panel, let filePath = panel.filePath else { return }
+        // C11-719: a linked machine's show has no file on this Mac to preview.
+        guard let panel, panel.remoteShowKey == nil, let filePath = panel.filePath else { return }
         let navigationToken = panel.currentNavigationToken
         let targetURL: URL
         let fragment: String?
@@ -1013,11 +1045,19 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
         created.load(URLRequest(url: MarkdownAssetPolicy.entryURL))
     }
 
+    /// The folder relative images are served from: the shown file's own.
+    /// C11-719: none for a linked machine's show, whose address names no
+    /// folder on this Mac.
+    static func documentImageDirectory(for panel: MarkdownPanel) -> URL? {
+        guard panel.remoteShowKey == nil else { return nil }
+        return panel.filePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+    }
+
     private static func makeWebView(panel: MarkdownPanel) -> MarkdownWKWebView {
         let root = Bundle.main.resourceURL?.appendingPathComponent("markdown-viewer", isDirectory: true)
         let policy = MarkdownAssetPolicy(
             bundle: root.flatMap(MarkdownAssetRoot.init(directory:)),
-            document: panel.filePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }.flatMap(MarkdownAssetRoot.init(directory:))
+            document: documentImageDirectory(for: panel).flatMap(MarkdownAssetRoot.init(directory:))
         )
         let config = WKWebViewConfiguration()
         config.processPool = processPool
@@ -1028,7 +1068,9 @@ final class MarkdownWebRenderer: NSObject, ObservableObject, WKNavigationDelegat
         config.setURLSchemeHandler(scheme, forURLScheme: MarkdownAssetPolicy.imageScheme)
         PanelLinkActivation.installScript(in: config)
         let webView = MarkdownWKWebView(frame: NSRect(origin: .zero, size: panel.lastKnownViewportSize), configuration: config)
-        webView.panelLinkActivation = PanelLinkActivation(webView: webView, isMarkdownRenderer: true)
+        // C11-719: a linked machine's show opens no c11 panel link, as no other viewer of a show does.
+        webView.panelLinkActivation = PanelLinkActivation(webView: webView, isMarkdownRenderer: true,
+                                                          refusesPanelLinks: panel.remoteShowKey != nil)
         webView.schemeHandler = scheme
         webView.allowsMagnification = false
         webView.allowsBackForwardNavigationGestures = false

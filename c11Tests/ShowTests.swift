@@ -2121,3 +2121,234 @@ private func XCTAssertThrowsShowError(_ expected: ShowFetchError, file: StaticSt
         XCTFail("unexpected \(error)", file: file, line: line)
     }
 }
+
+/// A linked machine that holds one markdown file.
+private final class FakeMarkdownMachine: ShowFetcher, @unchecked Sendable {
+    let text: String
+    init(_ text: String) { self.text = text }
+    func stat(_ path: String) async throws -> ShowFileStat { ShowFileStat(size: Int64(text.utf8.count), mtime: "1.0") }
+    func read(_ path: String, root: String?, maxBytes: Int) async throws -> Data { Data(text.utf8) }
+}
+
+/// C11-719: a click in the markdown viewer of a linked machine's show stays
+/// inside the show's fence. Each viewer opens through the real show-open path
+/// (`ShowViewerController.open`) in a live workspace; the linked machine is a
+/// fake. Nothing here may hand a URL to another app: every renderer's opener
+/// is a recorder.
+@MainActor
+final class ShowMarkdownLinkFenceTests: XCTestCase {
+    private var app: AppDelegate!
+    private var previousDelegate: AppDelegate?
+    private var window: NSWindow!
+    private var manager: WorkspaceManager!
+    private var workspace: Workspace!
+    private var caller = UUID()
+    private let windowId = UUID()
+    private var tmp: URL!
+    private var handedOut: [URL] = []
+    private let studio = ShowOrigin.remote(machine: "studio", container: nil)
+    private static let shownText = "# Notes\n\nSee [the guide](other.md).\n\n![chart](pic.png)\n"
+
+    override func setUp() async throws {
+        try await super.setUp()
+        _ = NSApplication.shared
+        previousDelegate = AppDelegate.shared
+        app = AppDelegate()
+        app.resignSnapshotWriterOverrideForTesting = {}
+        manager = WorkspaceManager()
+        workspace = try XCTUnwrap(manager.selectedWorkspace)
+        caller = try XCTUnwrap(workspace.focusedPanelId)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.identifier = NSUserInterfaceItemIdentifier("cmux.main.\(windowId.uuidString)")
+        app.registerMainWindow(window, windowId: windowId, workspaceManager: manager,
+                               sidebarState: SidebarState(), sidebarSelectionState: SidebarSelectionState())
+        ShowOwnAddresses.provider = { .init(names: ["operator-mac", "operator-mac.local"], addresses: ["192.168.1.20"]) }
+        // No name reaches real DNS: a public answer, and one name that answers this Mac.
+        ShowHostResolver.lookup = { host in host == "loop.example.invalid" ? ["127.0.0.1"] : ["203.0.113.7"] }
+        tmp = FileManager.default.temporaryDirectory.appendingPathComponent("show-link-fence-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        // Files on this Mac that a linked machine's show must never reach.
+        try Data("# This Mac's private notes\n".utf8).write(to: tmp.appendingPathComponent("other.md"))
+        try Data(Self.png).write(to: tmp.appendingPathComponent("pic.png"))
+        try Data("# Local\n".utf8).write(to: tmp.appendingPathComponent("local.md"))
+        handedOut = []
+    }
+
+    override func tearDown() async throws {
+        ShowViewerController.shared.close(caller: caller, source: nil)
+        for id in workspace.panels.keys where workspace.panels[id] is BrowserPanel || workspace.panels[id] is MarkdownPanel {
+            _ = workspace.closePanel(id, force: true)
+        }
+        app.debugUnregisterMainWindow(window)
+        window.close()
+        ShowOwnAddresses.provider = nil
+        ShowHostResolver.lookup = { ShowHostResolver.systemLookup($0) }
+        AppDelegate.shared = previousDelegate
+        try? FileManager.default.removeItem(at: tmp)
+        try await super.tearDown()
+    }
+
+    // MARK: Helpers
+
+    /// A 1x1 PNG.
+    private static let png: [UInt8] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0x0F, 0x00, 0x00,
+        0x01, 0x01, 0x00, 0x05, 0x18, 0xD8, 0x4E, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+    ]
+
+    /// A path on the linked machine whose show address, read as a path on
+    /// this Mac, climbs out to `tmp` whatever this process's working folder.
+    private var escapingPath: String {
+        "/x/" + String(repeating: "../", count: 64) + String(tmp.path.dropFirst()) + "/shown.md"
+    }
+
+    private func openShownMarkdown(_ path: String, origin: ShowOrigin? = nil,
+                                   fetcher: (any ShowFetcher)? = nil) throws -> (MarkdownPanel, MarkdownWebRenderer) {
+        let request = ShowOpenRequest(caller: caller, source: .path(path), origin: origin ?? studio,
+                                      fetcher: fetcher ?? FakeMarkdownMachine(Self.shownText), initialStat: nil)
+        let result = ShowViewerController.shared.open(request)
+        guard case .success(let (outcome, _)) = result else {
+            throw NSError(domain: "ShowMarkdownLinkFenceTests", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "the show did not open: \(result)"])
+        }
+        let panel = try XCTUnwrap(workspace.panels[outcome.panel] as? MarkdownPanel)
+        let renderer = panel.ensureRenderer()
+        renderer.externalOpener = { [weak self] url in self?.handedOut.append(url); return true }
+        return (panel, renderer)
+    }
+
+    private var browsers: [BrowserPanel] { workspace.panels.values.compactMap { $0 as? BrowserPanel } }
+
+    private func waitUntil(_ condition: () -> Bool, seconds: Double = 5) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    private func noticeLabel(in view: NSView) -> NSTextField? {
+        for sub in view.subviews {
+            if let label = sub as? NSTextField, label.accessibilityIdentifier() == "c11.panel-link.notice" { return label }
+            if let found = noticeLabel(in: sub) { return found }
+        }
+        return nil
+    }
+
+    /// The line c11 shows over the viewer, if any.
+    private func notice(in view: NSView) -> String? { noticeLabel(in: view)?.stringValue }
+
+    /// Takes the shown line down, so the next refusal must show its own.
+    private func clearNotice(in view: NSView) { noticeLabel(in: view)?.superview?.removeFromSuperview() }
+
+    /// What every "did not open" line starts with, in any language.
+    private var refusedPrefix: String {
+        ShowViewerController.Reason.linkRefused("\u{1}").components(separatedBy: "\u{1}")[0]
+    }
+
+    // MARK: Tests
+
+    func testAWebLinkOpensInAFencedViewerOfThatMachine() async throws {
+        let (panel, renderer) = try openShownMarkdown("/home/agent/notes.md")
+        XCTAssertNotNil(panel.remoteShowKey)
+        for (index, modifiers) in [[:], ["alt": true], ["meta": true]].enumerated() {
+            let link = "https://docs.example.invalid/page\(index)"
+            await renderer.routeLink(link, modifiers: modifiers, position: nil)?.value
+            XCTAssertEqual(handedOut, [], "a linked machine's link reached another app")
+            XCTAssertTrue(browsers.allSatisfy { $0.showViewer != nil }, "a linked machine's link opened an ordinary browser panel")
+            let viewer = try XCTUnwrap(browsers.first { $0.showViewer?.source.target == link }, "\(link) did not open")
+            let session = try XCTUnwrap(viewer.showViewer)
+            XCTAssertEqual(session.origin, studio, "the viewer is not that machine's")
+            XCTAssertNotNil(session.pageGuard, "the viewer is not fenced")
+            XCTAssertFalse(session.dataStore.isPersistent)
+            XCTAssertEqual(session.caller, caller, "the viewer does not belong to the agent that showed the file")
+        }
+    }
+
+    func testALinkToThisMacIsRefusedWhereTheOperatorSeesIt() async throws {
+        let (_, renderer) = try openShownMarkdown("/home/agent/notes.md")
+        for link in ["http://127.0.0.1:8737/", "http://localhost:5173/", "http://192.168.1.20/",
+                     "http://operator-mac.local:3000/", "https://loop.example.invalid/"] {
+            clearNotice(in: renderer.webView)
+            await renderer.routeLink(link, modifiers: [:], position: nil)?.value
+            XCTAssertEqual(browsers.count, 0, "\(link) opened a browser panel")
+            XCTAssertEqual(handedOut, [], "\(link) reached another app")
+            XCTAssertTrue(notice(in: renderer.webView)?.hasPrefix(refusedPrefix) == true,
+                          "\(link) was refused without a word: \(notice(in: renderer.webView) ?? "nothing shown")")
+        }
+    }
+
+    func testMailAndOtherSchemesAreRefused() async throws {
+        let (_, renderer) = try openShownMarkdown("/home/agent/notes.md")
+        for link in ["mailto:someone@example.com", "mailto:a@example.com?subject=hi", "ssh://studio", "file:///etc/hosts",
+                     "javascript:alert(1)", "/etc/passwd.md"] {
+            clearNotice(in: renderer.webView)
+            await renderer.routeLink(link, modifiers: [:], position: nil)?.value
+            XCTAssertEqual(handedOut, [], "\(link) reached another app")
+            XCTAssertEqual(browsers.count, 0, "\(link) opened a browser panel")
+            XCTAssertEqual(notice(in: renderer.webView), ShowViewerController.Reason.linkOutsideShow, "\(link) was refused without a word")
+        }
+    }
+
+    // The address of a linked machine's show, read as a path, can name a
+    // folder on this Mac. Nothing it links to or embeds is read from there.
+    func testAnEscapingRelativeLinkNeverReadsThisMacsDisk() async throws {
+        let (panel, renderer) = try openShownMarkdown(escapingPath)
+        let key = try XCTUnwrap(panel.remoteShowKey)
+        await waitUntil { panel.content == Self.shownText }
+        XCTAssertEqual(panel.content, Self.shownText)
+        clearNotice(in: renderer.webView)
+        await renderer.routeLink("other.md", modifiers: [:], position: nil)?.value
+        await renderer.routeLink("other.md", modifiers: ["meta": true], position: nil)?.value
+        XCTAssertEqual(panel.filePath, key, "the viewer moved to a file on this Mac")
+        XCTAssertEqual(panel.content, Self.shownText, "the viewer shows a file read from this Mac")
+        XCTAssertFalse(workspace.panels.values.contains { ($0 as? MarkdownPanel).map { $0 !== panel } ?? false },
+                       "a file on this Mac opened in a new panel")
+        XCTAssertEqual(notice(in: renderer.webView), ShowViewerController.Reason.linkOutsideShow)
+        renderer.routePeek("other.md", requestID: 7, rect: [:])
+        XCTAssertNil(renderer.pendingPeekRequestID, "a hover previews a file on this Mac")
+        XCTAssertNil(renderer.webView.schemeHandler?.documentImageRoot, "images are served from a folder on this Mac")
+        XCTAssertNil(renderer.routeLink("#notes", modifiers: [:], position: nil), "an anchor took a native step")
+        XCTAssertEqual(handedOut, [])
+    }
+
+    func testPanelLinksAreRefusedInALinkedMachinesMarkdown() throws {
+        let (_, remote) = try openShownMarkdown("/home/agent/notes.md")
+        let local = try XCTUnwrap(workspace.newMarkdownPanel(inPane: try XCTUnwrap(workspace.paneId(forPanelId: caller)),
+                                                             filePath: tmp.appendingPathComponent("local.md").path, focus: false))
+        let page = MarkdownAssetPolicy.entryURL
+        XCTAssertEqual(remote.webView.panelLinkActivation?.admitsLink(pageURL: page, originScheme: "c11md", originHost: "bundle"), false,
+                       "a linked machine's markdown opens c11 panel links")
+        XCTAssertEqual(local.ensureRenderer().webView.panelLinkActivation?.admitsLink(pageURL: page, originScheme: "c11md",
+                                                                                     originHost: "bundle"), true)
+    }
+
+    // A local markdown file, and a show from this Mac, open their links as before.
+    func testALocalMarkdownFilesLinksOpenAsBefore() async throws {
+        let pane = try XCTUnwrap(workspace.paneId(forPanelId: caller))
+        let file = try XCTUnwrap(workspace.newMarkdownPanel(inPane: pane, filePath: tmp.appendingPathComponent("local.md").path,
+                                                            focus: false))
+        let (shown, _) = try openShownMarkdown(tmp.appendingPathComponent("local.md").path, origin: .local, fetcher: ShowLocalFetcher())
+        XCTAssertNil(shown.remoteShowKey)
+        for (index, panel) in [file, shown].enumerated() {
+            let renderer = panel.ensureRenderer()
+            renderer.externalOpener = { [weak self] url in self?.handedOut.append(url); return true }
+            XCTAssertEqual(renderer.webView.schemeHandler?.documentImageRoot?.path, tmp.path, "images no longer load beside the file")
+            let link = URL(string: "https://docs.example.invalid/local\(index)")!
+            XCTAssertNil(renderer.routeLink(link.absoluteString, modifiers: [:], position: nil))
+            let ordinary = try XCTUnwrap(browsers.first { $0.showViewer == nil && $0.currentURL == link },
+                                         "a local file's link no longer opens an ordinary browser panel")
+            XCTAssertNotNil(ordinary)
+            let optionLink = URL(string: "https://docs.example.invalid/option\(index)")!
+            _ = renderer.routeLink(optionLink.absoluteString, modifiers: ["alt": true], position: nil)
+            let mail = URL(string: "mailto:someone@example.com")!
+            _ = renderer.routeLink(mail.absoluteString, modifiers: [:], position: nil)
+            XCTAssertEqual(Array(handedOut.suffix(2)), [optionLink, mail], "Option-click and mailto no longer reach the default app")
+            XCTAssertNil(notice(in: renderer.webView))
+        }
+        XCTAssertTrue(browsers.allSatisfy { $0.showViewer == nil })
+    }
+}

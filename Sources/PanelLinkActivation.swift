@@ -152,6 +152,8 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
     private let noticePresenter = PanelLinkNoticePresenter()
     /// Only the bundled markdown renderer sets this, never browser content.
     private let isMarkdownRenderer: Bool
+    /// C11-719: the markdown viewer of a linked machine's show opens no panel link.
+    let refusesPanelLinks: Bool
 
     static func installScript(in configuration: WKWebViewConfiguration) {
         configuration.userContentController.addUserScript(WKUserScript(
@@ -160,9 +162,10 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         ))
     }
 
-    init(webView: WKWebView, isMarkdownRenderer: Bool = false) {
+    init(webView: WKWebView, isMarkdownRenderer: Bool = false, refusesPanelLinks: Bool = false) {
         self.webView = webView
         self.isMarkdownRenderer = isMarkdownRenderer
+        self.refusesPanelLinks = refusesPanelLinks
         super.init()
         webView.configuration.userContentController.add(self, contentWorld: Self.world, name: Self.handlerName)
     }
@@ -222,10 +225,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         }
         guard let kind else { return } // The policy above requires a recognized kind.
         let activation = "native_\(kind.rawValue)"
-        let allowed = isMarkdownRenderer
-            ? webView.url == MarkdownAssetPolicy.entryURL
-            : PanelLinkOriginPolicy.allows(scheme: origin.protocol, host: origin.host, isMainFrame: true)
-        guard allowed else {
+        guard admitsLink(pageURL: webView.url, originScheme: origin.protocol, originHost: origin.host) else {
             showNotice(.localOnly)
             Self.log(target: href, origin: source, activation: activation, result: "origin_refused")
             return
@@ -238,6 +238,14 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         let opened = AppDelegate.shared?.openPanelLink(target) == true
         if !opened { showNotice(.unavailable) }
         Self.log(target: href, origin: source, activation: activation, result: opened ? "opened" : "unavailable")
+    }
+
+    /// Whether the page now in this web view may open a panel link: the
+    /// bundled markdown renderer's own page (unless it shows a linked
+    /// machine's file), or a local file or localhost page.
+    func admitsLink(pageURL: URL?, originScheme: String, originHost: String) -> Bool {
+        if isMarkdownRenderer { return !refusesPanelLinks && pageURL == MarkdownAssetPolicy.entryURL }
+        return PanelLinkOriginPolicy.allows(scheme: originScheme, host: originHost, isMainFrame: true)
     }
 
     func showNotice(_ notice: PanelLinkNotice) {

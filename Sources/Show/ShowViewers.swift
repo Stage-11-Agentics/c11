@@ -225,6 +225,9 @@ struct ShowOpenRequest {
     var origin: ShowOrigin
     var fetcher: (any ShowFetcher)?
     var initialStat: ShowFileStat?
+    /// C11-719: the operator clicked a link in one of the caller's viewers;
+    /// the caller asked nothing, so it is no proof the caller is alive.
+    var byOperatorLink = false
 }
 
 struct ShowOpenOutcome {
@@ -405,7 +408,7 @@ final class ShowViewerController {
                     return open(request)
                 }
                 session.callerTitle = callerTitle
-                session.noteShown()
+                if !request.byOperatorLink { session.noteShown() }
                 watchCaller(session)
                 let check = ShowLoadCheck()
                 Self.prepare(check, for: session)
@@ -421,7 +424,7 @@ final class ShowViewerController {
             if let replacing { close(panels: [replacing]) }
             let session = ShowViewerSession(caller: request.caller, source: request.source, origin: request.origin,
                                             fetcher: request.fetcher, callerTitle: callerTitle)
-            session.noteShown()
+            if !request.byOperatorLink { session.noteShown() }
             let check = ShowLoadCheck()
             Self.prepare(check, for: session)
             session.check = check
@@ -671,6 +674,21 @@ final class ShowViewerController {
             String(format: String(localized: "show.load.insecureHTTP",
                 defaultValue: "plain HTTP to %@ needs the operator's consent in the viewer; use https or ask the operator"), host)
         }
+        /// C11-719: the lines a linked machine's markdown viewer shows for a click it refuses.
+        static var linkOutsideShow: String {
+            String(localized: "show.link.outsideShow",
+                   defaultValue: "c11 did not open this link. A file shown from another machine opens only web links, each in a fenced viewer.")
+        }
+        static func linkRefused(_ reason: String) -> String {
+            String(format: String(localized: "show.link.refused", defaultValue: "c11 did not open this link: %@."), reason)
+        }
+        static var linkCallerGone: String {
+            String(localized: "show.link.callerGone",
+                   defaultValue: "c11 did not open this link: the agent that showed this file has closed.")
+        }
+        static var linkNotOpened: String {
+            String(localized: "show.link.notOpened", defaultValue: "c11 could not open this link in a fenced viewer.")
+        }
     }
 
     /// How long a load the agent is not waiting on (a live reload) may take
@@ -918,6 +936,68 @@ final class ShowViewerController {
             if sessions[panel] != nil, AppDelegate.shared?.workspaceContainingPanel(panelId: panel) == nil {
                 panelsClosedForGood([panel])
             }
+        }
+    }
+}
+
+extension ShowViewerController {
+    /// C11-719: the operator clicked web link `url` in `panel`, the markdown
+    /// viewer of a linked machine's show. It opens as that machine's show
+    /// would: the same preflight a shown URL passes (host names resolved off
+    /// main), then a fenced browser viewer beside the agent that showed the
+    /// file, focused because the operator asked for it. It never reaches an
+    /// ordinary browser panel or another app. `refused` gets, on main, the
+    /// line to show when it does not open.
+    @discardableResult
+    func openOperatorLink(_ url: URL, fromMarkdownViewer panel: UUID,
+                          refused: @escaping @MainActor (String) -> Void) -> Task<Void, Never> {
+        guard let session = sessions[panel], session.isMarkdown, session.origin.isRemote,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            refused(Reason.linkNotOpened)
+            return Task {}
+        }
+        let origin = session.origin, caller = session.caller, raw = url.absoluteString
+        return Task { @MainActor [weak self] in
+            let refusal = await Task.detached(priority: .userInitiated) {
+                ShowPreflight.urlRefusal(raw, origin: origin)
+            }.value
+            if let refusal { refused(Reason.linkRefused(refusal)); return }
+            guard let self else { return }
+            let request = ShowOpenRequest(caller: caller, source: .url(raw), origin: origin, fetcher: nil,
+                                          initialStat: nil, byOperatorLink: true)
+            switch self.open(request) {
+            case .success(let (outcome, check)):
+                // No agent waits on this load: settle it, as a live reload does.
+                DispatchQueue.main.asyncAfter(deadline: .now() + ShowViewerController.backgroundLoadSeconds) { [weak check] in
+                    check?.finish(ShowLoadResult(status: .timeout))
+                }
+                AppDelegate.shared?.workspaceContainingPanel(panelId: outcome.panel)?.workspace.focusPanel(outcome.panel)
+            case .failure(.noCaller):
+                refused(Reason.linkCallerGone)
+            case .failure(.refused(let reason)):
+                refused(Reason.linkRefused(reason))
+            case .failure(.placement):
+                refused(Reason.linkNotOpened)
+            }
+        }
+    }
+}
+
+/// C11-719: what a click in the markdown viewer of a linked machine's show
+/// may do. Nothing it names leaves the show's fence: a web link opens in a
+/// fenced viewer of that machine, an anchor stays in the page, and every
+/// other target (another file, `mailto:`, any other scheme) is refused. The
+/// file's address is never read as a path on this Mac.
+enum ShowMarkdownLink: Equatable {
+    case inPage
+    case fencedViewer(URL)
+    case refused
+
+    static func decide(_ target: MarkdownLinkTarget) -> ShowMarkdownLink {
+        switch target {
+        case .anchor: return .inPage
+        case .web(let url): return .fencedViewer(url)
+        case .markdown, .mailto, .blocked: return .refused
         }
     }
 }

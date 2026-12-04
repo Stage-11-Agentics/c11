@@ -43,6 +43,11 @@ BENCHMARKS = (
             r"medianMainMs=([0-9.]+) samplesMs=([0-9.,]+)"
         ),
     ),
+    (
+        "fleet-document-64",
+        "c11LogicTests/FleetObservabilityTests/testFleetDocumentBenchmarkAtSixtyFourAgents",
+        re.compile(r"BENCH fleet-document agents=64 perCallMs=([0-9.]+)"),
+    ),
 )
 
 
@@ -119,6 +124,8 @@ def parse_metrics(log_text: str) -> dict[str, dict[str, object]]:
                 "median_main_ms": float(match.group(2)),
                 "samples_ms": [float(value) for value in match.group(3).split(",")],
             }
+        elif name == "fleet-document-64":
+            values[name] = {"per_call_ms": float(match.group(1))}
         else:
             values[name] = {
                 "reference_ms": float(match.group(1)),

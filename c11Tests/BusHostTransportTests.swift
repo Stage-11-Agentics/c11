@@ -24,9 +24,11 @@ final class BusHostTransportHarness: HostTransportHarness {
     let root: URL
     let log = LockedLines()
     var peerPolicy = BusPeerPolicy.sameProcess
-    /// The adapter's own deadline (A6's 2 s, scaled down); the daemon answers
-    /// a little before it, as CBUS-19's 1,800 ms do before 2 s.
-    let adapterDeadline: TimeInterval = 0.25
+    /// The adapter's own deadline, A6's 2 s. The daemon's deadline is scaled
+    /// down so a silent peer's `unreachable` comes quickly, and well before
+    /// it, as CBUS-19's 1,800 ms do before 2 s; every answer that is not a
+    /// timeout ends the wait when it arrives, so a loaded host never meets it.
+    let adapterDeadline: TimeInterval = HostTransportBounds.sendDeadline
     /// The suite's forwarder in T6A says `app_host: true` at hello, and the
     /// daemon registers it as the session's app host (CBUS-19 rule 4.6).
     static let appHostName = "laptop"
@@ -125,12 +127,28 @@ final class BusHostTransportTests: XCTestCase {
                      topic: topic.map { Data($0.utf8) }, passthrough: Data(passthrough.utf8), stamps: stamps, state: state)
     }
 
-    private func drain(_ inbox: any HostTransportInbox) async -> [HostEnvelope] {
+    private let backstop = HostTransportConformanceSuite.arrivalBackstop
+
+    /// Each of the `expecting` envelopes is awaited up to the backstop, then
+    /// the stream is read until it is quiet, so an extra one still shows.
+    private func drain(_ inbox: any HostTransportInbox, expecting: Int) async -> [HostEnvelope] {
         var out: [HostEnvelope] = []
-        while let incoming = await inbox.next(timeout: 0.15) {
+        while let incoming = await inbox.next(timeout: out.count < expecting ? backstop : 0.15) {
             if case .envelope(let e) = incoming { out.append(e); await inbox.acknowledge(e.id) }
         }
         return out
+    }
+
+    /// Opens `inbox`'s stream: `next` sends the `receive`, and is called again
+    /// until the daemon has served it (up to the backstop), so a frame injected
+    /// next has this stream as its subscriber. The daemon counts a `receive`
+    /// under the lock that records the subscription. Nothing is queued on
+    /// these streams, so `next` hands nothing over.
+    private func open(_ inbox: any HostTransportInbox, on h: BusHostTransportHarness) async -> Bool {
+        let served = h.core.count("receive")
+        let deadline = Date().addingTimeInterval(backstop)
+        repeat { _ = await inbox.next(timeout: 0.1) } while h.core.count("receive") == served && Date() < deadline
+        return h.core.count("receive") > served
     }
 
     // MARK: Failure results
@@ -226,17 +244,18 @@ final class BusHostTransportTests: XCTestCase {
     func testBadOrRejectedFramesAreQuarantinedAndAcknowledged() async {
         let h = BusHostTransportHarness()
         let inbox = h.endpoint("laptop").receive(from: "studio")
-        _ = await inbox.next(timeout: 0.1) // subscribes
+        let opened = await open(inbox, on: h)
+        XCTAssertTrue(opened, "the daemon holds the stream")
         let garbled = HostTransportTestIDs.make()
         h.core.inject(from: "studio", to: "laptop", ["frame": "envelope", "from_host": "studio", "envelope_id": garbled,
                                                     "envelope": "not json", "stamps": ["origin_host": "studio", "machine": "studio"]])
-        let first = await inbox.next(timeout: 1)
+        let first = await inbox.next(timeout: backstop)
         XCTAssertEqual(first, .refused(id: garbled, .invalidEnvelope))
         let real = envelope()
         let json = String(decoding: CbusWire.envelopeJSON(real)!, as: UTF8.self)
         h.core.inject(from: "studio", to: "laptop", ["frame": "envelope", "from_host": "studio", "envelope_id": real.id,
                                                     "envelope": json, "stamps": ["origin_host": "prime", "machine": "prime"]])
-        let second = await inbox.next(timeout: 1)
+        let second = await inbox.next(timeout: backstop)
         XCTAssertEqual(second, .refused(id: real.id, .invalidEnvelope), "a frame on studio's stream must be stamped studio")
         let rejected = HostTransportTestIDs.make()
         for chunk in 0..<2 {
@@ -244,7 +263,7 @@ final class BusHostTransportTests: XCTestCase {
                                                         "code": "envelope_too_large", "raw_bytes": 2, "chunk": chunk,
                                                         "chunks": 2, "raw": Data([0x7B]).base64EncodedString()])
         }
-        let third = await inbox.next(timeout: 1)
+        let third = await inbox.next(timeout: backstop)
         XCTAssertEqual(third, .refused(id: rejected, .envelopeTooLarge), "two chunks, one refusal")
         let none = await inbox.next(timeout: 0.2)
         XCTAssertNil(none, "reported once, after its last chunk")
@@ -256,14 +275,16 @@ final class BusHostTransportTests: XCTestCase {
     func testAReplacedSubscriptionStaysQuietAndNeverTakesTheStreamBack() async {
         let h = BusHostTransportHarness()
         let first = h.endpoint("laptop").receive(from: "studio")
-        _ = await first.next(timeout: 0.1)
+        let firstOpened = await open(first, on: h)
+        XCTAssertTrue(firstOpened)
         let second = h.endpoint("laptop").receive(from: "studio")
-        _ = await second.next(timeout: 0.1)
+        let secondOpened = await open(second, on: h)
+        XCTAssertTrue(secondOpened)
         _ = await first.next(timeout: 0.2) // reads its `closed replaced`
         _ = await first.next(timeout: 0.2)
         XCTAssertEqual(h.core.count("receive"), 2, "the replaced stream does not subscribe again")
         _ = await h.endpoint("studio").send(envelope("to the new one"), to: "laptop")
-        guard case .envelope(let got)? = await second.next(timeout: 1) else { return XCTFail("the new stream lost it") }
+        guard case .envelope(let got)? = await second.next(timeout: backstop) else { return XCTFail("the new stream lost it") }
         XCTAssertEqual(got.body, Data("to the new one".utf8))
     }
 
@@ -272,19 +293,20 @@ final class BusHostTransportTests: XCTestCase {
         let forged = envelope(passthrough: #"{"ext":{"c11h":{"origin_host":"forged","machine":"forged","relay":true}}}"#,
                               stamps: ["origin_host": "forged", "machine": "forged", "relay": "true"])
         _ = await h.endpoint("studio").send(forged, to: "laptop")
-        let got = await drain(h.endpoint("laptop").receive(from: "studio"))
+        let got = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1)
         XCTAssertEqual(got.first?.stamps, ["origin_host": "studio", "machine": "studio"])
         XCTAssertFalse(String(decoding: got.first?.passthrough ?? Data(), as: UTF8.self).contains("forged"),
                        "carried stamps are dropped, not passed through")
         // Another sender's bytes may carry them anyway (CBUS-19 rule 5.4's
         // exception, review finding 2): the frame's attested stamps still win.
         let inbox = h.endpoint("laptop").receive(from: "studio")
-        _ = await inbox.next(timeout: 0.1)
+        let opened = await open(inbox, on: h)
+        XCTAssertTrue(opened, "the daemon holds the stream")
         let id = HostTransportTestIDs.make()
         let carried = #"{"body":"x","ext":{"c11h":{"machine":"forged","origin_host":"forged"}},"from":"id:s","id":"\#(id)","to":"id:r","ts":"2026-11-02T06:40:00.000Z","version":1}"#
         h.core.inject(from: "studio", to: "laptop", ["frame": "envelope", "from_host": "studio", "envelope_id": id,
                                                     "envelope": carried, "stamps": ["origin_host": "studio", "machine": "studio"]])
-        guard case .envelope(let injected)? = await inbox.next(timeout: 1) else { return XCTFail("not handed") }
+        guard case .envelope(let injected)? = await inbox.next(timeout: backstop) else { return XCTFail("not handed") }
         XCTAssertEqual(injected.stamps, ["origin_host": "studio", "machine": "studio"])
     }
 
@@ -296,21 +318,23 @@ final class BusHostTransportTests: XCTestCase {
         // The bus says the hop is the session's app host: what it forwards keeps
         // its first origin (A8, T6A; CBUS-19 rule 5.5).
         let fromAppHost = h.endpoint("prime").receive(from: "laptop")
-        _ = await fromAppHost.next(timeout: 0.1)
+        let appHostOpened = await open(fromAppHost, on: h)
+        XCTAssertTrue(appHostOpened, "the daemon holds the stream")
         let forwarded = HostTransportTestIDs.make()
         h.core.inject(from: "laptop", to: "prime", ["frame": "envelope", "from_host": "laptop", "envelope_id": forwarded,
                                                     "envelope": carried(forwarded), "stamps": ["origin_host": "laptop", "machine": "laptop"],
                                                     "from_app_host": true])
-        guard case .envelope(let kept)? = await fromAppHost.next(timeout: 1) else { return XCTFail("not handed") }
+        guard case .envelope(let kept)? = await fromAppHost.next(timeout: backstop) else { return XCTFail("not handed") }
         XCTAssertEqual(kept.stamps, ["origin_host": "studio", "machine": "studio"])
         // The bus says it is not: a non-app-host carried origin is never surfaced.
         let fromPrime = h.endpoint("laptop").receive(from: "prime")
-        _ = await fromPrime.next(timeout: 0.1)
+        let primeOpened = await open(fromPrime, on: h)
+        XCTAssertTrue(primeOpened, "the daemon holds the stream")
         let claimed = HostTransportTestIDs.make()
         h.core.inject(from: "prime", to: "laptop", ["frame": "envelope", "from_host": "prime", "envelope_id": claimed,
                                                     "envelope": carried(claimed), "stamps": ["origin_host": "prime", "machine": "prime"],
                                                     "from_app_host": false])
-        guard case .envelope(let replaced)? = await fromPrime.next(timeout: 1) else { return XCTFail("not handed") }
+        guard case .envelope(let replaced)? = await fromPrime.next(timeout: backstop) else { return XCTFail("not handed") }
         XCTAssertEqual(replaced.stamps, ["origin_host": "prime", "machine": "prime"])
     }
 
@@ -329,11 +353,11 @@ final class BusHostTransportTests: XCTestCase {
         // its carried origin (studio) is discarded, and the receiver sees prime.
         let e = envelope("to laptop via prime")
         _ = await h.endpoint("studio").send(e, to: "prime")
-        let atPrime = await drain(h.endpoint("prime").receive(from: "studio"))
+        let atPrime = await drain(h.endpoint("prime").receive(from: "studio"), expecting: 1)
         let received = try XCTUnwrap(atPrime.first)
         XCTAssertEqual(received.stamps["origin_host"], "studio")
         _ = await h.endpoint("prime").send(received, to: "laptop")
-        let atLaptop = await drain(h.endpoint("laptop").receive(from: "prime"))
+        let atLaptop = await drain(h.endpoint("laptop").receive(from: "prime"), expecting: 1)
         XCTAssertEqual(try XCTUnwrap(atLaptop.first).stamps, ["origin_host": "prime", "machine": "prime"])
     }
 
@@ -367,16 +391,16 @@ final class BusHostTransportTests: XCTestCase {
         func forwardedOrigin() async throws -> String? {
             let e = envelope("forward me")
             _ = await studio.send(e, to: "laptop")
-            let atLaptop = await drain(laptop.receive(from: "studio"))
+            let atLaptop = await drain(laptop.receive(from: "studio"), expecting: 1)
             let received = try XCTUnwrap(atLaptop.first)
             _ = await laptop.send(received, to: "prime")
-            let atPrime = await drain(prime.receive(from: "laptop"))
+            let atPrime = await drain(prime.receive(from: "laptop"), expecting: 1)
             return try XCTUnwrap(atPrime.first).stamps["origin_host"]
         }
         let before = try await forwardedOrigin()
         XCTAssertEqual(before, "laptop", "a provisional app host's forwarded origin is not kept")
         XCTAssertEqual(h.core.decideAppHost("laptop", "granted"), "granted")
-        let decided = await laptop.awaitAppHostDecision(timeout: 2)
+        let decided = await laptop.awaitAppHostDecision(timeout: backstop)
         XCTAssertEqual(decided, "granted", "the app_host frame reached the adapter")
         let after = try await forwardedOrigin()
         XCTAssertEqual(after, "studio", "once granted, the forwarded origin is kept")
@@ -393,13 +417,13 @@ final class BusHostTransportTests: XCTestCase {
         let e = envelope("to prime")
         let sent = await h.endpoint("studio").send(e, to: "laptop")
         XCTAssertEqual(sent, .delivered)
-        let atLaptop = await drain(h.endpoint("laptop").receive(from: "studio"))
+        let atLaptop = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1)
         let received = try XCTUnwrap(atLaptop.first)
         XCTAssertEqual(received.stamps["origin_host"], "studio")
         h.setAway("prime", true)
         guard case .held = await h.endpoint("laptop").hold(received, for: "prime") else { return XCTFail("not held") }
         h.setAway("prime", false)
-        let atPrime = await drain(h.endpoint("prime").receive(from: "laptop"))
+        let atPrime = await drain(h.endpoint("prime").receive(from: "laptop"), expecting: 1)
         let arrived = try XCTUnwrap(atPrime.first)
         XCTAssertEqual(arrived.id, e.id)
         XCTAssertEqual(arrived.stamps, ["origin_host": "laptop", "machine": "laptop"],
@@ -419,17 +443,17 @@ final class BusHostTransportTests: XCTestCase {
         func record(_ seq: UInt64) -> HostEnvelope { envelope("v\(seq)", to: "c11:layer", state: .init(panel: panel, key: "flag", seq: seq)) }
         let wrongHost = record(100), owners = record(6)
         _ = await h.endpoint("prime").send(wrongHost, to: "laptop")
-        let fromPrime = await drain(h.endpoint("laptop").receive(from: "prime")).map(\.id)
+        let fromPrime = await drain(h.endpoint("laptop").receive(from: "prime"), expecting: 1).map(\.id)
         XCTAssertEqual(fromPrime, [wrongHost.id], "handed to the layer, which refuses it as layer_wrong_host")
         _ = await h.endpoint("studio").send(owners, to: "laptop")
-        let fromAtlas = await drain(h.endpoint("laptop").receive(from: "studio")).map(\.id)
+        let fromAtlas = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1).map(\.id)
         XCTAssertEqual(fromAtlas, [owners.id], "the owner's own record is never shadowed by another sender's")
         h.restart("laptop")
         let wrongAgain = record(101), ownersNext = record(7)
         _ = await h.endpoint("prime").send(wrongAgain, to: "laptop")
-        _ = await drain(h.endpoint("laptop").receive(from: "prime"))
+        _ = await drain(h.endpoint("laptop").receive(from: "prime"), expecting: 1)
         _ = await h.endpoint("studio").send(ownersNext, to: "laptop")
-        let afterRestart = await drain(h.endpoint("laptop").receive(from: "studio")).map(\.id)
+        let afterRestart = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1).map(\.id)
         XCTAssertEqual(afterRestart, [ownersNext.id], "nor after the receiver restarts")
     }
 
@@ -445,7 +469,7 @@ final class BusHostTransportTests: XCTestCase {
         let kept = envelope("kept for laptop")
         guard case .held = await a.hold(kept, for: "laptop") else { return XCTFail("a hold to an unbound host is kept") }
         let laptop = h.endpoint("laptop")
-        let drained = await drain(laptop.receive(from: "studio")).map(\.id)
+        let drained = await drain(laptop.receive(from: "studio"), expecting: 1).map(\.id)
         XCTAssertEqual(drained, [kept.id], "delivered once laptop binds; the early send never")
     }
 
@@ -456,7 +480,7 @@ final class BusHostTransportTests: XCTestCase {
         let newer = envelope("new", to: "c11:layer", state: .init(panel: panel, key: "flag", seq: 6))
         let older = envelope("old", to: "c11:layer", state: .init(panel: panel, key: "flag", seq: 5))
         for e in [newer, older] { _ = await h.endpoint("studio").send(e, to: "laptop") }
-        let got = await drain(h.endpoint("laptop").receive(from: "studio")).map(\.id)
+        let got = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1).map(\.id)
         XCTAssertEqual(got, [newer.id])
         XCTAssertTrue(h.core.isAcknowledged(older.id, by: "laptop"), "a dropped envelope is acknowledged")
     }
@@ -467,12 +491,12 @@ final class BusHostTransportTests: XCTestCase {
         let panel = UUID()
         _ = await h.endpoint("studio").send(envelope("new", to: "c11:layer", state: .init(panel: panel, key: "flag", seq: 6)),
                                            to: "laptop")
-        let first = await drain(h.endpoint("laptop").receive(from: "studio"))
+        let first = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1)
         XCTAssertEqual(first.count, 1)
         h.restart("laptop")
         let late = envelope("old", to: "c11:layer", state: .init(panel: panel, key: "flag", seq: 5))
         _ = await h.endpoint("studio").send(late, to: "laptop")
-        let second = await drain(h.endpoint("laptop").receive(from: "studio"))
+        let second = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 0)
         XCTAssertTrue(second.isEmpty, "a restarted receiver still knows seq 6 and drops the late seq 5")
     }
 
@@ -481,7 +505,7 @@ final class BusHostTransportTests: XCTestCase {
         h.core.enforcesStaleState = false
         let e = envelope(to: "c11:layer", state: .init(panel: UUID(), key: "metadata.title", seq: 3))
         _ = await h.endpoint("studio").send(e, to: "laptop")
-        guard case .envelope(let got)? = await h.endpoint("laptop").receive(from: "studio").next(timeout: 1) else {
+        guard case .envelope(let got)? = await h.endpoint("laptop").receive(from: "studio").next(timeout: backstop) else {
             return XCTFail("nothing handed out")
         }
         XCTAssertEqual(got.id, e.id)
@@ -499,7 +523,7 @@ final class BusHostTransportTests: XCTestCase {
         _ = await h.endpoint("studio").send(e, to: "laptop")
         h.setAway("prime", true)
         _ = await h.endpoint("studio").hold(envelope(body, topic: topic), for: "prime")
-        _ = await drain(h.endpoint("laptop").receive(from: "studio"))
+        _ = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1)
         let lines = h.log.all
         XCTAssertTrue(lines.contains { $0.contains("id=\(e.id)") && $0.contains("body_bytes=\(body.utf8.count)") })
         for marker in [body, topic] {
@@ -612,8 +636,8 @@ final class BusHostTransportTests: XCTestCase {
         let lookalike = envelope(to: "c11:bus-testing")
         for e in [test, layer, mail, lookalike] { _ = await chosen.send(e, to: "laptop") }
         _ = await chosen.hold(testRun, for: "laptop")
-        let onBus = await drain(busNetwork.endpoint("laptop").receive(from: "studio")).map(\.id)
-        let onRelay = await drain(relayNetwork.endpoint("laptop").receive(from: "studio")).map(\.id)
+        let onBus = await drain(busNetwork.endpoint("laptop").receive(from: "studio"), expecting: 2).map(\.id)
+        let onRelay = await drain(relayNetwork.endpoint("laptop").receive(from: "studio"), expecting: 3).map(\.id)
         XCTAssertEqual(onBus, [test.id, testRun.id])
         XCTAssertEqual(onRelay, [layer.id, mail.id, lookalike.id])
         XCTAssertTrue(chosen is HostTransportTestTrafficRouter)

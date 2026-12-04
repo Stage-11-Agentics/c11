@@ -73,8 +73,12 @@ final class RelayTestNetwork: @unchecked Sendable {
     /// Runs once on the pump thread at the start of the next slot scan.
     private var slotScanGate: (() -> Void)?
 
-    /// The relay's claim bound, at the bottom of its allowed range.
+    /// The relay's claim bound toward a silent peer, at the bottom of its
+    /// allowed range: the cancel at this deadline is what such a send measures.
     let claimMilliseconds = C11Relay.claimMillisecondsRange.lowerBound
+    /// Toward a peer that claims, the top of the range: a backstop a loaded
+    /// host's descheduled pump never meets, since the claim ends the wait.
+    let answeringClaimMilliseconds = C11Relay.claimMillisecondsRange.upperBound
     var tamper: (@Sendable (inout Data, inout Data?) -> Void)?
     var receiverRefusal: HostTransportRefusal?
     var holdLimit = HostTransportBounds.maximumHeldEnvelopes
@@ -126,6 +130,11 @@ final class RelayTestNetwork: @unchecked Sendable {
     func setSilent(_ host: String, _ isSilent: Bool) {
         lock.lock(); defer { lock.unlock() }
         if isSilent { silent.insert(host) } else { silent.remove(host) }
+    }
+
+    func isSilent(_ host: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return silent.contains(host)
     }
 
     /// The silent peer now tries to claim every request it saw, at the version
@@ -368,9 +377,12 @@ final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
         self.network = network
     }
 
-    private func client(_ store: RelayMemoryDocStore) -> C11RelayClient {
-        C11RelayClient(store: store, caller: caller, claimMilliseconds: network.claimMilliseconds,
-                        sleep: { Thread.sleep(forTimeInterval: min($0, 0.0005)) })
+    /// A send toward a silent peer waits the short claim bound; toward any
+    /// other, the claim ends the wait long before the generous one.
+    private func client(_ store: RelayMemoryDocStore, toward peer: String) -> C11RelayClient {
+        C11RelayClient(store: store, caller: caller,
+                       claimMilliseconds: network.isSilent(peer) ? network.claimMilliseconds : network.answeringClaimMilliseconds,
+                       sleep: { Thread.sleep(forTimeInterval: min($0, 0.0005)) })
     }
 
     private func blocking<T>(_ work: @escaping () -> T) async -> T {
@@ -384,10 +396,11 @@ final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
         let store = network.store(from: self.host, to: host)
         if let since = network.linkDownSince(store) { return .away(since: since) }
         guard let line = RelayTestNetwork.park(envelope, in: store) else { return .refused(.invalidEnvelope) }
-        let relayClient = client(store)
+        let relayClient = client(store, toward: host)
         return await blocking {
             do {
-                _ = try relayClient.call(line: line, framing: .json, timeout: 1)
+                // The reply ends this wait; the timeout is only a backstop.
+                _ = try relayClient.call(line: line, framing: .json, timeout: HostTransportConformanceSuite.arrivalBackstop)
                 return .delivered
             } catch let error as C11RelayCallError {
                 return Self.result(error)
@@ -404,7 +417,7 @@ final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
         if network.isHeld(envelope.id, in: store) { return .held(since: since) }
         guard network.heldCount(store) < network.holdLimit else { return .refused(.holdFull) }
         guard let line = RelayTestNetwork.park(envelope, in: store) else { return .refused(.invalidEnvelope) }
-        let relayClient = client(store)
+        let relayClient = client(store, toward: host)
         let request = C11Relay.Request(id: UUID().uuidString, at: RelayTestNetwork.wallMilliseconds(), panel: caller.panel,
                                         workspace: nil, term: caller.term, framing: .json,
                                         line: line, timeoutMilliseconds: 10_000).signed(with: RelayTestNetwork.credential)

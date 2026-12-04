@@ -641,7 +641,9 @@ final class FleetObservabilityTests: XCTestCase {
         }
     }
 
-    func testFleetDocumentStaysCheapAtSixtyFourAgents() {
+    /// Sixty-four idle Claude Code seats in one workspace, all on one model,
+    /// and the report every row reads.
+    private func sixtyFourAgentFleet() -> (snapshot: FleetSnapshot, report: AgentReportStore.Entry) {
         let window = UUID(), workspace = UUID()
         let ids = (0..<64).map { _ in UUID() }
         let panels = ids.map { id in
@@ -652,11 +654,59 @@ final class FleetObservabilityTests: XCTestCase {
                 lastSeenAt: nil, beingSeen: false, journal: .init(phase: .idle, turnOutcome: "completed"))
         }
         var metadata: [UUID: [String: Any]] = [:]
-        for id in ids { metadata[id] = [MetadataKey.terminalType: "claude-code"] }
+        for id in ids { metadata[id] = [MetadataKey.terminalType: "claude-code", MetadataKey.model: "claude-opus-4-1"] }
         let snapshot = FleetSnapshot(capturedAt: now, metadata: .init(metadata: [workspace: metadata], sources: [:]),
                                      panels: panels, workspaceCount: 1, windowCount: 1, mainCopyDurationMs: 0)
         let entry = AgentReportStore.Entry(account: "echo", accountSource: "env",
             lastMessage: .init(text: String(repeating: "x", count: 300), chars: 300, at: now), failure: nil, updatedAt: now)
+        return (snapshot, entry)
+    }
+
+    /// The document's cost at 64 agents is its reads of the shared stores:
+    /// each row reads each per-panel source at most once, the stall threshold
+    /// is read once per document, and the context catalog is asked once per
+    /// agent and model, not once per row. Counted, not timed, so build-host
+    /// load cannot move it; the wall-clock budget runs in the perf lane
+    /// (`testFleetDocumentBenchmarkAtSixtyFourAgents`).
+    func testFleetDocumentStaysCheapAtSixtyFourAgents() {
+        let (snapshot, entry) = sixtyFourAgentFleet()
+        var reads: [String: Int] = [:]
+        var sources = FleetSnapshot.ObservationSources()
+        sources.report = { _ in reads["report", default: 0] += 1; return entry }
+        sources.look = { [self] _ in reads["look", default: 0] += 1; return look(.empty) }
+        sources.wait = { _ in reads["wait", default: 0] += 1; return nil }
+        sources.stall = { _ in reads["stall", default: 0] += 1; return nil }
+        sources.turnStartedMs = { _ in reads["turnStartedMs", default: 0] += 1; return nil }
+        sources.contextWindow = { _ in reads["contextWindow", default: 0] += 1; return nil }
+        sources.transcriptModel = { _ in reads["transcriptModel", default: 0] += 1; return nil }
+        sources.keepText = { reads["keepText", default: 0] += 1; return true }
+        sources.stallThreshold = { reads["stallThreshold", default: 0] += 1; return 600 }
+        sources.catalogLimit = { _, _ in reads["catalogLimit", default: 0] += 1; return 200_000 }
+        sources.sweep = { reads["sweep", default: 0] += 1; return nil }
+        sources.edges = { reads["edges", default: 0] += 1; return nil }
+        let rows = snapshot.document(observations: sources, delta: nil)["panels"] as? [[String: Any]] ?? []
+        XCTAssertEqual(rows.count, 64, "every agent has its row")
+        XCTAssertEqual(rows.filter { ($0["last_message"] as? [String: Any])?["chars"] as? Int == 300 }.count, 64,
+                       "every row carries its report")
+        XCTAssertEqual(rows.filter { ($0["context"] as? [String: Any])?["limit_source"] as? String == "catalog" }.count, 64,
+                       "every row reached the catalog's limit")
+        for source in ["report", "look", "wait", "stall", "turnStartedMs", "contextWindow", "transcriptModel", "keepText"] {
+            XCTAssertLessThanOrEqual(reads[source, default: 0], 64, "\(source) is read at most once per row")
+        }
+        XCTAssertEqual(reads["report"], 64, "the counters saw every row")
+        for source in ["stallThreshold", "catalogLimit", "sweep", "edges"] {
+            XCTAssertLessThanOrEqual(reads[source, default: 0], 1, "\(source) is read once per document, not per row")
+        }
+    }
+
+    /// The wall-clock budget for 64 agents, on the perf lane only: build-host
+    /// load moves wall time, so it never gates a merge.
+    func testFleetDocumentBenchmarkAtSixtyFourAgents() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["C11_PERF_LANE"] == "1",
+            "Set C11_PERF_LANE=1 to run performance benchmarks"
+        )
+        let (snapshot, entry) = sixtyFourAgentFleet()
         var sources = FleetSnapshot.ObservationSources()
         sources.report = { _ in entry }
         sources.look = { [self] _ in look(.empty) }
@@ -664,6 +714,7 @@ final class FleetObservabilityTests: XCTestCase {
         let started = Date()
         for _ in 0..<10 { _ = snapshot.document(observations: sources) }
         let perCallMs = Date().timeIntervalSince(started) * 100
+        print(String(format: "BENCH fleet-document agents=64 perCallMs=%.2f", perCallMs))
         XCTAssertLessThan(perCallMs, 50, "64 agent rows take \(perCallMs) ms per document")
     }
 

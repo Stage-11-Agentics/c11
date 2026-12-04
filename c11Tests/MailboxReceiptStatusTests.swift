@@ -273,19 +273,20 @@ final class MailboxReceiptStatusTests: XCTestCase {
 
     /// An older row with no hold keeps today's wording.
     func testAGateClosedRowWithoutAHoldStillReadsAsWaitingForIdle() throws {
-        let t = Date().addingTimeInterval(-90)
+        let now = Date()
+        let t = now.addingTimeInterval(-90)
         let id = newId(t)
         try writeLog(dispatched(id, at: t) + [line(stdin(id, .buffered, nil), t)])
         try deliverFile(id, to: recipient, read: false)
         let row = try XCTUnwrap(try status(id).recipients.first)
         XCTAssertEqual(row.waitReason, "waiting_for_idle")
-        XCTAssertTrue(try status(id).humanText().contains("pending 1m: waiting for the agent's next idle prompt"))
+        XCTAssertTrue(try status(id).humanText(now: now).contains("pending 1m: waiting for the agent's next idle prompt"))
 
         // A `gate_closed` skip from before holds were logged reads the same, not "held: gate_closed".
         try writeLog(dispatched(id, at: t) + [line(stdin(id, .doorbellSkipped, "gate_closed"), t),
                                                line(stdin(id, .buffered, nil), t)])
         XCTAssertEqual(try XCTUnwrap(try status(id).recipients.first).waitReason, "gate_closed")
-        let text = try status(id).humanText()
+        let text = try status(id).humanText(now: now)
         XCTAssertTrue(text.contains("pending 1m: waiting for the agent's next idle prompt"), text)
         XCTAssertFalse(text.contains("gate_closed"), text)
     }
@@ -589,20 +590,40 @@ final class MailboxReceiptStatusTests: XCTestCase {
     func testFiveThousandEnvelopeQueryIsBounded() throws {
         let count = 5_000
         let start = Date().addingTimeInterval(-Double(count) - 60)
+        // One envelope's rows are serialized once and every envelope gets a
+        // copy with its own id and times, and only the two queried ids get an
+        // inbox file (the query opens no other): six serializations and two
+        // files of setup, not 30,000 and 5,000.
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        stamp.timeZone = TimeZone(identifier: "UTC")
+        let templateId = newId(start)
+        let templateRows = dispatched(templateId, at: start) + [
+            line(stdin(templateId, .buffered, nil), start),
+            line(stdin(templateId, .doorbell, "submitted", route: "typed"), start.addingTimeInterval(0.5)),
+            line(.cleaned(id: templateId), start),
+        ]
+        let sentStamp = stamp.string(from: start), ringStamp = stamp.string(from: start.addingTimeInterval(0.5))
+        XCTAssertEqual(templateRows.filter { $0.contains("\"\(sentStamp)\"") }.count, templateRows.count - 1,
+                       "the stamp writes the log's own ts format")
+        XCTAssertEqual(templateRows.filter { $0.contains("\"\(ringStamp)\"") }.count, 1)
         var lines: [String] = []
         var ids: [String] = []
-        lines.reserveCapacity(count * 7)
+        lines.reserveCapacity(count * templateRows.count)
         for index in 0..<count {
             let t = start.addingTimeInterval(Double(index))
             let id = newId(t)
             ids.append(id)
-            lines += dispatched(id, at: t)
-            lines.append(line(stdin(id, .buffered, nil), t))
-            lines.append(line(stdin(id, .doorbell, "submitted", route: "typed"), t.addingTimeInterval(0.5)))
-            lines.append(line(.cleaned(id: id), t))
-            try deliverFile(id, to: recipient, read: false)
+            let sent = stamp.string(from: t), ring = stamp.string(from: t.addingTimeInterval(0.5))
+            for row in templateRows {
+                lines.append(row.replacingOccurrences(of: templateId, with: id)
+                    .replacingOccurrences(of: ringStamp, with: ring)
+                    .replacingOccurrences(of: sentStamp, with: sent))
+            }
         }
         try writeLog(lines)
+        try deliverFile(ids[0], to: recipient, read: false)
+        try deliverFile(ids[count - 1], to: recipient, read: false)
         // Many quiet workspaces: their logs predate the send and are skipped by mtime.
         for _ in 0..<200 {
             let quiet = mailboxes(UUID())

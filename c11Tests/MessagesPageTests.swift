@@ -1162,6 +1162,42 @@ extension MessagesPageTests {
         XCTAssertFalse(html.contains("https://"))
     }
 
+    /// C11-715: a messages folder the user linked keeps its mode and gets a
+    /// 0600 page; one linked to a folder others can write to gets nothing.
+    func testThePageGoesThroughTheUsersLinkAndAnOpenLinkGetsNothing() throws {
+        let documents = tempDir.appendingPathComponent("Documents", isDirectory: true)
+        XCTAssertEqual(mkdir(documents.path, mode_t(0o755)), 0)
+        XCTAssertEqual(chmod(documents.path, mode_t(0o755)), 0)
+        try FileManager.default.createSymbolicLink(
+            atPath: MessagesPageLayout.directoryURL(state: tempDir).path, withDestinationPath: "Documents")
+        func rebuild(_ state: URL) throws {
+            let writer = MessagesPageWriter(stateURL: state, debounceInterval: 0, observeEvents: false,
+                                            label: "com.stage11.c11.messages-page-tests-\(UUID().uuidString)")
+            writer.start()
+            defer { writer.stopForTesting() }
+            try writer.rebuildNowForTesting()
+        }
+        try rebuild(tempDir)
+        let page = MessagesPageLayout.pageURL(state: tempDir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: documents.appendingPathComponent(page.lastPathComponent).path))
+        func mode(_ url: URL) throws -> Int? {
+            (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+        }
+        XCTAssertEqual(try mode(documents), 0o755)
+        XCTAssertEqual(try mode(page), 0o600)
+
+        let other = tempDir.appendingPathComponent("other-state", isDirectory: true)
+        let shared = tempDir.appendingPathComponent("shared", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        XCTAssertEqual(mkdir(shared.path, mode_t(0o777)), 0)
+        XCTAssertEqual(chmod(shared.path, mode_t(0o777)), 0)
+        try FileManager.default.createSymbolicLink(
+            atPath: MessagesPageLayout.directoryURL(state: other).path, withDestinationPath: shared.path)
+        XCTAssertThrowsError(try rebuild(other))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path), [])
+        XCTAssertEqual(try mode(shared), 0o777)
+    }
+
     func testWriterWithAFixedStateDirectoryNeverReadsTheLiveSession() throws {
         let writer = MessagesPageWriter(
             stateURL: tempDir,

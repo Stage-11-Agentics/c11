@@ -218,6 +218,125 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
                        C11Identity.snapshotDirectoryName)
     }
 
+    // MARK: - C11-715: a store root the user linked elsewhere
+
+    private func makeSet(_ setId: String) -> WorkspaceSnapshotSetFile {
+        WorkspaceSnapshotSetFile(version: 1, setId: setId, createdAt: Date(timeIntervalSince1970: 1_745_000_000),
+                                 c11Version: "security+0", selectedWorkspaceIndex: 0, snapshots: [])
+    }
+
+    /// `~/.c11-snapshots` linked to a folder of the user's: snapshots and sets
+    /// are written, listed and read there, and the folder keeps its mode.
+    func testAStoreRootTheUserLinkedIsWrittenListedAndReadAndKeepsItsMode() throws {
+        let home = tmpRoot.appendingPathComponent("home", isDirectory: true)
+        let documents = home.appendingPathComponent("Documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(documents.path, mode_t(0o755)), 0)
+        let link = C11Identity.snapshotDirectory(home: home)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "Documents")
+        let store = WorkspaceSnapshotStore(currentDirectory: link, legacyDirectory: link, fileManager: .default)
+        let snapshotId = "01KQ0USERLINK0000000000001"
+        let setId = "01KQ0USERLINKSET0000000001"
+
+        _ = try store.writeToDefaultDirectory(makeEnvelope(snapshotId: snapshotId))
+        _ = try store.writeSet(makeSet(setId))
+
+        XCTAssertEqual(try store.list().map(\.snapshotId), [snapshotId])
+        XCTAssertEqual(try store.read(byId: snapshotId).snapshotId, snapshotId)
+        XCTAssertEqual(try store.listSets().map(\.setId), [setId])
+        XCTAssertEqual(try store.readSet(byId: setId).setId, setId)
+        XCTAssertEqual(try mode(documents), 0o755, "c11 changed the mode of a folder the user linked")
+        XCTAssertEqual(try mode(documents.appendingPathComponent("\(snapshotId).json")), 0o600)
+        XCTAssertEqual(try mode(documents.appendingPathComponent("sets")), 0o700)
+    }
+
+    /// Linked to a folder anyone can write to, the store writes nothing there
+    /// and lists and reads nothing another account could have put there.
+    func testAStoreRootLinkedToAFolderOthersCanWriteIsNeitherWrittenNorRead() throws {
+        let home = tmpRoot.appendingPathComponent("home", isDirectory: true)
+        let shared = home.appendingPathComponent("shared", isDirectory: true)
+        try FileManager.default.createDirectory(at: shared.appendingPathComponent("sets"), withIntermediateDirectories: true)
+        // What another account would leave there: a snapshot and a set.
+        let plant = WorkspaceSnapshotStore(currentDirectory: tmpRoot.appendingPathComponent("plant", isDirectory: true),
+                                           legacyDirectory: tmpRoot.appendingPathComponent("plant", isDirectory: true),
+                                           fileManager: .default)
+        let planted = "01KQ0PLANTED00000000000001"
+        let plantedSet = "01KQ0PLANTEDSET00000000001"
+        try FileManager.default.copyItem(at: try plant.writeToDefaultDirectory(makeEnvelope(snapshotId: planted)),
+                                         to: shared.appendingPathComponent("\(planted).json"))
+        try FileManager.default.copyItem(at: try plant.writeSet(makeSet(plantedSet)),
+                                         to: shared.appendingPathComponent("sets/\(plantedSet).json"))
+        XCTAssertEqual(chmod(shared.path, mode_t(0o777)), 0)
+        let link = C11Identity.snapshotDirectory(home: home)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: shared.path)
+        let store = WorkspaceSnapshotStore(currentDirectory: link, legacyDirectory: link, fileManager: .default)
+        let fresh = "01KQ0NOTWRITTEN00000000001"
+
+        XCTAssertThrowsError(try store.writeToDefaultDirectory(makeEnvelope(snapshotId: fresh)))
+        XCTAssertThrowsError(try store.writeSet(makeSet(fresh)))
+        XCTAssertEqual(try store.list().map(\.snapshotId), [])
+        XCTAssertThrowsError(try store.read(byId: planted))
+        XCTAssertEqual(try store.listSets().map(\.setId), [])
+        XCTAssertThrowsError(try store.readSet(byId: plantedSet))
+        XCTAssertFalse(store.setManifestExists(id: plantedSet))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("\(fresh).json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("sets/\(fresh).json").path))
+        XCTAssertEqual(try mode(shared), 0o777, "c11 changed the mode of a folder it refused")
+    }
+
+    /// The store root is c11's own folder, but its `sets` folder is a link
+    /// to a folder anyone can write to: no set is written, listed or read
+    /// there, while the snapshots beside it still are.
+    func testASetsFolderLinkedToAFolderOthersCanWriteIsNeitherWrittenNorRead() throws {
+        let shared = tmpRoot.appendingPathComponent("shared-sets", isDirectory: true)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        let plant = WorkspaceSnapshotStore(currentDirectory: tmpRoot.appendingPathComponent("plant", isDirectory: true),
+                                           legacyDirectory: tmpRoot.appendingPathComponent("plant", isDirectory: true),
+                                           fileManager: .default)
+        let plantedSet = "01KQ0PLANTEDSET00000000002"
+        try FileManager.default.copyItem(at: try plant.writeSet(makeSet(plantedSet)),
+                                         to: shared.appendingPathComponent("\(plantedSet).json"))
+        XCTAssertEqual(chmod(shared.path, mode_t(0o777)), 0)
+        let root = tmpRoot.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("sets").path,
+                                                   withDestinationPath: shared.path)
+        let store = WorkspaceSnapshotStore(currentDirectory: root, legacyDirectory: root, fileManager: .default)
+        let fresh = "01KQ0NOTWRITTEN00000000002"
+
+        XCTAssertThrowsError(try store.writeSet(makeSet(fresh)))
+        XCTAssertEqual(try store.listSets().map(\.setId), [])
+        XCTAssertThrowsError(try store.readSet(byId: plantedSet))
+        XCTAssertFalse(store.setManifestExists(id: plantedSet))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("\(fresh).json").path))
+        XCTAssertEqual(try mode(shared), 0o777, "c11 changed the mode of a folder it refused")
+        let snapshotId = "01KQ0BESIDETHESETS00000001"
+        _ = try store.writeToDefaultDirectory(makeEnvelope(snapshotId: snapshotId))
+        XCTAssertEqual(try store.list().map(\.snapshotId), [snapshotId])
+    }
+
+    /// A snapshot or set file in c11's own store that other accounts can
+    /// write is not read: the snapshot lists only as unreadable, the set not
+    /// at all.
+    func testAStoreFileOthersCanWriteIsNeitherListedNorRead() throws {
+        let store = makeStore()
+        let snapshotId = "01KQ0OPENFILE0000000000001"
+        let setId = "01KQ0OPENSET00000000000001"
+        let snapshot = try store.writeToDefaultDirectory(makeEnvelope(snapshotId: snapshotId))
+        let set = try store.writeSet(makeSet(setId))
+        XCTAssertEqual(try store.read(byId: snapshotId).snapshotId, snapshotId)
+        XCTAssertEqual(try store.listSets().map(\.setId), [setId])
+
+        XCTAssertEqual(chmod(snapshot.path, mode_t(0o666)), 0)
+        XCTAssertEqual(chmod(set.path, mode_t(0o666)), 0)
+
+        XCTAssertThrowsError(try store.read(byId: snapshotId))
+        let row = try XCTUnwrap(try store.list().first { $0.snapshotId == snapshotId })
+        guard case .unreadable = row.readability else { return XCTFail("listed as readable: \(row.readability)") }
+        XCTAssertThrowsError(try store.readSet(byId: setId))
+        XCTAssertEqual(try store.listSets().map(\.setId), [])
+    }
+
     // MARK: - C11H-364 L15: snapshots are private files in a private folder
 
     private func mode(_ url: URL) throws -> Int {

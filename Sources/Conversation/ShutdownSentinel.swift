@@ -41,6 +41,30 @@ enum ShutdownSentinel {
             .appendingPathComponent("runtime", isDirectory: true)
     }
 
+    /// Makes the sentinel folder (`~/.c11/runtime`) by the store rule, with
+    /// its parent (`~/.c11`) as the store root (C11-715): through the user's
+    /// link only to a folder only they can write to, whose mode c11 leaves
+    /// alone, and 0700 wherever c11 owns it.
+    static func prepareDirectory(_ directory: URL) throws {
+        try PrivateFileWriter.ensurePrivateStoreDirectory(at: directory, storeRoot: storeRoot(for: directory))
+    }
+
+    /// `~/.c11` for a `.c11/runtime` folder, so a link at `~/.c11` is judged;
+    /// any other folder is its own store root, and nothing above it is
+    /// treated as c11's.
+    static func storeRoot(for directory: URL) -> URL {
+        let parent = directory.deletingLastPathComponent()
+        guard directory.lastPathComponent == "runtime",
+              parent.lastPathComponent == C11Identity.runtimeDirectoryName else { return directory }
+        return parent
+    }
+
+    /// Whether markers in `directory` may be trusted: by the same rule, so a
+    /// marker in a folder another account can write never decides a restore.
+    static func directoryIsReadable(_ directory: URL) -> Bool {
+        PrivateFileWriter.storeFolderIsReadable(directory, storeRoot: storeRoot(for: directory))
+    }
+
     /// Resolve the dirty sentinel URL for a given bundle id.
     static func dirtyURL(
         bundleId: String,
@@ -68,12 +92,16 @@ enum ShutdownSentinel {
         bundleId: String,
         directory: URL? = nil,
         fileManager: FileManager = .default,
-        readData: (URL) throws -> Data = { try Data(contentsOf: $0) }
+        readData: (URL) throws -> Data = { try PrivateFileWriter.readPrivateFile(at: $0, maxBytes: 4096) }
     ) -> PriorShutdown {
-        guard let cleanURL = cleanURL(bundleId: bundleId, directory: directory),
-              let dirtyURL = dirtyURL(bundleId: bundleId, directory: directory) else {
+        guard let dir = directory ?? defaultDirectory(),
+              let cleanURL = cleanURL(bundleId: bundleId, directory: dir),
+              let dirtyURL = dirtyURL(bundleId: bundleId, directory: dir) else {
             return .missing
         }
+        // Fails closed (a dirty restore) rather than trust a marker another
+        // account could have put there (C11-715).
+        guard directoryIsReadable(dir) else { return .unreadable }
         let clean = readMarker(cleanURL, fileManager: fileManager, readData: readData)
         let dirty = readMarker(dirtyURL, fileManager: fileManager, readData: readData)
 
@@ -115,7 +143,7 @@ enum ShutdownSentinel {
             return false
         }
         do {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+            try prepareDirectory(dir)
             // Remove any stale clean sentinel from a prior session so the
             // next-launch read distinguishes "this run is in flight" from
             // "this run terminated cleanly."
@@ -124,7 +152,7 @@ enum ShutdownSentinel {
                 try? fileManager.removeItem(at: cleanURL)
             }
             let payload = "\(at.timeIntervalSince1970)\n"
-            try payload.write(to: url, atomically: true, encoding: .utf8)
+            try PrivateFileWriter.write(Data(payload.utf8), to: url)
             return true
         } catch {
             return false
@@ -147,9 +175,9 @@ enum ShutdownSentinel {
             return false
         }
         do {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+            try prepareDirectory(dir)
             let payload = "\(at.timeIntervalSince1970)\n"
-            try payload.write(to: cleanURL, atomically: true, encoding: .utf8)
+            try PrivateFileWriter.write(Data(payload.utf8), to: cleanURL)
             // Remove the dirty marker last so a partially-completed
             // promote (interrupted between writeClean and removeDirty)
             // still classifies as a clean shutdown on next launch (the

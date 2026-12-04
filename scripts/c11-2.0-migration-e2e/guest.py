@@ -803,9 +803,12 @@ def relaunch(a):
         # A relaunch finds the old file still there: it counts once it answers.
         def fresh():
             path = default_sock(app)
-            if not os.path.exists(path):
+            # The quitting app unlinks its socket and the new one binds its own:
+            # a file can go between the listing and the stat.
+            made = mtime_or_none(path)
+            if made is None:
                 return None
-            if os.path.getmtime(path) >= started - 1:
+            if made >= started - 1:
                 return path
             try:
                 return path if CLI(app, path).run("ping", check=False, timeout=3).returncode == 0 else None
@@ -1061,8 +1064,18 @@ def default_sock(app):
     if app.endswith("/c11.app"):
         return c11_1x_socket()
     # A tagged 2.0 Debug build listens in /tmp: the newest c11 socket there.
-    socks = [f"/tmp/{n}" for n in os.listdir("/tmp") if n.startswith("c11-") and n.endswith(".sock")]
-    return max(socks, key=os.path.getmtime) if socks else "/tmp/c11.sock"
+    socks = [(mtime_or_none(f"/tmp/{n}"), f"/tmp/{n}") for n in os.listdir("/tmp")
+             if n.startswith("c11-") and n.endswith(".sock")]
+    socks = [s for s in socks if s[0] is not None]
+    return max(socks)[1] if socks else "/tmp/c11.sock"
+
+
+def mtime_or_none(path):
+    """A socket file can be unlinked between a listing and its stat."""
+    try:
+        return os.path.getmtime(path)
+    except FileNotFoundError:
+        return None
 
 
 def setup1x(a):

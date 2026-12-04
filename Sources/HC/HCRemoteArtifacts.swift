@@ -147,6 +147,11 @@ struct HCRemoteArtifactStore: Sendable {
     /// when it was missing or did not hash to the pin.
     func resolve(_ artifact: HCRemoteArtifact, importDirectory: URL? = nil) -> Result<URL, HCRemoteArtifactError> {
         let cached = cachedURL(artifact)
+        // A cache c11 would not write to (C11-715) is neither read nor cleared.
+        guard PrivateFileWriter.storeFolderIsReadable(cached.deletingLastPathComponent(), storeRoot: cacheRoot) else {
+            return .failure(.cacheFailed(name: artifact.name,
+                                         reason: PrivateFileWriter.DirectoryError.unsafeLinkedFolder(cacheRoot.path).description))
+        }
         if let bytes = Self.regularFile(cached), Self.sha256(bytes) == artifact.sha256 { return .success(cached) }
         if FileManager.default.fileExists(atPath: cached.path) || Self.isSymlink(cached) {
             // Partial, tampered or not a plain file: never used, replaced.
@@ -185,10 +190,10 @@ struct HCRemoteArtifactStore: Sendable {
         let folder = cached.deletingLastPathComponent()
         let manager = FileManager.default
         do {
-            for directory in [cacheRoot, folder] {
-                try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-            }
+            // The store rule (C11-715): 0700 where the cache is c11's folder;
+            // through the user's link only to a folder only they can write
+            // to, whose mode c11 leaves alone.
+            try PrivateFileWriter.ensurePrivateStoreDirectory(at: folder, storeRoot: cacheRoot)
             let partial = folder.appendingPathComponent(".\(artifact.name).\(UUID().uuidString)")
             try bytes.write(to: partial, options: [.withoutOverwriting])
             try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partial.path)

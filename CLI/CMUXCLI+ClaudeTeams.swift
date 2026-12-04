@@ -181,12 +181,12 @@ extension CMUXCLI {
 
     func createClaudeTeamsShimDirectory() throws -> URL {
         let homePath = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let rootPath = URL(fileURLWithPath: homePath, isDirectory: true)
+        let store = URL(fileURLWithPath: homePath, isDirectory: true)
             .appendingPathComponent(".cmuxterm", isDirectory: true)
-            .appendingPathComponent("claude-teams-bin", isDirectory: true)
-            .path
-        let root = URL(fileURLWithPath: rootPath, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: nil)
+        let root = store.appendingPathComponent("claude-teams-bin", isDirectory: true)
+        // The store rule (C11-715): through the user's link only to a folder
+        // only they can write to, whose mode c11 leaves alone.
+        try PrivateFileWriter.ensurePrivateStoreDirectory(at: root, storeRoot: store)
         let tmuxURL = root.appendingPathComponent("tmux", isDirectory: false)
         let script = """
         #!/usr/bin/env bash
@@ -194,11 +194,17 @@ extension CMUXCLI {
         exec "${CMUX_CLAUDE_TEAMS_CMUX_BIN:-cmux}" __tmux-compat "$@"
         """
         let normalizedScript = script.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existingScript = try? String(contentsOf: tmuxURL, encoding: .utf8)
-        if existingScript?.trimmingCharacters(in: .whitespacesAndNewlines) != normalizedScript {
-            try script.write(to: tmuxURL, atomically: false, encoding: .utf8)
+        // Kept only when it is this user's own file (never a link), that only
+        // they can write and can run, with this script; otherwise replaced by
+        // a rename, never written through.
+        let existingScript = (try? PrivateFileWriter.readPrivateFile(at: tmuxURL, maxBytes: 64 * 1024))
+            .map { String(decoding: $0, as: UTF8.self) }
+        var info = stat()
+        let current = existingScript?.trimmingCharacters(in: .whitespacesAndNewlines) == normalizedScript
+            && lstat(tmuxURL.path, &info) == 0 && info.st_mode & mode_t(S_IXUSR) != 0
+        if !current {
+            try PrivateFileWriter.write(Data(script.utf8), to: tmuxURL, mode: 0o700)
         }
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmuxURL.path)
         return root
     }
 

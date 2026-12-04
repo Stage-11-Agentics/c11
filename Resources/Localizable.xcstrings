@@ -131633,6 +131633,53 @@
         }
       }
     },
+    "browser.download.blocked.noGesture.thisPage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked a download from this page that did not follow a click on it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このページ上でのクリックに続かない、このページからのダウンロードをブロックしました。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблоковано завантаження з цієї сторінки, яке не було викликане кліком на ній."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 페이지에서 클릭한 뒤가 아닌 이 페이지의 다운로드를 차단했습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止此页面发起的下载，该下载并非在此页面上点击后触发。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已封鎖此頁面發起的下載，該下載並非在此頁面上點按後觸發。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблокирована загрузка с этой страницы, не вызванная щелчком на ней."
+          }
+        }
+      }
+    },
     "browser.download.blocked.noGesture": {
       "extractionState": "manual",
       "localizations": {
@@ -131676,6 +131723,53 @@
           "stringUnit": {
             "state": "translated",
             "value": "Заблокирована загрузка с %@, не вызванная щелчком на этой странице."
+          }
+        }
+      }
+    },
+    "browser.popup.blocked.thisPage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked a pop-up window from this page."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このページからのポップアップウィンドウをブロックしました。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблоковано спливне вікно від цієї сторінки."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 페이지의 팝업 창을 차단했습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止此页面的弹出窗口。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已封鎖此頁面的彈出視窗。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблокировано всплывающее окно от этой страницы."
           }
         }
       }

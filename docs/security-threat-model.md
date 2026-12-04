@@ -1693,7 +1693,34 @@ git diff <last-tag>..HEAD -- \
   Sources/SocketHandlers/MarkdownFeedbackHandlers.swift \
   Resources/markdown-viewer/ \
   Sources/Events/EventLog.swift \
-  Sources/PanelLinkActivation.swift
+  Sources/PanelLinkActivation.swift \
+  Sources/PanelLinkFormat.swift \
+  scripts/prepare-info-plist.py \
+  Sources/TerminalController.swift \
+  Sources/HC/HCProcessAdmission.swift \
+  Sources/HC/HCBuildVerifier.swift \
+  Sources/Relay/C11RelayPolicy.swift \
+  Sources/Relay/C11RelayAuth.swift \
+  Sources/Panels/BrowserPageGuards.swift \
+  Sources/Panels/BrowserExternalOpenGate.swift \
+  Sources/Panels/BrowserPopupWindowController.swift \
+  Sources/Panels/CmuxWebView.swift \
+  Sources/GhosttyClipboardGate.swift \
+  Sources/HC/HCMachineTarget.swift \
+  Sources/Show/ShowPolicy.swift \
+  Sources/Show/ShowSpec.swift \
+  Sources/Show/ShowGuardProxy.swift \
+  Sources/Show/ShowSchemeHandler.swift \
+  Sources/Show/ShowViewerLoopbackBlocker.swift \
+  Sources/Show/ShowPointAndSay.swift \
+  Sources/SocketHandlers/ShowHandlers.swift \
+  Sources/PrivateFileWriter.swift \
+  Sources/LaunchPromptStore.swift \
+  Sources/Journal/JournalStorageLayout.swift \
+  Sources/Mailbox/MailboxDoorbell.swift \
+  Sources/Mailbox/MailboxPanelResolver.swift \
+  Sources/Mailbox/MailboxLayout.swift \
+  Resources/bin/
 ```
 
 `PanelLinkActivation.swift` owns the `c11PanelLink` script handler and a
@@ -1702,8 +1729,17 @@ web page's route into the link-driven workspace switch,
 surface and its `c11md` script bridge; inside them,
 `Resources/markdown-viewer/vendor/MANIFEST.json` moves when a sanitizer or
 renderer library is upgraded. `EventLog.swift` owns the data-at-rest posture for
-the activity history. `skills/release/SKILL.md` carries its own copy of
-this list and must match it.
+the activity history. The paths after `PanelLinkActivation.swift` are the
+files that own the other boundaries this document describes: panel-link
+parsing and scheme claims, the socket's connection gate and hc ownership
+walk, the hc build check, the relay's policy and credentials, the
+browser's page guards, outside-open gate and pop-up routes, the OSC 52 and
+file-drop gates, the `c11 show` fence, the linked-store rule and launch
+prompts, the mail that reaches agents' terminals, and the session-resume
+wrappers in `Resources/bin/`. A busy folder is named by its boundary files
+only, so the signal fires when a boundary moved, not on every release.
+`skills/release/SKILL.md` carries its own copy of this list and must match
+it.
 
 Within `AppDelegate.swift`, the area around `application(_:open:)`
 (currently `Sources/AppDelegate.swift:2845`, with the Get URL handler and

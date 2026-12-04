@@ -988,8 +988,9 @@ final class MailboxIdentityTests: XCTestCase {
     func testAnAgentThatClearsItsContextKeepsItsAddress() async throws {
         let (store, metadata) = try await seat()
         // Claude ends the old session, then starts the new one.
+        try await Task.sleep(nanoseconds: 5_000_000)
         await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionA, source: .hook,
-                         capturedAt: Date(timeIntervalSince1970: 1_900), state: .unknown, sessionEnded: true)
+                         capturedAt: Date(), state: .unknown, sessionEnded: true)
         XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
         await report(store, sessionB, agent: firstAgent, at: 2_000)
         let after = values(metadata, workspaceA, panelA)

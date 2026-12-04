@@ -16,6 +16,25 @@ final class MessagesPageWriter {
     /// operator's live session.
     private let fixedSessionURL: URL?
     private var sessionURL: URL?
+    /// Where the page goes when no path to `<state>/messages` is safe to load
+    /// it by (C11-729). With a fixed state URL (tests) only the one passed.
+    private let fallbackDirectoryURL: URL?
+    /// This build's page file name.
+    private let pageName = MessagesPageLayout.pageFileName(bundleIdentifier: Bundle.main.bundleIdentifier)
+    /// Where this run wrote the page, or found it after its checks: the one
+    /// place a browser loads it from (C11-729). Under `lock`.
+    private var keptPageURL: URL?
+    /// The folders this build's page is or was kept in, by path: `<state>/
+    /// messages` as c11 names it and with every link resolved, and the
+    /// per-user fallback's. A load of the page from any of them goes to
+    /// `keptPageURL`. Under `lock`.
+    private var pagePlaces: Set<String> = []
+    /// Page loads asked for before `start()`. Under `lock`.
+    private var loadsBeforeStart: [() -> Void] = []
+    /// This writer will never write a page: an XCTest host's shared writer,
+    /// or one whose state folder could not be found. A load by the page's
+    /// name is then an ordinary load. Under `lock` once set.
+    private var neverWrites: Bool
     private let debounceInterval: TimeInterval
     private let maxWaitInterval: TimeInterval
     private let observeEvents: Bool
@@ -54,6 +73,7 @@ final class MessagesPageWriter {
     init(
         stateURL: URL? = nil,
         sessionURL: URL? = nil,
+        fallbackDirectoryURL: URL? = nil,
         debounceInterval: TimeInterval = 1.0,
         maxWaitInterval: TimeInterval = 5.0,
         observeEvents: Bool = true,
@@ -62,10 +82,13 @@ final class MessagesPageWriter {
     ) {
         self.fixedStateURL = stateURL
         self.fixedSessionURL = sessionURL
+        self.fallbackDirectoryURL = fallbackDirectoryURL
+            ?? (stateURL == nil ? MessagesPageLayout.defaultFallbackDirectoryURL() : nil)
         self.debounceInterval = max(0, debounceInterval)
         self.maxWaitInterval = max(self.debounceInterval, maxWaitInterval)
         self.observeEvents = observeEvents
         self.allowStartUnderXCTest = allowStartUnderXCTest
+        self.neverWrites = !allowStartUnderXCTest && Self.isRunningUnderXCTest()
         self.queue = DispatchQueue(label: label, qos: .utility)
     }
 
@@ -83,10 +106,16 @@ final class MessagesPageWriter {
             return
         }
         guard let resolvedStateURL = fixedStateURL ?? (try? EventLogLayout.defaultStateURL()) else {
+            neverWrites = true
+            let waitingLoads = loadsBeforeStart
+            loadsBeforeStart = []
             lock.unlock()
+            waitingLoads.forEach { $0() }
             return
         }
         stateURL = resolvedStateURL
+        pagePlaces.insert(Self.place(MessagesPageLayout.directoryURL(state: resolvedStateURL)))
+        if let fallbackDirectoryURL { pagePlaces.insert(Self.place(fallbackDirectoryURL)) }
         mailboxStateURL = fixedStateURL ?? (try? MailboxLayout.defaultStateURL()) ?? resolvedStateURL
         sessionURL = fixedSessionURL
             ?? (fixedStateURL == nil ? SessionPersistenceStore.defaultSnapshotFileURL() : nil)
@@ -105,7 +134,10 @@ final class MessagesPageWriter {
         }
         let lookedAlready = viewerPending
         viewerPending = false
+        let waitingLoads = loadsBeforeStart
+        loadsBeforeStart = []
         lock.unlock()
+        waitingLoads.forEach { $0() }
 
         // C11H-439: no rebuild at launch. The page the last run wrote stays
         // until someone looks; the first look rebuilds it, reading every
@@ -150,6 +182,9 @@ final class MessagesPageWriter {
         directoryCache = nil
         liveOverlay = nil
         viewerPending = false
+        keptPageURL = nil
+        pagePlaces = []
+        loadsBeforeStart = []
         lock.unlock()
         queue.sync { viewed = false }
         if let observer {
@@ -205,8 +240,7 @@ final class MessagesPageWriter {
             onReady(.failure(EventLogLayout.Error.stateDirectoryUnavailable))
             return
         }
-        let pageURL = MessagesPageLayout.pageURL(state: resolvedStateURL)
-        if FileManager.default.fileExists(atPath: pageURL.path) {
+        if let pageURL = keptPage() {
             onReady(.success(pageURL))
             noteViewer()
             return
@@ -214,15 +248,23 @@ final class MessagesPageWriter {
 
         queue.async { [weak self] in
             guard let self else { return }
+            let firstLook = !self.viewed
             self.viewed = true
             do {
-                if !FileManager.default.fileExists(atPath: pageURL.path) {
-                    try self.rebuild(
-                        stateURL: resolvedStateURL,
-                        forceMailboxRefresh: true
-                    )
+                if let found = self.existingPageURL(stateURL: resolvedStateURL) {
+                    onReady(.success(found))
+                    // The first look in a run refreshes the page an earlier
+                    // run wrote, as `noteViewer` would; a panel on it reloads.
+                    if firstLook {
+                        do {
+                            try self.rebuild(stateURL: resolvedStateURL, forceMailboxRefresh: false)
+                        } catch {
+                            Self.logRebuildFailure(error: error, stateURL: resolvedStateURL, phase: "first_look")
+                        }
+                    }
+                    return
                 }
-                onReady(.success(pageURL))
+                onReady(.success(try self.rebuild(stateURL: resolvedStateURL, forceMailboxRefresh: true)))
             } catch {
                 Self.logRebuildFailure(error: error, stateURL: resolvedStateURL, phase: "ensure")
                 onReady(.failure(error))
@@ -246,18 +288,16 @@ final class MessagesPageWriter {
             onReady(.failure(EventLogLayout.Error.stateDirectoryUnavailable))
             return
         }
-        let pageURL = MessagesPageLayout.pageURL(state: resolvedStateURL)
         let capturedAt = Date()
         queue.async { [weak self] in
             guard let self else { return }
             if let livePanels { self.liveOverlay = (capturedAt, livePanels) }
             self.viewed = true
             do {
-                try self.rebuild(stateURL: resolvedStateURL, forceMailboxRefresh: false)
-                onReady(.success(pageURL))
+                onReady(.success(try self.rebuild(stateURL: resolvedStateURL, forceMailboxRefresh: false)))
             } catch {
                 Self.logRebuildFailure(error: error, stateURL: resolvedStateURL, phase: "fresh")
-                onReady(FileManager.default.fileExists(atPath: pageURL.path) ? .success(pageURL) : .failure(error))
+                onReady(self.existingPageURL(stateURL: resolvedStateURL).map { .success($0) } ?? .failure(error))
             }
         }
     }
@@ -339,7 +379,8 @@ final class MessagesPageWriter {
         }
     }
 
-    private func rebuild(stateURL: URL, forceMailboxRefresh: Bool) throws {
+    @discardableResult
+    private func rebuild(stateURL: URL, forceMailboxRefresh: Bool) throws -> URL {
         lock.lock()
         let refreshMailbox = forceMailboxRefresh || mailboxRefreshRequested || mailboxArtifactsCache == nil
         mailboxRefreshRequested = false
@@ -369,7 +410,7 @@ final class MessagesPageWriter {
         directory = directory.adding(history: MessagesPagePanelHistory.build(events: source.events))
         snapshot.directory = directory.relevant(to: snapshot.messages)
         let html = MessagesPageRenderer.render(snapshot: snapshot)
-        try writeAtomically(html: html, stateURL: stateURL)
+        return try writeAtomically(html: html, stateURL: stateURL)
     }
 
     private func sessionModifiedAt(_ sessionURL: URL?) -> Date? {
@@ -391,19 +432,196 @@ final class MessagesPageWriter {
         return directory
     }
 
-    private func writeAtomically(html: String, stateURL: URL) throws {
-        let directory = MessagesPageLayout.directoryURL(state: stateURL)
-        let pageURL = MessagesPageLayout.pageURL(state: stateURL)
-        // The store rule (C11-715): 0700 when it is c11's folder; through the
-        // user's link only to a folder only they can write to, whose mode c11
-        // leaves alone. The page is 0600 and replaced by a rename in the
-        // folder checked, never written through a link (C11-716).
-        try PrivateFileWriter.storeFolderForWriting(directory, storeRoot: directory)
-            .write(Data(html.utf8), named: pageURL.lastPathComponent)
+    /// Writes the page where `pageFolder` keeps it and returns the URL it is
+    /// loaded by. The page is 0600 and replaced by a rename in the folder
+    /// checked, never written through a link (C11-716).
+    private func writeAtomically(html: String, stateURL: URL) throws -> URL {
+        let name = pageName
+        let found: (folder: PrivateFileWriter.StoreFolder, url: URL)?
+        do {
+            found = try pageFolder(stateURL: stateURL, access: .write)
+        } catch {
+            forgetKeptPage()
+            throw error
+        }
+        guard let kept = found else {
+            forgetKeptPage()
+            throw PrivateFileWriter.DirectoryError.unsafeDirectory(MessagesPageLayout.directoryURL(state: stateURL).path)
+        }
+        try kept.folder.write(Data(html.utf8), named: name)
+        let pageURL = kept.url.appendingPathComponent(name, isDirectory: false)
+        lock.lock()
+        keptPageURL = pageURL
+        lock.unlock()
         NotificationCenter.default.post(
             name: Self.pageDidWriteNotification,
             object: pageURL
         )
+        return pageURL
+    }
+
+    /// The page this run wrote or found, when it is still there; nil until
+    /// then. Reads no folder, so a view request on the main thread may ask.
+    func keptPage() -> URL? {
+        lock.lock()
+        let kept = started ? keptPageURL : nil
+        lock.unlock()
+        guard let kept, FileManager.default.fileExists(atPath: kept.path) else { return nil }
+        return kept
+    }
+
+    /// The page as it is on disk now, after the checks a write makes; nil
+    /// before the writer starts or when there is no page where it is kept.
+    /// Makes nothing, but walks the folders: not for the main thread. Never
+    /// the page at c11's default path without its check: a browser loads
+    /// the page by path (C11-729).
+    func existingPageURL() -> URL? {
+        lock.lock()
+        let resolvedStateURL = stateURL ?? fixedStateURL
+        let isStarted = started
+        lock.unlock()
+        guard isStarted, let resolvedStateURL else { return nil }
+        return existingPageURL(stateURL: resolvedStateURL)
+    }
+
+    private func existingPageURL(stateURL: URL) -> URL? {
+        guard let kept = try? pageFolder(stateURL: stateURL, access: .read),
+              kept.folder.holdsPrivateFile(named: pageName) else {
+            forgetKeptPage()
+            return nil
+        }
+        let pageURL = kept.url.appendingPathComponent(pageName, isDirectory: false)
+        lock.lock()
+        keptPageURL = pageURL
+        lock.unlock()
+        return pageURL
+    }
+
+    private func forgetKeptPage() {
+        lock.lock()
+        keptPageURL = nil
+        lock.unlock()
+    }
+
+    /// What a browser does with `url` (C11-729). This build's page loads only
+    /// from where the writer keeps it: a load of it from any place it is or
+    /// was kept (a panel restored from an earlier run, a hibernated panel
+    /// waking, the default path an older c11 saved) goes there instead,
+    /// keeping its view and scope. Until the writer has written or found the
+    /// page, a load of a file by the page's name in a `messages` folder
+    /// waits. Any other file is an ordinary load. Reads no folder.
+    enum PageLoad: Equatable {
+        case ordinary
+        case load(URL)
+        case wait
+    }
+
+    func pageLoad(for url: URL) -> PageLoad {
+        guard url.isFileURL, MessagesPageLayout.isMessagesPageURL(url), url.lastPathComponent == pageName else {
+            return .ordinary
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if neverWrites { return .ordinary }
+        guard started, let kept = keptPageURL else { return .wait }
+        guard pagePlaces.contains(Self.place(url.deletingLastPathComponent())) else { return .ordinary }
+        if PrivateFileWriter.lexical(url).path == PrivateFileWriter.lexical(kept).path { return .load(url) }
+        return .load(MessagesPageLayout.page(kept, keepingFragmentOf: url))
+    }
+
+    /// Calls `onTarget`, on any thread, with where a browser loads
+    /// `url` once the writer knows (`pageLoad`): the kept page, written or
+    /// found first, or `url` itself when it is not the page after all. When
+    /// the page has nowhere safe to be kept, a load from any of its places,
+    /// links resolved, is dropped.
+    func whenPageReady(for url: URL, onTarget: @escaping (URL) -> Void) {
+        lock.lock()
+        if neverWrites {
+            lock.unlock()
+            onTarget(url)
+            return
+        }
+        guard started else {
+            loadsBeforeStart.append { [weak self] in self?.whenPageReady(for: url, onTarget: onTarget) }
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        ensurePage { [weak self] result in
+            guard let self else { return }
+            switch self.pageLoad(for: url) {
+            case .ordinary: onTarget(url)
+            case let .load(target): onTarget(target)
+            case .wait:
+                if case .failure = result, !self.isPagePlace(url.deletingLastPathComponent()) { onTarget(url) }
+            }
+        }
+    }
+
+    /// `folder` is, or resolves to, a place the page is or was kept.
+    private func isPagePlace(_ folder: URL) -> Bool {
+        lock.lock()
+        let places = pagePlaces
+        lock.unlock()
+        if places.contains(Self.place(folder)) { return true }
+        let resolved = folder.resolvingSymlinksInPath().path
+        return places.contains { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path == resolved }
+    }
+
+    /// A folder as the page's places name it: its path, lexically, with the
+    /// system's own `/private` link above `/var` and `/tmp` taken off, so the
+    /// per-user folder matches by either name.
+    private static func place(_ folder: URL) -> String {
+        let path = PrivateFileWriter.lexical(folder).path
+        for system in ["/private/var/", "/private/tmp/"] where path.hasPrefix(system) {
+            return String(path.dropFirst("/private".count))
+        }
+        return path
+    }
+
+    /// The folder the page is kept in, held open, and the URL of that folder
+    /// with every link resolved, which the page is loaded by (C11-729). A
+    /// browser loads the page by that path long after it is written, so the
+    /// page gets the launch-prompt rule (C11-716): `<state>/messages` when no
+    /// other account can change what its path leads to; otherwise, on a
+    /// volume that keeps no owners or under a folder another account can
+    /// change, `fallbackDirectoryURL`, in c11's own per-user folder. A folder
+    /// the store walk refuses (C11-715) is refused, not moved. Nil for a
+    /// lookup that finds no folder.
+    private func pageFolder(
+        stateURL: URL,
+        access: PrivateFileWriter.StoreAccess
+    ) throws -> (folder: PrivateFileWriter.StoreFolder, url: URL)? {
+        // The store rule (C11-715): 0700 when it is c11's folder; through the
+        // user's link only to a folder only they can write to, whose mode c11
+        // leaves alone.
+        let directory = MessagesPageLayout.directoryURL(state: stateURL)
+        guard let folder = try PrivateFileWriter.openStoreFolder(directory, storeRoot: directory, access: access) else {
+            return nil
+        }
+        // Where the folder is, links resolved, is one of the page's places
+        // whether or not the page may stay there.
+        notePlace(PrivateFileWriter.currentPath(of: folder.descriptor))
+        if let path = folder.pathNoOtherAccountCanChange() {
+            return (folder, URL(fileURLWithPath: path, isDirectory: true))
+        }
+        guard let fallback = fallbackDirectoryURL,
+              let kept = try PrivateFileWriter.openStoreFolder(
+                fallback, storeRoot: fallback.deletingLastPathComponent(), access: access) else {
+            return nil
+        }
+        guard let path = kept.pathNoOtherAccountCanChange() else {
+            throw PrivateFileWriter.DirectoryError.unsafeDirectory(fallback.path)
+        }
+        notePlace(path)
+        return (kept, URL(fileURLWithPath: path, isDirectory: true))
+    }
+
+    private func notePlace(_ path: String?) {
+        guard let path else { return }
+        lock.lock()
+        pagePlaces.insert(Self.place(URL(fileURLWithPath: path, isDirectory: true)))
+        lock.unlock()
     }
 
     private static let logger = Logger(

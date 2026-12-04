@@ -95,7 +95,9 @@ enum JevKeyStore {
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try PrivateFileWriter.write(Data(key.utf8), to: fileURL)
+            // Read back only from a disk that keeps owners (C11-729), so it
+            // is not saved where it could never be read.
+            try PrivateFileWriter.write(Data(key.utf8), to: fileURL, refusingVolumeKeepingNoOwners: true)
         } catch {
             return false
         }

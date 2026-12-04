@@ -489,10 +489,10 @@ final class PrivateFileWriterTests: XCTestCase {
 
     /// On a volume that keeps no owners, only a read in a store folder the
     /// walk judged takes a file as it is (C11-718). Any other read, such as a
-    /// browser state load from a path the caller names, makes the full check
-    /// there too: a file others could have written is refused, a private one
-    /// is read. A link at a file's name and a file over the limit are refused
-    /// either way.
+    /// browser state load from a path the caller names, is refused there with
+    /// its own error, even for a file that looks private: a disk set to ignore
+    /// ownership shows every file as the reader's (C11-729). A link at a
+    /// file's name and a file over the limit are refused either way.
     func testOnAVolumeThatKeepsNoOwnersOnlyAStoreFolderReadTakesAFileAsItIs() throws {
         let store = try looseFolder(sandbox.appendingPathComponent("ownerless"), mode: 0o700)
         let file = store.appendingPathComponent("marker")
@@ -504,16 +504,62 @@ final class PrivateFileWriterTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
         PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(store)]
 
-        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 4096),
-                             "a read outside a store took a file others could have written")
+        for name in [file, kept] {
+            XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: name, maxBytes: 4096),
+                                 "a read outside a store took \(name.lastPathComponent) from a disk that keeps no owners") {
+                XCTAssertEqual($0 as? PrivateFileWriter.ReadError, .volumeKeepsNoOwners)
+            }
+        }
+        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: link, maxBytes: 4096)) {
+            XCTAssertEqual($0 as? PrivateFileWriter.ReadError, .unsafeFile)
+        }
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = []
         XCTAssertEqual(try PrivateFileWriter.readPrivateFile(at: kept, maxBytes: 4096), Data("kept".utf8))
-        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: link, maxBytes: 4096))
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(store)]
 
         let folder = try XCTUnwrap(PrivateFileWriter.openStoreFolder(store, storeRoot: store, access: .read))
         XCTAssertTrue(folder.ignoresOwnership)
         XCTAssertEqual(try folder.read(named: "marker", maxBytes: 4096), Data("1000\n".utf8))
         XCTAssertThrowsError(try folder.read(named: "marker", maxBytes: 2))
         XCTAssertThrowsError(try folder.read(named: "marker-link", maxBytes: 4096))
+    }
+
+    /// A browser state save is refused, with the error a load would give,
+    /// when its folder is on a volume that keeps no owners, before c11
+    /// gathers any cookie or storage (C11-729). A folder that keeps owners,
+    /// or one that is missing, is left to the write.
+    @MainActor
+    func testBrowserStateIsNotSavedToAVolumeThatKeepsNoOwners() throws {
+        let ownerless = try looseFolder(sandbox.appendingPathComponent("usb"), mode: 0o700)
+        let owned = try looseFolder(sandbox.appendingPathComponent("home"), mode: 0o700)
+        PrivateFileWriter.foldersKeepingNoOwnersForTesting = [try Self.physical(ownerless)]
+
+        XCTAssertThrowsError(try PrivateFileWriter.requireOwnersKept(in: ownerless)) {
+            XCTAssertEqual($0 as? PrivateFileWriter.ReadError, .volumeKeepsNoOwners)
+        }
+        XCTAssertNoThrow(try PrivateFileWriter.requireOwnersKept(in: owned))
+        XCTAssertNoThrow(try PrivateFileWriter.requireOwnersKept(in: sandbox.appendingPathComponent("missing")))
+
+        let path = ownerless.appendingPathComponent("state.json").path
+        switch TerminalController.shared.v2BrowserStateSave(params: ["path": path]) {
+        case .ok:
+            XCTFail("a state save to a disk that keeps no owners went ahead")
+        case let .err(code, message, data):
+            XCTAssertEqual(code, "unsafe_state_file")
+            XCTAssertEqual(message, PrivateFileWriter.ReadError.volumeKeepsNoOwners.localizedDescription)
+            XCTAssertEqual((data as? [String: Any])?["path"] as? String, path)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ownerless.path), [])
+
+        // The write itself judges the file it makes, for a folder changed
+        // after the check by path; other writers keep writing there.
+        let state = ownerless.appendingPathComponent("state.json")
+        XCTAssertThrowsError(try PrivateFileWriter.write(Data("{}".utf8), to: state, refusingVolumeKeepingNoOwners: true)) {
+            XCTAssertEqual($0 as? PrivateFileWriter.ReadError, .volumeKeepsNoOwners)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ownerless.path), [])
+        try PrivateFileWriter.write(Data("{}".utf8), to: state)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: ownerless.path), ["state.json"])
     }
 
     /// A helper c11 writes and something later runs by its path (the Claude

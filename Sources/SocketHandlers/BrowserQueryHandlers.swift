@@ -1652,6 +1652,13 @@ extension TerminalController {
         guard let path = v2String(params, "path") else {
             return .err(code: "invalid_params", message: "Missing path", data: nil)
         }
+        // Refused before any cookie or storage is gathered, as a load from
+        // the same disk would be (C11-729).
+        do {
+            try PrivateFileWriter.requireOwnersKept(in: URL(fileURLWithPath: path).deletingLastPathComponent())
+        } catch {
+            return .err(code: "unsafe_state_file", message: error.localizedDescription, data: ["path": path, "hint": error.localizedDescription])
+        }
 
         switch v2ResolveBrowserOffMainTarget(params: params, requireDocument: true) {
         case .result(let result):
@@ -1697,7 +1704,9 @@ extension TerminalController {
 
             do {
                 let data = try JSONSerialization.data(withJSONObject: state, options: [.prettyPrinted, .sortedKeys])
-                try PrivateFileWriter.write(data, to: URL(fileURLWithPath: path))
+                try PrivateFileWriter.write(data, to: URL(fileURLWithPath: path), refusingVolumeKeepingNoOwners: true)
+            } catch let error as PrivateFileWriter.ReadError {
+                return .err(code: "unsafe_state_file", message: error.localizedDescription, data: ["path": path, "hint": error.localizedDescription])
             } catch {
                 return .err(code: "internal_error", message: "Failed to write state file", data: ["path": path, "error": error.localizedDescription, "hint": error.localizedDescription])
             }

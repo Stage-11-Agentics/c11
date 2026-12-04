@@ -540,7 +540,11 @@ storage only after navigation settles on that page's origin, and a
 wrong-origin redirect returns `navigation_failed`; when it names none, it
 writes into the page already shown. State files are written with mode
 `0600`. Load reads only a regular file of at most 64 MiB, never through a
-symlink at its name.
+symlink at its name. Neither runs on a volume that keeps no owners (FAT,
+exFAT, or a disk set to ignore ownership), where any account could have
+written the file: load refuses with `unsafe_state_file`, and save refuses
+the same way before it gathers any cookie or storage, and again on the
+file it writes (C11-729).
 
 Context-menu downloads (Download Image, Download Linked File; 1.5.1,
 C11-487) of http(s) URLs go through `WKWebView.startDownload(using:)`, so
@@ -568,7 +572,24 @@ snapshot; it builds its inspector from DOM nodes and `textContent` and
 its graph from SVG text nodes, never HTML strings, so agent-chosen
 titles and addresses render as text too. Its only links are
 `c11://panel/<uuid>` links to live panels, which the existing link gate
-handles.
+handles. The browser loads the page by path long after c11 writes it, so
+the page gets the launch-prompt rule (C11-729): it is written under the
+`messages` folder's path with every link resolved only when no other
+account can change that path and no folder on it is on a volume that keeps
+no owners, and otherwise in a `0700` `messages` folder in c11's per-user
+folder. A page found there from an earlier run is used only when it is the
+operator's, with no group or other write bit and no allow ACL. Every load
+of the page in a
+browser panel goes through the writer: a load from a place the page is or
+was kept (a panel restored from an earlier run, a hibernated panel waking,
+the default path older c11 builds saved) goes to where the writer keeps
+it now, keeping its view and scope, and until the writer has written or
+found the page in this run such a load waits (a writer that will never
+write a page holds nothing). A main-frame load WebKit
+starts itself (a restored back or forward entry, a link in a page) is
+cancelled and sent through the same path. `messages view` and the
+conversation web open only that page. A frame inside another local page
+that names an earlier place is not redirected.
 
 Outbound hand-off: the browser toolbar's "Open in Default Browser"
 button (v0.51.0) passes the panel's current URL to
@@ -618,12 +639,12 @@ Sources/Panels/BrowserPageGuards.swift:144-325         (JS dialog policy, rate l
 Sources/Panels/BrowserPageGuards.swift:334-469         (c11-focus world, c11FocusState handler)
 Sources/Panels/BrowserPageGuards.swift:482             (script message handler lease)
 Sources/Panels/BrowserPanel.swift:2845                 (a replaced web view's waiting dialog answers its safe default)
-Sources/Panels/BrowserPanel.swift:3389                 (focus tracking installed in every browser configuration)
-Sources/Panels/BrowserPanel.swift:8074                 (download decision)
-Sources/Panels/BrowserPanel.swift:8144                 (JS dialogs through the gate)
-Sources/Panels/BrowserPanel.swift:3493-3503            (one operator gate for popups and new panels; refusal shows the notice)
-Sources/Panels/BrowserPanel.swift:7923-7940            (no-target-frame and new-panel navigations through the gate)
-Sources/Panels/BrowserPanel.swift:8216-8227            (popups and the new-panel fallback need operator input)
+Sources/Panels/BrowserPanel.swift:3392                 (focus tracking installed in every browser configuration)
+Sources/Panels/BrowserPanel.swift:8140                 (download decision)
+Sources/Panels/BrowserPanel.swift:8210                 (JS dialogs through the gate)
+Sources/Panels/BrowserPanel.swift:3496-3506            (one operator gate for popups and new panels; refusal shows the notice)
+Sources/Panels/BrowserPanel.swift:7977-7994            (no-target-frame and new-panel navigations through the gate)
+Sources/Panels/BrowserPanel.swift:8282-8293            (popups and the new-panel fallback need operator input)
 Sources/Panels/BrowserPanel.swift:1475                 (plain-HTTP and app-link prompts: Return and Escape cancel)
 Sources/Panels/BrowserPopupWindowController.swift:518,668 (a popup's own popups, opener-panel links and no-target navigations through the gate)
 Sources/Panels/BrowserPanel.swift:53-68                (c11 ssh broker credential)
@@ -965,7 +986,7 @@ Evidence:
 ```
 Resources/Info.plist:44-47                             (usage descriptions)
 c11.entitlements                                       (device.camera, device.audio-input)
-Sources/Panels/BrowserPanel.swift:8281-8290            (media capture: .prompt, a linked machine's viewer .deny)
+Sources/Panels/BrowserPanel.swift:8347-8356            (media capture: .prompt, a linked machine's viewer .deny)
 Sources/Panels/BrowserPopupWindowController.swift:646-654 (the same for popups)
 ```
 
@@ -1377,8 +1398,8 @@ Sources/TerminalController.swift:2478-2505             (c11Only connection check
 Sources/HC/HCProcessAdmission.swift:447-490            (ownership walk against c11's own hc core)
 Sources/TerminalController.swift:2514                  (serveClientCommandLines; watch-stream login check :2552)
 Sources/TerminalController.swift:2649-2698             (serveCommandLines, newline framing)
-Sources/PrivateFileWriter.swift:63-85                  (store folders tightened to 0700 at launch)
-Sources/PrivateFileWriter.swift:963-975                (state save --out copy: 0600, non-empty folder refused)
+Sources/PrivateFileWriter.swift:69-91                  (store folders tightened to 0700 at launch)
+Sources/PrivateFileWriter.swift:978-990                (state save --out copy: 0600, non-empty folder refused)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/AppDelegate.swift:3908-3917                    (state save --out copy)
 Sources/Events/EventEmitter.swift:5-21                 (activity history policy keys and defaults)
@@ -1474,7 +1495,10 @@ makes. When the no-resume marker cannot be written, a restart without
 resume passes `--c11-restart-no-resume` to the relaunched app instead. A
 file c11 reads by path outside these stores
 (`PrivateFileWriter.readPrivateFile`) gets the full owner, mode and ACL
-check on every volume.
+check, and on a volume that keeps no owners is refused with its own error:
+a disk set to ignore ownership shows every file as the reader's, so the
+check proves nothing there (C11-729). The waiting-check API key, read that
+way, is not saved to such a disk either.
 
 Staged launch prompts (`Application Support/c11/runtime/launch-prompts`)
 follow the same rule through their own walk from the state root: the
@@ -1511,14 +1535,18 @@ would run as the operator is taken from such a volume:
 Evidence:
 
 ```
-Sources/PrivateFileWriter.swift:63-85                  (store roots; launch tightening follows only the migration's link)
-Sources/PrivateFileWriter.swift:195-249                (the store walk: start folder, held result)
-Sources/PrivateFileWriter.swift:394-585                (the held folder: openat, renameat, fdopendir, unlinkat)
-Sources/PrivateFileWriter.swift:477-505                (a path no other account can change)
-Sources/PrivateFileWriter.swift:591-885                (one name at a time; links opened as themselves, judged, then followed)
-Sources/PrivateFileWriter.swift:847-851                (nothing made or changed past a link on a volume that keeps no owners)
-Sources/PrivateFileWriter.swift:922-941                (volumes that keep no owners)
-Sources/PrivateFileWriter.swift:1104-1114              (a read by path: the full check on every volume)
+Sources/PrivateFileWriter.swift:69-91                  (store roots; launch tightening follows only the migration's link)
+Sources/PrivateFileWriter.swift:201-255                (the store walk: start folder, held result)
+Sources/PrivateFileWriter.swift:400-600                (the held folder: openat, renameat, fdopendir, unlinkat)
+Sources/PrivateFileWriter.swift:492-520                (a path no other account can change)
+Sources/PrivateFileWriter.swift:606-900                (one name at a time; links opened as themselves, judged, then followed)
+Sources/PrivateFileWriter.swift:862-866                (nothing made or changed past a link on a volume that keeps no owners)
+Sources/PrivateFileWriter.swift:937-956                (volumes that keep no owners)
+Sources/PrivateFileWriter.swift:1040-1044              (a write that judges the file it makes)
+Sources/PrivateFileWriter.swift:1119-1137              (a read by path: the full check, and refused on a volume that keeps no owners)
+Sources/PrivateFileWriter.swift:1139-1148              (a browser state save's folder on such a volume refused)
+Sources/SocketHandlers/BrowserQueryHandlers.swift:1655-1661 (state save refused there before cookies and storage are gathered)
+Sources/SocketHandlers/BrowserQueryHandlers.swift:1707-1709 (and again on the file it writes)
 Sources/C11Identity.swift:446-505                      (the migration's own links)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/WorkspaceSnapshotStore.swift:232-240           (snapshot write in the folder checked)
@@ -1542,7 +1570,17 @@ Sources/AppDelegate.swift:3991-4025                    (--c11-restart-no-resume)
 Sources/AppDelegate.swift:4156-4185                    (marker read only from an allowed folder)
 Sources/LaunchPromptStore.swift:76-79                  (launch prompts' per-user folder)
 Sources/LaunchPromptStore.swift:204-258                (launch prompts' walk; staged only under a path no other account can change)
-Sources/Messages/MessagesPageWriter.swift:394-407      (messages folder by the store rule, 0600 page)
+Sources/Messages/MessagesPageWriter.swift:435-461      (the page written 0600 in the folder checked; its URL is that folder's)
+Sources/Messages/MessagesPageWriter.swift:463-504      (a view request gets only the page where the writer keeps it)
+Sources/PrivateFileWriter.swift:465-472                (a page found from an earlier run judged as a private file, unread)
+Sources/Messages/MessagesPageWriter.swift:506-580      (every browser load of the page goes where it is kept, or waits)
+Sources/Panels/BrowserPanel.swift:5010-5030            (the panel's loads of the page through the writer)
+Sources/Panels/BrowserPanel.swift:4967-4980            (a load WebKit starts for the page from elsewhere is taken over)
+Sources/Panels/BrowserPanel.swift:8016-8026            (the main-frame policy check that hands it over)
+Sources/Messages/MessagesPageWriter.swift:582-625      (the page kept under a path no other account can change, else c11's per-user folder)
+Sources/Messages/MessagesPage.swift:24-30              (the page's per-user folder)
+Sources/SocketHandlers/MiscHandlers.swift:76-78        (messages view opens the writer's page, never the default path unchecked)
+Sources/Panels/BrowserPanel.swift:4915-4948            (a page panel follows the page when it is written elsewhere)
 Sources/HC/HCRemoteArtifacts.swift:148-191             (cache read and cleared in the folder checked)
 Sources/HC/HCRemoteArtifacts.swift:194-213             (hash-checked copy written in the folder checked)
 Sources/HC/HCMachineSetup.swift:638-697                (the Linux CLI read as a plain file and hashed again as it is packed)
@@ -1789,15 +1827,15 @@ Sources/Show/ShowPointAndSay.swift:55-90               (element read and embedde
 Sources/Show/ShowPointAndSay.swift:348-349             (element read in .defaultClient world)
 Sources/Panels/BrowserPageGuards.swift:173-193         (a viewer shows no JS dialog)
 Sources/Panels/BrowserPanel.swift:1280                 (viewer insecure-HTTP list excludes localtest.me)
-Sources/Panels/BrowserPanel.swift:3326                 (viewer never downloads)
-Sources/Panels/BrowserPanel.swift:3358-3377            (viewer store, scheme handler, probe, script off, peer connections off)
-Sources/Panels/BrowserPanel.swift:3740-3747            (no popup window in a viewer)
-Sources/Panels/BrowserPanel.swift:3864-3871            (guard proxy pinned on a fenced viewer's store)
-Sources/Panels/BrowserPanel.swift:3897-3922            (own-address list installed before load)
-Sources/Panels/BrowserPanel.swift:4669-4670            (no favicon fetch for a fenced viewer)
-Sources/Panels/BrowserPanel.swift:5198-5209            (c11-show addresses never searched)
-Sources/Panels/BrowserPanel.swift:7864-7880            (navigation and redirect rule; script per main-frame document)
-Sources/Panels/BrowserPanel.swift:8160-8167            (popup rule)
+Sources/Panels/BrowserPanel.swift:3329                 (viewer never downloads)
+Sources/Panels/BrowserPanel.swift:3361-3380            (viewer store, scheme handler, probe, script off, peer connections off)
+Sources/Panels/BrowserPanel.swift:3746-3753            (no popup window in a viewer)
+Sources/Panels/BrowserPanel.swift:3870-3877            (guard proxy pinned on a fenced viewer's store)
+Sources/Panels/BrowserPanel.swift:3903-3928            (own-address list installed before load)
+Sources/Panels/BrowserPanel.swift:4675-4676            (no favicon fetch for a fenced viewer)
+Sources/Panels/BrowserPanel.swift:5249-5260            (c11-show addresses never searched)
+Sources/Panels/BrowserPanel.swift:7918-7934            (navigation and redirect rule; script per main-frame document)
+Sources/Panels/BrowserPanel.swift:8226-8233            (popup rule)
 Sources/Show/ShowViewers.swift:996-1036                (operator link from a linked machine's markdown: rule, refusals, focus)
 Sources/Show/ShowViewers.swift:1061-1077               (menu items and drag sources a fence refuses)
 Sources/Show/ShowViewers.swift:451                     (a show whose record cannot be kept closes its viewer)
@@ -1816,9 +1854,9 @@ Sources/Panels/MarkdownPanel.swift:649                 (a show address is never 
 Sources/Panels/CmuxWebView.swift:1033                  (no force-click preview in a fenced viewer)
 Sources/Panels/CmuxWebView.swift:1038-1045             (menu fence, no Services)
 Sources/Panels/CmuxWebView.swift:1470-1473             (no drop across the fence)
-Sources/Panels/BrowserPanel.swift:5709                 (Open Link in New Panel passes the viewer's rule)
-Sources/Panels/BrowserPanel.swift:8268-8270            (the file chooser gets nothing)
-Sources/Panels/BrowserPanel.swift:8289                 (camera and microphone denied)
+Sources/Panels/BrowserPanel.swift:5760                 (Open Link in New Panel passes the viewer's rule)
+Sources/Panels/BrowserPanel.swift:8334-8336            (the file chooser gets nothing)
+Sources/Panels/BrowserPanel.swift:8355                 (camera and microphone denied)
 Sources/WorkspacePlanCapture.swift:177                 (plans drop the show record)
 Sources/WorkspacePlanCapture.swift:264-276             (plans drop a linked machine's page or file)
 Sources/SocketHandlers/ShowHandlers.swift:108-125      (show.open load reply)

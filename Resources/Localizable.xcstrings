@@ -55706,6 +55706,18 @@
         "ru": {"stringUnit": {"state": "translated", "value": "Файл состояния должен быть обычным файлом (не символической ссылкой), принадлежать текущему пользователю, не быть доступным для записи группе или другим пользователям и не содержать разрешающих записей ACL"}}
       }
     },
+    "browser.state.file.volumeKeepsNoOwners": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "State file is on a disk that keeps no owners (FAT, exFAT, or a disk set to ignore ownership), where any account could change it. c11 reads such a file only from a disk that keeps owners."}},
+        "ja": {"stringUnit": {"state": "translated", "value": "状態ファイルは所有者を記録しないディスク(FAT、exFAT、または所有権を無視する設定のディスク)上にあるため、どのアカウントでも変更できてしまいます。c11 は、所有者を記録するディスク上にあるこのようなファイルしか読み込みません。"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Файл стану розміщено на диску, який не зберігає власників (FAT, exFAT або диск із налаштуванням ігнорувати власників), тому будь-який обліковий запис може його змінити. c11 читає такий файл лише з диска, який зберігає власників."}},
+        "ko": {"stringUnit": {"state": "translated", "value": "상태 파일이 소유자를 기록하지 않는 디스크(FAT, exFAT 또는 소유권을 무시하도록 설정된 디스크)에 있어 어떤 계정이든 파일을 변경할 수 있습니다. c11은 소유자를 기록하는 디스크에 있는 이러한 파일만 읽습니다."}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "状态文件位于不记录所有者的磁盘上(FAT、exFAT,或设置为忽略所有权的磁盘),任何账户都可以修改它。c11 只会读取位于记录所有者的磁盘上的此类文件。"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "狀態檔案位於不記錄擁有者的磁碟上(FAT、exFAT,或設定為忽略擁有權的磁碟),任何帳號都可以修改它。c11 只會讀取位於記錄擁有者的磁碟上的此類檔案。"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Файл состояния находится на диске, который не хранит владельцев (FAT, exFAT или диск с настройкой игнорировать владельцев), поэтому любая учётная запись может его изменить. c11 читает такой файл только с диска, который хранит владельцев."}}
+      }
+    },
     "browser.stop": {
       "extractionState": "manual",
       "localizations": {

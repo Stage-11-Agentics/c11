@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import CryptoKit
 import Foundation
+import OSLog
 import Bonsplit
 import WebKit
 
@@ -1251,33 +1252,64 @@ class TerminalController {
 
     // MARK: - Process Ancestry Check
 
-    /// Get the peer PID of a connected Unix domain socket using LOCAL_PEERPID.
-    private nonisolated func getPeerPid(_ socket: Int32) -> pid_t? {
-        var pid: pid_t = 0
-        var pidSize = socklen_t(MemoryLayout<pid_t>.size)
-        let result = getsockopt(socket, SOL_LOCAL, LOCAL_PEERPID, &pid, &pidSize)
-        if result != 0 || pid <= 0 {
-            return nil
-        }
-        return pid
+    /// Who is on the other end of an accepted connection, read once, at accept.
+    ///
+    /// The kernel names a peer only while that peer still holds its end. Once it
+    /// has closed, `LOCAL_PEERPID`, `LOCAL_PEEREPID`, `LOCAL_PEERUUID` and
+    /// `LOCAL_PEERTOKEN` all fail with `ENOTCONN`; `LOCAL_PEERCRED` still
+    /// answers, but carries a uid and groups and no process. So `pid` is nil
+    /// exactly when the peer closed before this read, and nothing read later can
+    /// name it. A half-close (`shutdown(SHUT_WR)`) keeps the peer readable.
+    struct AcceptedPeer {
+        let pid: pid_t?
+        /// The pid with its start time, so a later look at that pid can tell the
+        /// same process from one that reused the number.
+        let process: MailboxStdinBuffer.AgentProcess?
     }
 
-    /// Check if the peer has the same UID as this process using LOCAL_PEERCRED.
-    /// This works even after the peer has disconnected (unlike LOCAL_PEERPID).
-    private func peerHasSameUID(_ socket: Int32) -> Bool {
-        var cred = xucred()
-        var credLen = socklen_t(MemoryLayout<xucred>.size)
-        let result = getsockopt(socket, SOL_LOCAL, LOCAL_PEERCRED, &cred, &credLen)
-        guard result == 0 else { return false }
-        return cred.cr_uid == getuid()
+    /// What the listener does with a connection it has just accepted, before
+    /// any worker serves it: nil means the connection is dropped unread.
+    ///
+    /// macOS refuses socket options on a socket whose peer has already closed
+    /// (`setsockopt` fails with `EINVAL`), so a caller that was gone by the
+    /// time c11 accepted cannot be made safe to answer and is dropped here. If
+    /// it left a command behind, that is a refusal like any other and gets its
+    /// log line. A caller that closes after this point is still connected for
+    /// `configureAcceptedClientSocket` and may be gone for `acceptedPeer`; the
+    /// caller rule in `serveAcceptedClient` refuses that one.
+    nonisolated static func prepareAcceptedSocket(_ socket: Int32) -> AcceptedPeer? {
+        guard configureAcceptedClientSocket(socket) else {
+            var byte: UInt8 = 0
+            if recv(socket, &byte, 1, MSG_PEEK | MSG_DONTWAIT) > 0 {
+                // Logs the refusal; there is nobody to send it to.
+                _ = HCAdmissionCheck(decision: .notOwned, inventory: nil, stop: .callerClosedBeforeAccept)
+                    .rejectionResponse(command: "", pid: nil)
+            }
+            return nil
+        }
+        return acceptedPeer(of: socket)
+    }
+
+    nonisolated static func acceptedPeer(of socket: Int32) -> AcceptedPeer {
+        var pid: pid_t = 0
+        var pidSize = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(socket, SOL_LOCAL, LOCAL_PEERPID, &pid, &pidSize) == 0, pid > 0 else {
+            return AcceptedPeer(pid: nil, process: nil)
+        }
+        let process = MailboxAgentForeground.processTerminalInfo(pid: pid).map {
+            MailboxStdinBuffer.AgentProcess(pid: pid, startTime: $0.startTime)
+        }
+        return AcceptedPeer(pid: pid, process: process)
     }
 
     /// Check if `pid` is a descendant of this process by walking the process tree.
-    func isDescendant(_ pid: pid_t) -> Bool {
+    /// `root` stands in for this process in a test.
+    func isDescendant(_ pid: pid_t, of root: pid_t? = nil) -> Bool {
+        let root = root ?? myPid
         var current = pid
         // Walk up to 128 levels to avoid infinite loops from kernel bugs
         for _ in 0..<128 {
-            if current == myPid {
+            if current == root {
                 return true
             }
             if current <= 1 {
@@ -2363,20 +2395,13 @@ class TerminalController {
             // This thread lives as long as the listener, so drain per connection
             // rather than at thread exit (C11-211).
             autoreleasepool {
-                guard Self.configureAcceptedClientSocket(clientSocket) else {
+                // Read the peer here, before the worker starts: this is the
+                // earliest look c11 gets, and the only one that can name a peer
+                // that closes soon after. It also pins native subscribers, so a
+                // later request cannot borrow a reused peer PID.
+                guard let peer = Self.prepareAcceptedSocket(clientSocket) else {
                     close(clientSocket)
                     return
-                }
-                // Capture peer PID immediately — before the client can disconnect.
-                // ncat --send-only closes the connection right after writing, so by
-                // the time a new thread starts the peer may already be gone.
-                let peerPid = getPeerPid(clientSocket)
-                // Pin native subscribers before handing the connection to a
-                // worker; a later request cannot borrow a reused peer PID.
-                let nativePeer = peerPid.flatMap { pid in
-                    MailboxAgentForeground.processTerminalInfo(pid: pid).map {
-                        MailboxStdinBuffer.AgentProcess(pid: pid, startTime: $0.startTime)
-                    }
                 }
 
                 // Handle client in new thread
@@ -2387,7 +2412,7 @@ class TerminalController {
                         close(clientSocket)
                         return
                     }
-                    self.handleClient(clientSocket, peerPid: peerPid, nativePeer: nativePeer)
+                    self.handleClient(clientSocket, peer: peer)
                 }
             }
         }
@@ -2475,48 +2500,82 @@ class TerminalController {
         }
     }
 
-    private func handleClient(_ socket: Int32, peerPid: pid_t?, nativePeer: MailboxStdinBuffer.AgentProcess?) {
+    private func handleClient(_ socket: Int32, peer: AcceptedPeer) {
         defer { close(socket) }
-
-        // hc holders outlive this app and are not its descendants. This gate
-        // restores same-user functionality, not a security boundary (plan risk 3).
-        let pid = peerPid ?? getPeerPid(socket)
-        if accessMode == .c11Only, pid == nil, !peerHasSameUID(socket) {
-            _ = Self.writeSocketResponse("ERROR: Unable to verify client process", to: socket)
-            return
-        }
-        let peer = nativePeer.flatMap { process in
-            process.startTime.map { HCProcessIdentity(pid: process.pid, startTimeMicroseconds: $0) }
-        }
-        let directDescendant = pid.map(isDescendant) ?? false
-
-        serveClientCommandLines(
-            socket: socket,
-            callerTTYDevice: socketCallerTTYDevice(peerPid: peerPid ?? getPeerPid(socket)),
-            callerPID: peerPid ?? getPeerPid(socket),
-            nativePeer: nativePeer,
-            admission: {
-                HCProcessAdmission.shared.checkOnSocketWorker(
-                    peer: peer,
-                    requiresOwnership: self.accessMode == .c11Only && pid != nil && !directDescendant
-                )
-            },
+        serveAcceptedClient(
+            socket,
+            peer: peer,
+            ownership: { HCProcessAdmission.shared.checkOnSocketWorker(peer: $0, requiresOwnership: $1) },
             shouldContinue: { withListenerState { isRunning } },
             execute: { processCommandUsingSocketExecutionPolicy($0) }
         )
     }
 
-    /// Serves one accepted connection once `handleClient` has admitted its peer.
+    /// One accepted connection under the socket mode's caller rule.
+    ///
+    /// In `c11Only` every command is judged by who sent it: a process descended
+    /// from this app passes, any other must be inside a terminal c11's own hc
+    /// core holds (`ownership`), and a caller c11 could not identify at accept
+    /// gets no command at all, reads included. It had closed its end, so it
+    /// could not have read a reply either. This keeps unrelated tools off the
+    /// socket; it is a same-user attribution gate, not a boundary against code
+    /// already running as the operator (hc holders outlive this app and are not
+    /// its descendants, which is why ancestry alone is not the rule).
+    ///
+    /// The other modes ask for no ancestry, so an unidentified caller is theirs
+    /// to judge (the password login, or nothing). The mode is read per command.
+    /// `c11Root` stands in for this process in a test.
+    func serveAcceptedClient(
+        _ socket: Int32,
+        peer accepted: AcceptedPeer,
+        c11Root: pid_t? = nil,
+        ownership: @escaping (HCProcessIdentity?, Bool) -> HCAdmissionCheck,
+        shouldContinue: () -> Bool,
+        execute: (String) -> String
+    ) {
+        let peer = accepted.process.flatMap { process in
+            process.startTime.map { HCProcessIdentity(pid: process.pid, startTimeMicroseconds: $0) }
+        }
+        // Ancestry is an answer about the process seen at accept: after the
+        // walk, the pid must still be that process, not one that took its number.
+        let directDescendant = peer.map {
+            isDescendant($0.pid, of: c11Root) && HCLocalProcess.read($0.pid)?.identity == $0
+        } ?? false
+
+        serveClientCommandLines(
+            socket: socket,
+            callerTTYDevice: socketCallerTTYDevice(peerPid: accepted.pid),
+            callerPID: accepted.pid,
+            nativePeer: accepted.process,
+            admission: {
+                let c11Only = self.accessMode == .c11Only
+                if c11Only, accepted.pid == nil {
+                    return HCAdmissionCheck(decision: .notOwned, inventory: nil, stop: .callerClosedBeforeAccept)
+                }
+                return ownership(peer, c11Only && !directDescendant)
+            },
+            shouldContinue: shouldContinue,
+            execute: execute
+        )
+    }
+
+    /// Serves one accepted connection's commands. `admission` is the caller
+    /// rule (`serveAcceptedClient`), asked before every command.
     /// In password mode every command must pass this connection's `auth` /
     /// `auth.login` before `execute` or the markdown watch stream runs, and the
     /// login ends with the connection. The mode is read per command, so switching
     /// to password mode also locks connections that are already open.
+    ///
+    /// A connection that would not pass those two checks right now may make c11
+    /// hold only `bounds.unadmittedBytes` of an unfinished command; past that it
+    /// is refused and closed, before the rest is read.
     func serveClientCommandLines(
         socket: Int32,
         callerTTYDevice: UInt32?,
         callerPID: pid_t? = nil,
         nativePeer: MailboxStdinBuffer.AgentProcess? = nil,
         admission: (() -> HCAdmissionCheck)? = nil,
+        bounds: SocketReaderBounds = .shipped,
         shouldContinue: () -> Bool,
         execute: (String) -> String
     ) {
@@ -2524,6 +2583,14 @@ class TerminalController {
         var pendingStreamResponse: String?
         Self.serveCommandLines(
             socket: socket,
+            bounds: bounds,
+            refusalBeforeLargeLine: {
+                // The same two checks a command gets, with no command to run.
+                if self.accessMode.requiresPasswordAuth, !authenticated {
+                    return self.passwordAuthRequiredResponse(for: "")
+                }
+                return admission?().rejectionResponse(command: "", pid: callerPID)
+            },
             shouldContinue: shouldContinue,
             respond: { command in
                 // A pending subscription has not become a stream. Keep the
@@ -2648,29 +2715,63 @@ class TerminalController {
     /// parse and encode buffers stay alive until disconnect (C11-211).
     nonisolated static func serveCommandLines(
         socket: Int32,
+        bounds: SocketReaderBounds = .shipped,
         shouldContinue: () -> Bool,
         respond: (String) -> String
     ) {
-        serveCommandLinesImpl(socket: socket, shouldContinue: shouldContinue, stream: nil, respond: respond)
+        serveCommandLinesImpl(socket: socket, bounds: bounds, refusalBeforeLargeLine: nil,
+                              shouldContinue: shouldContinue, stream: nil, respond: respond)
     }
 
     nonisolated static func serveCommandLines(
         socket: Int32,
+        bounds: SocketReaderBounds = .shipped,
+        refusalBeforeLargeLine: (() -> String?)? = nil,
         shouldContinue: () -> Bool,
         respond: (String) -> String,
         stream: @escaping (String, Int32, () -> Bool) -> Bool
     ) {
-        serveCommandLinesImpl(socket: socket, shouldContinue: shouldContinue, stream: stream, respond: respond)
+        serveCommandLinesImpl(socket: socket, bounds: bounds, refusalBeforeLargeLine: refusalBeforeLargeLine,
+                              shouldContinue: shouldContinue, stream: stream, respond: respond)
     }
+
+    /// How much of one unfinished command a connection may make c11 hold.
+    /// Nothing here limits a reply, or how many commands a connection sends.
+    struct SocketReaderBounds: Equatable {
+        /// The longest command line c11 reads. A longer one is refused and the
+        /// connection closed; the line is never run in part.
+        var lineBytes: Int
+        /// What a connection may buffer of one line before c11 asks whether it
+        /// would be admitted right now (the `c11Only` caller rule, the password
+        /// login). One that would not is refused and closed at this size.
+        var unadmittedBytes: Int
+
+        /// The largest commands c11's own clients send are a JSON workspace
+        /// blueprint, which the CLI refuses above 16 MiB, and text piped to
+        /// `c11 send`; both travel as one line. 64 MiB leaves four times that.
+        /// The login and every command a caller sends before it is admitted are
+        /// a few hundred bytes.
+        static let shipped = SocketReaderBounds(lineBytes: 64 << 20, unadmittedBytes: 1 << 20)
+    }
+
+    private nonisolated static let readerLogger = Logger(subsystem: "com.stage11.c11", category: "socket.reader")
 
     private nonisolated static func serveCommandLinesImpl(
         socket: Int32,
+        bounds: SocketReaderBounds,
+        refusalBeforeLargeLine: (() -> String?)?,
         shouldContinue: () -> Bool,
         stream: ((String, Int32, () -> Bool) -> Bool)?,
         respond: (String) -> String
     ) {
         var buffer = [UInt8](repeating: 0, count: 4096)
         var pending = Data()
+        // Bytes at the front of `pending` already known to hold no newline, so
+        // a long line is searched once, not once per read.
+        var searched = 0
+        // Whether the unfinished line in `pending` has passed the admission
+        // question at `unadmittedBytes`.
+        var lineAdmitted = false
 
         while shouldContinue() {
             let keepReading: Bool = autoreleasepool {
@@ -2681,9 +2782,11 @@ class TerminalController {
                 // the complete newline-framed request has arrived.
                 pending.append(contentsOf: buffer[0..<bytesRead])
 
-                while let newlineIndex = pending.firstIndex(of: 0x0A) {
+                while let newlineIndex = pending[searched...].firstIndex(of: 0x0A) {
                     let line = String(data: pending[..<newlineIndex], encoding: .utf8)
                     pending.removeSubrange(...newlineIndex)
+                    searched = 0
+                    lineAdmitted = false
                     guard let line else { continue }
                     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { continue }
@@ -2691,10 +2794,33 @@ class TerminalController {
                     if stream?(trimmed, socket, shouldContinue) == true { return false }
                     guard writeSocketResponse(respond(trimmed), to: socket) else { return false }
                 }
+                searched = pending.count
+
+                // Only an unfinished line is left. Bound it before reading on.
+                if pending.count > bounds.unadmittedBytes, !lineAdmitted {
+                    if let refusal = refusalBeforeLargeLine?() {
+                        // No command text enters this log.
+                        readerLogger.notice("reader refused unadmitted connection: held=\(pending.count) limit=\(bounds.unadmittedBytes)")
+                        _ = writeSocketResponse(refusal, to: socket)
+                        return false
+                    }
+                    lineAdmitted = true
+                }
+                if pending.count > bounds.lineBytes {
+                    readerLogger.notice("reader refused line: held=\(pending.count) limit=\(bounds.lineBytes)")
+                    _ = writeSocketResponse(requestTooLargeResponse(limit: bounds.lineBytes), to: socket)
+                    return false
+                }
                 return true
             }
             guard keepReading else { break }
         }
+    }
+
+    nonisolated static func requestTooLargeResponse(limit: Int) -> String {
+        let message = String(localized: "socket.reader.requestTooLarge",
+                             defaultValue: "Request line is longer than c11 reads (\(limit) bytes). The connection is closed.")
+        return "ERROR: request_too_large: \(message)"
     }
 
     // MARK: - Socket command execution policy

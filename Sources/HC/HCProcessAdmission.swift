@@ -79,6 +79,10 @@ enum HCAdmissionStop: Equatable, Sendable {
     case backendNotInstalled
     case inventoryTimeout
     case callerUnknown
+    /// The caller had closed its end before c11 accepted the connection, so the
+    /// kernel could no longer name its process. Decided by the socket's caller
+    /// rule (`TerminalController.serveAcceptedClient`), never by the engine.
+    case callerClosedBeforeAccept
     case inventoryNotReady
     case coreUnknown
     case birthRefreshPending
@@ -105,6 +109,7 @@ enum HCAdmissionStop: Equatable, Sendable {
         case .inventoryTimeout:
             return "stop=inventory_timeout budget_ms=\(HCProcessAdmission.socketWorkerInventoryBudgetMilliseconds)"
         case .callerUnknown: return "stop=caller_identity_unknown"
+        case .callerClosedBeforeAccept: return "stop=caller_closed_before_accept"
         case .inventoryNotReady: return "stop=inventory_not_ready"
         case .coreUnknown: return "stop=core_identity_unknown"
         case .birthRefreshPending: return "stop=birth_refresh_pending"
@@ -502,8 +507,11 @@ extension HCAdmissionCheck {
             : String(localized: "hc.admission.notOwned", defaultValue: "Caller is not descended from a live terminal in this c11 session.")
         // The caller's own chain only: the same tokens as the response, never another panel's data.
         let why = (stop?.text ?? "stop=unknown") + (retryable ? (shard.map { " shard=s\($0.index)" } ?? "") : "")
+        let ancestry = retryable ? "pending" : stop == .callerClosedBeforeAccept ? "unreadable" : "no_live_local_root"
         // No command, environment, prompt or terminal contents enter this log.
-        Self.logger.info("gate \(retryable ? "pending" : "refused", privacy: .public) pid=\(pid ?? -1) ancestry=\(retryable ? "pending" : "no_live_local_root", privacy: .public) reason=\(decision.rawValue, privacy: .public) \(why, privacy: .public) generation=\(inventory?.revision.connectionGeneration ?? 0) seq=\(inventory?.revision.sequence ?? 0) trust=same_user_not_security_boundary")
+        // A caller c11 could not identify is kept on disk (`default`); the
+        // routine holds and refusals stay in memory (`info`).
+        Self.logger.log(level: stop == .callerClosedBeforeAccept ? .default : .info, "gate \(retryable ? "pending" : "refused", privacy: .public) pid=\(pid ?? -1) ancestry=\(ancestry, privacy: .public) reason=\(decision.rawValue, privacy: .public) \(why, privacy: .public) generation=\(inventory?.revision.connectionGeneration ?? 0) seq=\(inventory?.revision.sequence ?? 0) trust=same_user_not_security_boundary")
         if let data = command.data(using: .utf8),
            let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            request["method"] is String {

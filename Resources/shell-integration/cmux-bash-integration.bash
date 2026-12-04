@@ -11,8 +11,13 @@ _cmux_socket_ok() {
 _cmux_send() {
     local payload="$1"
     _cmux_socket_ok || return 0
+    # Every branch stays connected until c11 answers: c11 reads who is calling
+    # when it accepts, and a sender that has already closed cannot be named, so
+    # its report is refused. The reply itself is not used.
     if command -v ncat >/dev/null 2>&1; then
-        printf '%s\n' "$payload" | ncat -w 1 -U "$CMUX_SOCKET_PATH" --send-only
+        # At the end of its input ncat shuts down its write side and waits for
+        # c11 to close; -i bounds that wait.
+        printf '%s\n' "$payload" | ncat -w 1 -i 1 -U "$CMUX_SOCKET_PATH" >/dev/null 2>&1
     elif command -v socat >/dev/null 2>&1; then
         printf '%s\n' "$payload" | socat -T 1 - "UNIX-CONNECT:$CMUX_SOCKET_PATH" >/dev/null 2>&1
     elif command -v nc >/dev/null 2>&1; then

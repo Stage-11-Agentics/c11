@@ -30,8 +30,8 @@ this taxonomy:
 - **Agents inside c11 terminals (semi-trusted).** Processes spawned
   inside a c11 panel — typically Claude Code, Codex, shell sessions.
   Treated as semi-trusted by default: the socket-control mode
-  (`c11Only`) admits commands from processes it traces to the c11 app or
-  to a terminal c11's own hc core holds (section 8), and those processes
+  (`c11Only`) admits commands only from processes it traces to the c11 app
+  or to a terminal c11's own hc core holds (section 8), and those processes
   can run arbitrary code in the operator's environment. The trust
   delegation is "the operator put this agent here on purpose" — c11
   doesn't sandbox agents beyond what macOS hardened runtime gives it.
@@ -55,8 +55,10 @@ this taxonomy:
   machine attempting to talk to the c11 socket. Processes of other
   accounts cannot open it outside `allowAll` (section 8). Default
   `c11Only` admits a caller it can trace to the c11 app or to a terminal
-  c11's own hc core holds, and refuses the commands of callers it traces
-  elsewhere. It keeps unrelated tools off c11's socket; it is a same-user
+  c11's own hc core holds, and refuses every command, reads included, from
+  any other caller: one it traces elsewhere, and one it cannot identify
+  because that caller had closed its connection before c11 read who it was.
+  It keeps unrelated tools off c11's socket; it is a same-user
   attribution gate, not a boundary against code already running as the
   operator, which has other ways to act as the operator.
   `automation` opens to any same-uid process. `password` requires the
@@ -1042,7 +1044,7 @@ entry another account owns is left alone. Control modes are defined by
 | Mode         | Who can connect                                  | Socket perms |
 | ------------ | ------------------------------------------------ | ------------ |
 | `off`        | Nobody — listener disabled.                       | n/a          |
-| `c11Only`    | Processes whose ancestry includes the c11 app or a terminal c11's own hc core holds. | `0o600`      |
+| `c11Only`    | Processes c11 identifies at accept whose ancestry includes the c11 app or a terminal c11's own hc core holds. | `0o600`      |
 | `automation` | Any local process with the same uid.              | `0o600`      |
 | `password`   | Any same-uid local process that authenticates.    | `0o600`      |
 | `allowAll`   | Anyone with filesystem access to the socket file. | `0o666`      |
@@ -1056,17 +1058,53 @@ older readers) are written `0600` through an exclusive, no-follow temporary
 file and a rename. One another account owns is left alone, and a breadcrumb
 is read only when it is a regular file the operator owns with a single link.
 
-Default mode on a fresh install: `c11Only`. The gate walks the connecting
-process's parents (`TerminalController.parentPid(of:)`,
-`TerminalController.swift:1274`). A process with c11 on that chain is
-admitted. Terminals that hc holds are not descendants of c11, so a caller
-outside c11's chain is traced, with the operator's uid at every step, to the
-root process of a terminal that c11's own hc core records (that recorded
-root, such as `login`, may run root-effective when its real uid is the
-operator's); commands from a caller it cannot place there are refused
-(`hc_inventory_pending`, `hc_caller_not_owned`). Like the ancestry check,
-this is a same-user attribution gate, not a boundary against code running
-as the operator (section 1). As of v0.58.0,
+Default mode on a fresh install: `c11Only`. Its rule, for every command:
+
+1. c11 reads who is calling once, when it accepts the connection: the
+   peer's pid (`LOCAL_PEERPID`) and that process's start time. The kernel
+   names a peer only while the peer still holds its end of the connection.
+   For one that has already closed, the pid, effective pid, executable UUID
+   and audit token are all unreadable, and what remains (`LOCAL_PEERCRED`)
+   is a uid with no process.
+2. A caller c11 could not identify that way gets no command at all, reads
+   included. One that was already gone when c11 accepted is dropped with
+   its command unread (macOS allows no socket option on such a connection,
+   so c11 could not answer it safely either). One that closed after that
+   and before c11 read its pid has every command refused
+   (`hc_caller_not_owned`, `stop=caller_closed_before_accept`). Having
+   closed, neither could have read a reply. Each refusal writes one line to
+   the unified log (`hc.admission`), with no command text; a connection
+   that closed without sending anything writes none. A client that waits
+   for its reply, or only shuts down its sending side, stays readable;
+   c11's CLI and shell integration both wait.
+3. The gate walks an identified caller's parents
+   (`TerminalController.parentPid(of:)`). A process with c11 on that chain
+   is admitted, provided the pid is still the process seen at accept (same
+   start time), so a process that later takes the number is not judged as
+   the caller.
+4. Terminals that hc holds are not descendants of c11, so a caller outside
+   c11's chain is traced, with the operator's uid at every step, to the
+   root process of a terminal that c11's own hc core records (that recorded
+   root, such as `login`, may run root-effective when its real uid is the
+   operator's); commands from a caller it cannot place there are refused
+   (`hc_inventory_pending` while the core's inventory settles, then
+   `hc_caller_not_owned`).
+
+Like the ancestry check, this is a same-user attribution gate, not a
+boundary against code running as the operator (section 1). The other modes
+ask for no ancestry: an unidentified caller is judged by the password login
+in `password`, and by nothing further in `automation` and `allowAll`.
+
+The connection reader bounds what a caller can make c11 hold before a
+command is complete. One command line may be at most 64 MiB
+(`request_too_large`, connection closed, nothing run); the largest command
+c11's own clients send is a JSON workspace blueprint, which the CLI refuses
+above 16 MiB. A connection that would not be admitted at that moment (the
+`c11Only` rule above, or no password login yet) may hold at most 1 MiB of
+an unfinished line; past that c11 answers with the refusal that connection
+would get and closes it without reading the rest. The bound is per
+connection, on bytes held; it is not a limit on how many connections a
+process the socket's permissions let in may open. As of v0.58.0,
 command *dispatch* lives in per-domain handlers
 under `Sources/SocketHandlers/`; the connection ACL and ancestry gate
 remain in `TerminalController`, and the hc ownership walk is in

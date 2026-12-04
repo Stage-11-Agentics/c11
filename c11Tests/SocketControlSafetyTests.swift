@@ -1297,3 +1297,450 @@ final class SocketWindowOpenTests: XCTestCase {
         XCTAssertTrue(escape?.target === spy.buttons.last, "Escape does not answer Not Now")
     }
 }
+
+/// C11-721: the `c11Only` caller rule, through the accept-side path the listener
+/// runs (`acceptedPeer`, then `serveAcceptedClient`), on a real listening socket
+/// with real client processes. Each client is a `/bin/zsh` that opens the socket
+/// itself, so the kernel names that process as the peer. Only the command
+/// executor is a stand-in; nothing here touches a running c11.
+@MainActor
+final class SocketCallerRuleTests: XCTestCase {
+    private var folder: URL!
+    private var listener: Int32 = -1
+    private var socketPath: String { folder.appendingPathComponent("s").path }
+
+    private static let connectAndSend = #"zmodload zsh/net/socket && zsocket "$1" && fd=$REPLY && print -r -u $fd -- "$2""#
+    /// Sends one command, waits for its reply and prints it.
+    private static let waitsForReply = connectAndSend + #" && IFS= read -r -u $fd line && print -r -- "$line""#
+    /// Sends one command and closes its end at once.
+    private static let closesAtOnce = connectAndSend + #" && exec {fd}>&-"#
+    /// Sends one command, then closes its end when its input closes.
+    private static let closesOnCue = connectAndSend + #" && { IFS= read -r cue; exec {fd}>&- }"#
+    /// A shell that runs the waiting client as its child and stays its parent.
+    private static let parentOfWaitingClient = #"/bin/zsh -f -c "$3" c11-test-client "$1" "$2"; print -r -- "child=$?""#
+    /// Lives until its input closes, without running anything.
+    private static let idles = "IFS= read -r line; :"
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("c11-gate-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        let path = Array(socketPath.utf8)
+        XCTAssertLessThan(path.count, capacity)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.prefix(capacity - 1)) }
+        listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard listener >= 0, bound == 0, listen(listener, 8) == 0 else { throw posixError("listen") }
+    }
+
+    override func tearDownWithError() throws {
+        if listener >= 0 { close(listener) }
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+        try super.tearDownWithError()
+    }
+
+    // MARK: - A caller c11 cannot identify
+
+    func testACallerGoneBeforeC11AcceptsIsDroppedUnread() throws {
+        let client = try spawn(Self.closesAtOnce, "new_workspace")
+        client.process.waitUntilExit()
+        XCTAssertEqual(client.process.terminationStatus, 0)
+
+        var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        XCTAssertEqual(poll(&waiting, 1, 5_000), 1)
+        let socket = accept(listener, nil, nil)
+        XCTAssertGreaterThanOrEqual(socket, 0)
+        defer { close(socket) }
+        var byte: UInt8 = 0
+        XCTAssertEqual(recv(socket, &byte, 1, MSG_PEEK | MSG_DONTWAIT), 1, "its command is waiting in the socket")
+        XCTAssertNil(TerminalController.prepareAcceptedSocket(socket), "the listener drops it before any worker reads that command")
+    }
+
+    func testACallerThatClosesBeforeC11ReadsWhoItIsRunsNothingInC11Only() throws {
+        // The caller is still connected when c11 accepts and prepares the
+        // socket, and has closed by the time c11 reads who it is.
+        let client = try spawn(Self.closesOnCue, "new_workspace")
+        let connection = try acceptConnection(beforeReadingPeer: { client.finish() })
+        XCTAssertEqual(client.process.terminationStatus, 0)
+        XCTAssertNil(connection.peer.pid, "a peer that has closed has no readable pid")
+        let served = serve(connection, mode: .c11Only)
+        XCTAssertEqual(served.executed, [], "its command was waiting in the socket and must not run")
+        XCTAssertTrue(served.gate.asked.isEmpty, "there is no process to judge by ancestry or ownership")
+
+        // The same caller under a mode that asks for no ancestry: the command
+        // is there, and it is that mode's to run.
+        let again = try spawn(Self.closesOnCue, "new_workspace")
+        let open = serve(try acceptConnection(beforeReadingPeer: { again.finish() }), mode: .automation)
+        XCTAssertEqual(open.executed, ["new_workspace"])
+    }
+
+    func testACallerThatWaitsForItsReplyIsIdentifiedAndAnswered() throws {
+        let client = try spawn(Self.waitsForReply, "report_pwd /tmp")
+        let connection = try acceptConnection()
+        XCTAssertEqual(connection.peer.pid, client.process.processIdentifier)
+        XCTAssertNotNil(connection.peer.process?.startTime)
+
+        let served = serve(connection, mode: .c11Only)
+        XCTAssertEqual(served.executed, ["report_pwd /tmp"])
+        XCTAssertEqual(try client.output(), "OK ran\n", "the client read its reply before closing")
+    }
+
+    // MARK: - Ancestry
+
+    func testADescendantOfC11IsAdmittedByAncestryWhileItIsTheProcessSeenAtAccept() throws {
+        // This test process stands for c11; the client is its child.
+        let client = try spawn(Self.waitsForReply, "ping")
+        let served = serve(try acceptConnection(), mode: .c11Only)
+        XCTAssertEqual(served.gate.asked.map(\.requiresOwnership), [false], "ancestry alone admits it")
+        XCTAssertEqual(served.executed, ["ping"])
+        XCTAssertEqual(try client.output(), "OK ran\n")
+
+        // The same pid with another start time is not the process c11 saw at
+        // accept, so its ancestry does not count.
+        let second = try spawn(Self.waitsForReply, "ping")
+        let accepted = try acceptConnection()
+        let pid = try XCTUnwrap(accepted.peer.pid)
+        let start = try XCTUnwrap(accepted.peer.process?.startTime)
+        let other = TerminalController.AcceptedPeer(pid: pid, process: .init(pid: pid, startTime: start + 1))
+        let reused = serve((accepted.socket, other), mode: .c11Only)
+        XCTAssertEqual(reused.gate.asked.map(\.requiresOwnership), [true])
+        XCTAssertEqual(reused.executed, [])
+        XCTAssertTrue(try second.output().hasPrefix("ERROR: hc_caller_not_owned"))
+    }
+
+    // MARK: - hc ownership
+
+    func testAProcessInATerminalC11sCoreHoldsIsAdmittedByOwnership() throws {
+        // c11 is some other process; the client's parent is a terminal root the
+        // core reports as running. Every kernel fact the walk reads is real.
+        let c11 = try spawn(Self.idles, "")
+        defer { c11.finish() }
+        let terminal = try spawn(Self.parentOfWaitingClient, "report_pwd /tmp", extra: [Self.waitsForReply])
+        let connection = try acceptConnection()
+        XCTAssertNotEqual(connection.peer.pid, terminal.process.processIdentifier, "the caller is the terminal's child")
+
+        let engine = HCAdmissionEngine(inventory: CoreInventory(terminalPIDs: [terminal.process.processIdentifier]))
+        let served = serve(connection, mode: .c11Only, c11Root: c11.process.processIdentifier, engine: engine)
+        XCTAssertEqual(served.gate.asked.map(\.requiresOwnership), [true], "not a descendant, so ownership decides")
+        XCTAssertEqual(served.executed, ["report_pwd /tmp"])
+        XCTAssertEqual(try terminal.output(), "OK ran\nchild=0\n")
+    }
+
+    func testAnUnrelatedSameUserProcessIsRefused() throws {
+        // The core holds a terminal, and the caller is not in it or under c11.
+        let c11 = try spawn(Self.idles, "")
+        defer { c11.finish() }
+        let terminal = try spawn(Self.idles, "")
+        defer { terminal.finish() }
+        let client = try spawn(Self.waitsForReply, "new_workspace")
+
+        let engine = HCAdmissionEngine(inventory: CoreInventory(terminalPIDs: [terminal.process.processIdentifier]))
+        let served = serve(try acceptConnection(), mode: .c11Only, c11Root: c11.process.processIdentifier, engine: engine)
+        XCTAssertEqual(served.gate.asked.map(\.requiresOwnership), [true])
+        XCTAssertEqual(served.executed, [])
+        // Held for the one inventory refresh a new caller gets, or refused; never run.
+        let reply = try client.output()
+        XCTAssertTrue(reply.hasPrefix("ERROR: hc_inventory_pending") || reply.hasPrefix("ERROR: hc_caller_not_owned"), reply)
+    }
+
+    // MARK: - Harness
+
+    private final class Client {
+        let process: Process
+        private let stdout = Pipe()
+        private let stdin = Pipe()
+
+        init(script: String, arguments: [String]) throws {
+            process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-f", "-c", script, "c11-test-client"] + arguments
+            process.standardOutput = stdout
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = stdin
+            try process.run()
+        }
+
+        /// Everything the client printed, once it has exited on its own.
+        func output() throws -> String {
+            let data = stdout.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }
+
+        /// Ends an idling client by closing its input; no signal is sent.
+        func finish() {
+            try? stdin.fileHandleForWriting.close()
+            process.waitUntilExit()
+        }
+    }
+
+    private func spawn(_ script: String, _ command: String, extra: [String] = []) throws -> Client {
+        try Client(script: script, arguments: [socketPath, command] + extra)
+    }
+
+    /// Accepts as the listener does: the socket is configured, then the peer is
+    /// read. `beforeReadingPeer` runs between those two steps.
+    private func acceptConnection(
+        beforeReadingPeer: (() -> Void)? = nil
+    ) throws -> (socket: Int32, peer: TerminalController.AcceptedPeer) {
+        var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        guard poll(&waiting, 1, 5_000) == 1 else { throw posixError("poll") }
+        let socket = accept(listener, nil, nil)
+        guard socket >= 0 else { throw posixError("accept") }
+        guard let beforeReadingPeer else {
+            guard let peer = TerminalController.prepareAcceptedSocket(socket) else { throw posixError("prepare") }
+            return (socket, peer)
+        }
+        guard TerminalController.configureAcceptedClientSocket(socket) else { throw posixError("configure") }
+        beforeReadingPeer()
+        return (socket, TerminalController.acceptedPeer(of: socket))
+    }
+
+    /// What the ownership check was asked, in order.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var questions: [(peer: HCProcessIdentity?, requiresOwnership: Bool)] = []
+        var asked: [(peer: HCProcessIdentity?, requiresOwnership: Bool)] {
+            lock.lock(); defer { lock.unlock() }; return questions
+        }
+        func record(_ peer: HCProcessIdentity?, _ requiresOwnership: Bool) {
+            lock.lock(); questions.append((peer, requiresOwnership)); lock.unlock()
+        }
+    }
+
+    /// Serves one accepted connection to its end. Without `engine`, ownership
+    /// answers as a c11 whose core holds no terminal for the caller.
+    private func serve(
+        _ connection: (socket: Int32, peer: TerminalController.AcceptedPeer),
+        mode: SocketControlMode,
+        c11Root: pid_t? = nil,
+        engine: HCAdmissionEngine? = nil
+    ) -> (executed: [String], gate: Gate) {
+        let controller = TerminalController.makeForTesting()
+        controller.accessMode = mode
+        let gate = Gate()
+        var executed: [String] = []
+        controller.serveAcceptedClient(
+            connection.socket,
+            peer: connection.peer,
+            c11Root: c11Root,
+            ownership: { peer, requiresOwnership in
+                gate.record(peer, requiresOwnership)
+                guard let engine else {
+                    return HCAdmissionCheck(decision: requiresOwnership ? .notOwned : .admitted, inventory: nil)
+                }
+                return Self.ask(engine, peer: peer, requiresOwnership: requiresOwnership)
+            },
+            shouldContinue: { true },
+            execute: { command in
+                executed.append(command)
+                return "OK ran"
+            }
+        )
+        close(connection.socket)
+        return (executed, gate)
+    }
+
+    /// The engine's answer, waited for as the socket worker waits for it.
+    private nonisolated static func ask(_ engine: HCAdmissionEngine, peer: HCProcessIdentity?, requiresOwnership: Bool) -> HCAdmissionCheck {
+        final class Answer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = HCAdmissionCheck.pending
+            func set(_ value: HCAdmissionCheck) { lock.lock(); self.value = value; lock.unlock() }
+            func get() -> HCAdmissionCheck { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let answer = Answer()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            answer.set(await engine.check(peer: peer, requiresOwnership: requiresOwnership))
+            done.signal()
+        }
+        done.wait()
+        return answer.get()
+    }
+
+    /// A ready core that reports one running local terminal per pid.
+    private actor CoreInventory: HCInventorySource {
+        private let value: HCInventorySnapshot
+
+        init(terminalPIDs: [pid_t]) {
+            let revision = HCRevision(connectionGeneration: 1, sequence: 1)
+            let build = HCBuildIdentity(
+                pin: .current, executablePath: "/owned/hc",
+                fileIdentity: HCFileIdentity(device: 1, inode: 2, size: 3, modifiedSeconds: 4, modifiedNanoseconds: 0),
+                process: HCProcessIdentity(pid: 50, startTimeMicroseconds: 1), coreID: "own", protocolGeneration: 1
+            )
+            let records = terminalPIDs.enumerated().map { index, pid in
+                HCTerminalRecord(key: HCTerminalKey(owningCoreID: "own", localAddress: "t\(index)"), state: .running,
+                                 machineAvailability: .local, pid: pid, localProcessIdentity: nil)
+            }
+            value = HCInventorySnapshot(readiness: .ready(revision), revision: revision,
+                                        records: Dictionary(uniqueKeysWithValues: records.map { ($0.key, $0) }),
+                                        buildIdentity: build, panelBindings: [:])
+        }
+
+        func snapshot() -> HCInventorySnapshot { value }
+        func refresh() -> HCInventorySnapshot { value }
+        nonisolated func observe(on queue: DispatchQueue, handler: @escaping @Sendable (HCInventorySnapshot) -> Void) -> HCObservation {
+            HCObservation()
+        }
+    }
+
+    private func posixError(_ operation: String) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "\(operation) failed"])
+    }
+}
+
+/// C11-721 (from C11-724): how much of an unfinished command a connection may
+/// make c11 hold, through the connection loop over a real socketpair. A second
+/// thread writes, because a socketpair holds only a few kilobytes.
+@MainActor
+final class SocketReaderBoundTests: XCTestCase {
+    private let small = TerminalController.SocketReaderBounds(lineBytes: 1 << 20, unadmittedBytes: 32 << 10)
+    private let refused = HCAdmissionCheck(decision: .notOwned, inventory: nil)
+    private let admitted = HCAdmissionCheck(decision: .admitted, inventory: nil)
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        SocketControlPasswordStore.resetLazyKeychainFallbackCacheForTests()
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("c11-reader-bound-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        SocketControlPasswordStore.resetLazyKeychainFallbackCacheForTests()
+        if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+        try super.tearDownWithError()
+    }
+
+    func testAnUnadmittedConnectionIsRefusedAtItsBoundBeforeTheRestIsRead() throws {
+        // Half a megabyte with no newline, from a caller the gate refuses.
+        let session = try converse(sending: [Data(repeating: 0x61, count: 512 << 10)], admission: refused, bounds: small)
+        XCTAssertEqual(session.executed, [])
+        XCTAssertEqual(session.responses.count, 1)
+        XCTAssertTrue(session.responses[0].hasPrefix("ERROR: hc_caller_not_owned"), session.responses[0])
+        XCTAssertLessThan(session.written, 256 << 10, "c11 stopped reading near its bound, not at the end")
+    }
+
+    func testAnAdmittedConnectionPassesThatBoundAndIsHeldToTheLineBound() throws {
+        // A 256 KiB command arrives whole; one past the line bound is refused unrun.
+        let whole = Data(repeating: 0x62, count: 256 << 10)
+        let tooLong = Data(repeating: 0x63, count: (1 << 20) + (512 << 10))
+        let session = try converse(sending: [whole + Data([0x0A]), tooLong], admission: admitted, bounds: small)
+        XCTAssertEqual(session.executed.map(\.utf8.count), [256 << 10], "a command under the line bound is not cut")
+        XCTAssertEqual(session.responses.count, 2)
+        XCTAssertEqual(session.responses[0], "OK ran")
+        XCTAssertTrue(session.responses[1].hasPrefix("ERROR: request_too_large"), session.responses[1])
+        XCTAssertLessThan(session.written, whole.count + 1 + tooLong.count)
+    }
+
+    func testPasswordModeHoldsAConnectionToTheSmallBoundUntilItsLogin() throws {
+        let junk = Data(repeating: 0x64, count: 512 << 10)
+        let before = try converse(sending: [junk], mode: .password, admission: admitted, bounds: small)
+        XCTAssertEqual(before.executed, [])
+        XCTAssertEqual(before.responses, ["ERROR: Authentication required — send auth <password> first"])
+        XCTAssertLessThan(before.written, 256 << 10)
+
+        let after = try converse(sending: [Data("auth hunter2\n".utf8), junk + Data([0x0A])], mode: .password,
+                                 admission: admitted, bounds: small)
+        XCTAssertEqual(after.responses, ["OK: Authenticated", "OK ran"])
+        XCTAssertEqual(after.executed.map(\.utf8.count), [junk.count])
+    }
+
+    func testTheShippedBoundsCarryACommandLargerThanAnyC11Sends() throws {
+        // The largest command c11's own clients send is a JSON blueprint the
+        // CLI refuses above 16 MiB. One past that arrives whole.
+        let line = Data(repeating: 0x65, count: (16 << 20) + 1024)
+        let session = try converse(sending: [line + Data([0x0A])], admission: admitted, bounds: .shipped)
+        XCTAssertEqual(session.executed.map(\.utf8.count), [line.count])
+        XCTAssertEqual(session.responses, ["OK ran"])
+    }
+
+    // MARK: - Harness
+
+    /// One connection: a writer thread sends `chunks` and half-closes, the loop
+    /// serves to its end on this thread, and the result is every response line,
+    /// every command that reached the executor, and how many bytes the writer
+    /// got in before the connection closed under it.
+    private func converse(
+        sending chunks: [Data],
+        mode: SocketControlMode = .automation,
+        admission: HCAdmissionCheck,
+        bounds: TerminalController.SocketReaderBounds
+    ) throws -> (responses: [String], executed: [String], written: Int) {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw posixError("socketpair") }
+        let client = fds[0], server = fds[1]
+        defer { close(client) }
+        guard TerminalController.configureAcceptedClientSocket(client),
+              TerminalController.configureAcceptedClientSocket(server) else { throw posixError("setsockopt") }
+
+        final class Written: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func add(_ more: Int) { lock.lock(); count += more; lock.unlock() }
+            var total: Int { lock.lock(); defer { lock.unlock() }; return count }
+        }
+        let written = Written()
+        let payload = chunks.reduce(Data(), +)
+        let writerDone = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            payload.withUnsafeBytes { bytes in
+                var offset = 0
+                while offset < bytes.count {
+                    let sent = send(client, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
+                    guard sent > 0 else { break }
+                    offset += sent
+                    written.add(sent)
+                }
+            }
+            shutdown(client, SHUT_WR)
+            writerDone.signal()
+        }
+
+        let fileURL = tempDir.appendingPathComponent("socket-control-password-\(UUID().uuidString)", isDirectory: false)
+        try SocketControlPasswordStore.savePassword("hunter2", fileURL: fileURL)
+        let controller = TerminalController.makeForTesting(socketPasswordSource: .init(
+            environment: { [:] }, fileURL: fileURL, loadKeychainPassword: { nil }
+        ))
+        controller.accessMode = mode
+        var executed: [String] = []
+        controller.serveClientCommandLines(
+            socket: server,
+            callerTTYDevice: nil,
+            admission: { admission },
+            bounds: bounds,
+            shouldContinue: { true },
+            execute: { command in
+                executed.append(command)
+                return "OK ran"
+            }
+        )
+        close(server)
+        writerDone.wait()
+
+        var output = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(client, &buffer, buffer.count)
+            if count <= 0 { break }
+            output.append(contentsOf: buffer[0..<count])
+        }
+        let lines = String(decoding: output, as: UTF8.self).split(separator: "\n").map(String.init)
+        return (lines, executed, written.total)
+    }
+
+    private func posixError(_ operation: String) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "\(operation) failed"])
+    }
+}

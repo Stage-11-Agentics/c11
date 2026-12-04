@@ -1484,7 +1484,9 @@ extension TerminalController {
             if let url,
                respectExternalOpenRules,
                BrowserLinkOpenSettings.shouldOpenExternally(url) {
-                guard NSWorkspace.shared.open(url) else {
+                // C11-724: a socket caller's link opens in the default
+                // browser behind the operator's front app.
+                guard BrowserExternalOpenGate.systemOpenInBackground(url) else {
                     result = .err(
                         code: "external_open_failed",
                         message: "Failed to open URL externally",

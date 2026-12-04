@@ -1469,6 +1469,28 @@ enum BrowserInsecureHTTPPromptPolicy {
     static let unpromptedResponse: NSApplication.ModalResponse = .alertThirdButtonReturn
 }
 
+/// Return and Escape both answer `cancelButton` on an alert a page can raise:
+/// a page can time it under a keystroke meant for something else, so no key
+/// consents (C11-510, C11-725). Every other button needs a click.
+func browserMakeCancelTheDefaultButton(of alert: NSAlert, cancel cancelButton: NSButton) {
+    for button in alert.buttons where button !== cancelButton {
+        button.keyEquivalent = ""
+    }
+    cancelButton.keyEquivalent = "\r"
+    // A button holds one key equivalent, so Escape gets a zero-size twin that
+    // presses Cancel. It is invisible and hidden from accessibility.
+    let escape = NSButton(frame: .zero)
+    escape.isBordered = false
+    escape.title = ""
+    escape.keyEquivalent = "\u{1b}"
+    escape.target = cancelButton
+    escape.action = #selector(NSButton.performClick(_:))
+    escape.setAccessibilityElement(false)
+    let accessory = alert.accessoryView ?? NSView(frame: .zero)
+    accessory.addSubview(escape)
+    alert.accessoryView = accessory
+}
+
 /// Why an insecure-HTTP navigation did not load.
 enum BrowserInsecureHTTPBlockReason: String {
     /// The app had no visible, non-miniaturized window to sheet the prompt
@@ -3450,8 +3472,30 @@ final class BrowserPanel: Panel, ObservableObject {
     private(set) lazy var dialogGate = BrowserJSDialogGate(isShowViewer: showViewer != nil)
     /// C11H-377: notices for blocked downloads and popups.
     private let pageGuardNoticePresenter = PanelLinkNoticePresenter()
+    /// Shows a page guard's notice in the page. A seam: tests read it.
+    lazy var showPageGuardNotice: @MainActor (String, NSView) -> Void = { [pageGuardNoticePresenter] text, view in
+        pageGuardNoticePresenter.show(text: text, in: view)
+    }
+    /// Whether the page is on screen. A seam: tests have no screen.
+    var pageIsOnScreen: @MainActor (NSView) -> Bool = { browserWebViewIsOnScreen($0) }
+#if DEBUG
+    /// Test seam: takes each new panel this panel would open, in its place.
+    var newPanelOpenedForTesting: ((URL) -> Void)?
+#endif
 
     func noteLocalBrowserCommand() { lastLocalBrowserCommandAt = Date() }
+
+    /// C11H-377, C11-725: whether a page in this panel may open a window or a
+    /// new panel now: only right after the operator's own key or mouse input
+    /// on it, while it is on screen. A page's own `click()` never counts, nor
+    /// does an agent's browser command. A refusal shows the pop-up notice.
+    func pageMayOpenWindow(from requestingWebView: WKWebView, sourceHost: String?) -> Bool {
+        if BrowserNewPanelPolicy.allows(lastOperatorInput: lastOperatorInputAt, onScreen: pageIsOnScreen(requestingWebView)) {
+            return true
+        }
+        showPageGuardNotice(BrowserPopupPolicy.notice(host: sourceHost ?? requestingWebView.url?.host), requestingWebView)
+        return false
+    }
 
     /// What lets a download proceed in this panel (C11H-377).
     var lastDownloadActivation: Date? {
@@ -3670,7 +3714,10 @@ final class BrowserPanel: Panel, ObservableObject {
         navDelegate.downloadDelegate = dlDelegate
         navDelegate.isShowViewer = showViewer != nil
         navDelegate.lastActivation = { [weak self] in self?.lastDownloadActivation }
-        navDelegate.showNotice = { [weak self] text, webView in self?.pageGuardNoticePresenter.show(text: text, in: webView) }
+        navDelegate.showNotice = { [weak self] text, webView in self?.showPageGuardNotice(text, webView) }
+        navDelegate.pageMayOpenWindow = { [weak self] webView, sourceHost in
+            self?.pageMayOpenWindow(from: webView, sourceHost: sourceHost) ?? false
+        }
         self.downloadDelegate = dlDelegate
         self.navigationDelegate = navDelegate
 
@@ -3697,7 +3744,9 @@ final class BrowserPanel: Panel, ObservableObject {
         }
         browserUIDelegate.isShowViewer = showViewer != nil
         browserUIDelegate.lastOperatorInput = { [weak self] in self?.lastOperatorInputAt }
-        browserUIDelegate.showNotice = { [weak self] text, webView in self?.pageGuardNoticePresenter.show(text: text, in: webView) }
+        browserUIDelegate.pageMayOpenWindow = { [weak self] webView, sourceHost in
+            self?.pageMayOpenWindow(from: webView, sourceHost: sourceHost) ?? false
+        }
         self.uiDelegate = browserUIDelegate
 
         bindWebView(webView)
@@ -4909,9 +4958,13 @@ final class BrowserPanel: Panel, ObservableObject {
             return record(disposition: .internalLinkRefused)
         }
         // Agent, omnibar and panel-creation loads are not page content: an
-        // app link they name opens as before, without the page-side gate.
+        // app link they name opens without the page-side gate. C11-724: only
+        // one the operator typed opens in front; an agent's, a layout's or a
+        // restored panel's opens behind the front app.
         if browserShouldOpenURLExternally(url) {
-            let opened = BrowserExternalOpenGate.systemOpen(url)
+            let opened = recordTypedNavigation
+                ? BrowserExternalOpenGate.systemOpen(url)
+                : BrowserExternalOpenGate.systemOpenInBackground(url)
             if !opened {
                 NSLog("BrowserPanel external navigation failed to open URL: %@", url.absoluteString)
             }
@@ -5279,7 +5332,9 @@ final class BrowserPanel: Panel, ObservableObject {
             alert.informativeText = String(localized: "browser.error.insecure.messageShownPage", defaultValue: "\(host) uses plain HTTP, so traffic can be read or modified on the network.\n\nA linked machine showed this page, so it stays in c11: proceed here, or cancel.")
         }
         alert.addButton(withTitle: String(localized: "browser.proceedInCmux", defaultValue: "Proceed in c11"))
-        alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel"))
+        let cancelButton = alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel"))
+        // C11-725: a page can raise this prompt; Return and Escape cancel.
+        browserMakeCancelTheDefaultButton(of: alert, cancel: cancelButton)
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = String(localized: "browser.alwaysAllowHost", defaultValue: "Always allow this host in c11")
 
@@ -5658,6 +5713,12 @@ extension BrowserPanel {
             _ = navigate(to: url)
             return
         }
+#if DEBUG
+        if let newPanelOpenedForTesting {
+            newPanelOpenedForTesting(url)
+            return
+        }
+#endif
         guard let app = AppDelegate.shared else {
 #if DEBUG
             dlog("browser.newTab.open.abort panel=\(id.uuidString.prefix(5)) reason=missingAppDelegate")
@@ -7564,6 +7625,9 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
     var showEvent: ((WKWebView, ShowNavigationEvent) -> Void)?
     var didTerminateWebContentProcess: ((WKWebView) -> Void)?
     var openInNewPanel: ((URL) -> Void)?
+    /// C11-725: whether the page may open a new panel now (the operator's own
+    /// input on it, on screen); a refusal shows its notice. Unset refuses.
+    var pageMayOpenWindow: ((WKWebView, String?) -> Bool)?
     var shouldBlockInsecureHTTPNavigation: ((URL) -> Bool)?
     var handleBlockedInsecureHTTPNavigation: ((URLRequest, BrowserInsecureHTTPNavigationIntent) -> Void)?
     /// Page-initiated opens of non-web schemes; never NSWorkspace directly.
@@ -7839,6 +7903,25 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
         )
 #endif
 
+        // C11-725: a link that would open a new panel (no target frame, or a
+        // Cmd- or middle-click the page reports) opens only after the
+        // operator's own input on this page, as a scripted popup does; WebKit
+        // reports a page's `click()` as a link activation. Checked before the
+        // insecure-HTTP prompt so a refused page raises no prompt either. App
+        // links keep their own gate below.
+        if shouldOpenInNewPanel || navigationAction.targetFrame == nil,
+           let url = navigationAction.request.url,
+           !browserShouldOpenURLExternally(url) {
+            let sourceHost = navigationAction.sourceFrame.securityOrigin.host
+            guard pageMayOpenWindow?(webView, sourceHost.isEmpty ? nil : sourceHost) == true else {
+#if DEBUG
+                dlog("browser.nav.decidePolicy.action kind=newPanelRefused reason=no_activation url=\(url.absoluteString)")
+#endif
+                decisionHandler(.cancel)
+                return
+            }
+        }
+
         if let url = navigationAction.request.url,
            navigationAction.targetFrame?.isMainFrame != false,
            shouldBlockInsecureHTTPNavigation?(url) == true {
@@ -8013,7 +8096,10 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
     /// operator's last real input on the page, and the panel's notices.
     var dialogGate: BrowserJSDialogGate?
     var lastOperatorInput: (() -> Date?)?
-    var showNotice: ((String, WKWebView) -> Void)?
+    /// C11-725: the panel's one check for a window or panel the page opens:
+    /// the operator's own input on the page, on screen. A refusal shows the
+    /// pop-up notice. Unset refuses.
+    var pageMayOpenWindow: ((WKWebView, String?) -> Bool)?
     /// Any show viewer, local or linked: it opens no popup windows.
     var isShowViewer = false
 
@@ -8110,20 +8196,20 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
             hasRecentMiddleClickIntent: CmuxWebView.hasRecentMiddleClickIntent(for: webView)
         )
 
-        if isScriptedPopup, !isShowViewer {
-            // C11H-377: a window only right after the operator's own input on
-            // this page while it is on screen. A sign-in button the operator
-            // clicks passes, and the popup keeps WebKit's configuration, so
-            // window.opener and postMessage still work. A refused one does not
-            // fall back to a new panel.
-            guard BrowserPopupPolicy.allows(lastOperatorInput: lastOperatorInput?(), onScreen: browserWebViewIsOnScreen(webView)) else {
+        // C11H-377, C11-725: a window or a new panel only right after the
+        // operator's own input on this page while it is on screen. A sign-in
+        // button the operator clicks passes, and the popup keeps WebKit's
+        // configuration, so window.opener and postMessage still work. A
+        // refused one does not fall back to a new panel.
+        let sourceHost = navigationAction.sourceFrame.securityOrigin.host
+        guard pageMayOpenWindow?(webView, sourceHost.isEmpty ? nil : sourceHost) == true else {
 #if DEBUG
-                dlog("browser.nav.createWebView.action kind=popupRefused reason=no_activation")
+            dlog("browser.nav.createWebView.action kind=popupRefused reason=no_activation")
 #endif
-                let sourceHost = navigationAction.sourceFrame.securityOrigin.host
-                showNotice?(BrowserPopupPolicy.notice(host: sourceHost.isEmpty ? webView.url?.host : sourceHost), webView)
-                return nil
-            }
+            return nil
+        }
+
+        if isScriptedPopup, !isShowViewer {
             if let popupWebView = openPopup?(configuration, windowFeatures) {
 #if DEBUG
                 dlog("browser.nav.createWebView.action kind=popup")

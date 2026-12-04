@@ -988,29 +988,32 @@ extension TerminalController {
     }
 
     private func v2FeedbackOpen(params: [String: Any]) -> V2CallResult {
-        let workspaceId = v2UUID(params, "workspace_id")
-        let windowId = v2UUID(params, "window_id")
-        let shouldActivate = v2Bool(params, "activate") ?? false
+        // C11-724: an explicit window or workspace that names nothing live is
+        // not_found; only an absent one takes the key window.
+        if let rejected = v2RejectUnresolvedTargetRefs(params) { return rejected }
+        var targetWindow: NSWindow?
+        // A window, when named, wins over a workspace, as before; each named
+        // one must resolve.
+        for key in ["window_id", "workspace_id"] where params[key] != nil {
+            let resolved: NSWindow? = v2UUID(params, key).flatMap { id in
+                key == "window_id"
+                    ? AppDelegate.shared?.mainWindow(for: id)
+                    : AppDelegate.shared?.mainWindowContainingWorkspace(id)
+            }
+            guard let resolved else {
+                let handle = v2String(params, key) ?? ""
+                return .err(code: "not_found",
+                            message: "Unknown \(LegacyWireAliases.displayKey(key)): \(handle); feedback.open never falls back to the key window",
+                            data: [key: handle])
+            }
+            if targetWindow == nil { targetWindow = resolved }
+        }
+        // C11-724: the composer opens in its window without activating c11.
+        // `activate` is accepted and ignored, as `focus` is on every verb that
+        // is not a window-focus intent.
+        let window = targetWindow
         DispatchQueue.main.async {
-            let targetWindow: NSWindow?
-            if let windowId, let app = AppDelegate.shared {
-                targetWindow = app.mainWindow(for: windowId)
-            } else if let workspaceId, let app = AppDelegate.shared {
-                targetWindow = app.mainWindowContainingWorkspace(workspaceId)
-            } else {
-                targetWindow = nil
-            }
-
-            if shouldActivate {
-                if let targetWindow {
-                    targetWindow.makeKeyAndOrderFront(nil)
-                    NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-                } else {
-                    NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-                }
-            }
-
-            FeedbackComposerBridge.openComposer(in: targetWindow)
+            FeedbackComposerBridge.openComposer(in: window)
         }
         return .ok(["opened": true])
     }

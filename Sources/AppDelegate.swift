@@ -3624,7 +3624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // safe and lets us catch users who install a supported agent after
         // c11 is already running. Skip under XCTest so a tester's `~/.claude`
         // doesn't pop a modal mid-test.
-        if !isRunningUnderXCTestCached {
+        if Self.offersSkillsOnboardingOnActivation(underXCTest: isRunningUnderXCTestCached) {
             presentAgentSkillsOnboardingIfNeeded()
         }
 
@@ -3976,7 +3976,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         _ = persistCleanShutdownSnapshot(bundleId: bundleId)
 
-        scheduleSelfRelaunchAfterExit(noResume: noResumeByArgument)
+        // C11-724: a restart asked for while another app is in front comes
+        // back behind it.
+        scheduleSelfRelaunchAfterExit(noResume: noResumeByArgument, inBackground: !NSApp.isActive)
         stopSessionAutosaveTimer()
         // Terminate cleanly on the next runloop tick so the socket reply for
         // app.restart can flush before the process goes away.
@@ -3991,20 +3993,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Passed to a relaunch whose no-resume marker could not be written.
     static let restartNoResumeArgument = "--c11-restart-no-resume"
 
-    private func scheduleSelfRelaunchAfterExit(noResume: Bool = false) {
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let bundlePath = Bundle.main.bundlePath
+    private func scheduleSelfRelaunchAfterExit(noResume: Bool = false, inBackground: Bool = false) {
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = ["-c", Self.selfRelaunchScript(
+            pid: ProcessInfo.processInfo.processIdentifier,
+            bundlePath: Bundle.main.bundlePath,
+            noResume: noResume,
+            inBackground: inBackground
+        )]
+        try? helper.run()
+    }
+
+    /// The relaunch helper's shell line. `inBackground` relaunches with
+    /// `open -g`, so the new c11 does not come in front of the operator's app.
+    static func selfRelaunchScript(pid: Int32, bundlePath: String, noResume: Bool, inBackground: Bool) -> String {
         // Single-quote the bundle path for the shell; bundle paths never
         // contain single quotes in practice, but quote defensively.
         let quoted = "'" + bundlePath.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        helper.arguments = [
-            "-c",
-            "while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n \(quoted)"
-                + (noResume ? " --args \(Self.restartNoResumeArgument)" : "")
-        ]
-        try? helper.run()
+        return "while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n"
+            + (inBackground ? " -g" : "") + " \(quoted)"
+            + (noResume ? " --args \(restartNoResumeArgument)" : "")
     }
 
     func configure(workspaceManager: WorkspaceManager, notificationStore: TerminalNotificationStore, sidebarState: SidebarState) {
@@ -9202,6 +9211,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// set and hasn't already seen the onboarding sheet, show it over the
     /// frontmost window. Consent-gated; the sheet never writes without an
     /// explicit click.
+    /// C11-724: a socket caller that reports an activation (the test hooks
+    /// `app.simulate_active`, `simulate_app_active`) never raises the skills
+    /// window; it waits for the operator's own next activation.
+    static func offersSkillsOnboardingOnActivation(underXCTest: Bool) -> Bool {
+        !underXCTest && !TerminalController.shouldSuppressSocketCommandActivation()
+    }
+
     func presentAgentSkillsOnboardingIfNeeded() {
         guard AgentSkillsOnboarding.shouldPresent() else { return }
         presentAgentSkillsOnboarding()
@@ -9938,9 +9954,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         showFallbackSettingsWindow: @MainActor (SettingsNavigationTarget?) -> Void = { target in
             SettingsWindowController.shared.show(navigationTarget: target)
         },
-        activateApplication: @MainActor () -> Void = {
-            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-        }
+        activateApplication: @MainActor () -> Void = { C11AppActivation.activateApp() }
     ) {
 #if DEBUG
         dlog("settings.open.present path=customWindowDirect")

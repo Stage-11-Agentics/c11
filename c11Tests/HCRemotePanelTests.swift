@@ -1151,6 +1151,15 @@ final class HCRemoteDoorbellTests: XCTestCase {
         return (workspace, panel, session)
     }
 
+    /// C11-727: a linked machine's terminal runs on another machine, so a c11
+    /// link it prints follows only on Cmd-click; a terminal here does not.
+    func testALinkedMachinesTerminalRunsOnAnotherMachine() throws {
+        let local = Workspace()
+        XCTAssertFalse(local.terminalRunsOnAnotherMachine(try XCTUnwrap(local.focusedPanelId)))
+        let (workspace, panel, _) = try remotePanel(record(zsh))
+        XCTAssertTrue(workspace.terminalRunsOnAnotherMachine(panel))
+    }
+
     private func gate(_ workspace: Workspace, _ panel: UUID,
                       becomes expected: (Bool, MailboxStdinBuffer.PromptGate)) async -> Bool {
         let deadline = Date().addingTimeInterval(10)

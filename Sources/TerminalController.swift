@@ -303,6 +303,26 @@ final class SocketCommandContext: @unchecked Sendable {
 
 /// Unix socket-based controller for programmatic terminal control
 /// Allows automated testing and external control of terminal tabs
+/// The one way c11 brings itself in front of the operator's other apps on the
+/// paths a socket request can reach. A seam: tests count calls instead of
+/// activating the test process.
+@MainActor
+enum C11AppActivation {
+    static var activateApp: @MainActor () -> Void = {
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+    }
+}
+
+/// C11-724: windows a socket request opens. They never activate c11 or take
+/// the key window; only `focus_window` and `window.focus` bring c11 forward.
+/// A seam: tests watch it instead of opening the Settings window.
+@MainActor
+enum SocketWindowPresenter {
+    static var showSettings: @MainActor (SettingsNavigationTarget?) -> Void = {
+        SettingsWindowController.shared.showWithoutTakingFocus(navigationTarget: $0)
+    }
+}
+
 @MainActor
 class TerminalController {
     struct SocketListenerHealth: Sendable {
@@ -542,7 +562,9 @@ class TerminalController {
 
     /// These commands explicitly move focus to a window. Other socket focus
     /// intents may change c11's selected surface or workspace, but must not
-    /// activate the app or raise a window as a side effect.
+    /// activate the app or raise a window as a side effect. A handler that
+    /// opens a window after an async hop (the request scope is gone by then)
+    /// opens it through `SocketWindowPresenter` (C11-724).
     nonisolated private static let socketWindowActivationIntentMethods: Set<String> = [
         "focus_window",
         "window.focus"

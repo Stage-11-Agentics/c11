@@ -312,17 +312,25 @@ final class BrowserExternalOpenGateTests: XCTestCase {
         XCTAssertEqual(systemOpened, [])
     }
 
-    /// Agent and omnibar navigation name the URL themselves: unchanged.
+    /// Agent and omnibar navigation name the URL themselves: no prompt. An
+    /// agent's opens behind the front app (C11-724).
     func testAgentNavigateToAppLinkStillOpensWithoutPrompt() {
         var systemOpened: [URL] = []
+        var openedBehind: [URL] = []
         let saved = BrowserExternalOpenGate.systemOpen
+        let savedBehind = BrowserExternalOpenGate.systemOpenInBackground
         BrowserExternalOpenGate.systemOpen = { systemOpened.append($0); return true }
-        defer { BrowserExternalOpenGate.systemOpen = saved }
+        BrowserExternalOpenGate.systemOpenInBackground = { openedBehind.append($0); return true }
+        defer {
+            BrowserExternalOpenGate.systemOpen = saved
+            BrowserExternalOpenGate.systemOpenInBackground = savedBehind
+        }
 
         let panel = BrowserPanel(workspaceId: UUID())
         defer { panel.close() }
         XCTAssertEqual(panel.navigate(to: vnc), .proceeded)
-        XCTAssertEqual(systemOpened, [vnc])
+        XCTAssertEqual(systemOpened, [])
+        XCTAssertEqual(openedBehind, [vnc])
         XCTAssertNil(panel.externalOpenGate.pending)
     }
 

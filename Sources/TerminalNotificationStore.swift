@@ -1747,7 +1747,10 @@ final class TerminalNotificationStore: ObservableObject {
         alert.messageText = String(localized: "dialog.enableNotifications.title", defaultValue: "Enable Notifications for c11")
         alert.informativeText = String(localized: "dialog.enableNotifications.message", defaultValue: "Notifications are off for c11. Enable them in System Settings so c11 can ring you when an area needs attention.")
         alert.addButton(withTitle: String(localized: "dialog.enableNotifications.openSettings", defaultValue: "Open Settings"))
-        alert.addButton(withTitle: String(localized: "dialog.enableNotifications.notNow", defaultValue: "Not Now"))
+        let notNowButton = alert.addButton(withTitle: String(localized: "dialog.enableNotifications.notNow", defaultValue: "Not Now"))
+        // C11-724: an agent's notification can raise this over the window the
+        // operator is typing in; Return and Escape answer Not Now.
+        browserMakeCancelTheDefaultButton(of: alert, cancel: notNowButton)
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn else {
                 return

@@ -12113,6 +12113,13 @@ final class Workspace: Identifiable, ObservableObject {
         hcRemoteStatusBindings[panelId] != nil || (panels[panelId] as? TerminalPanel)?.hcRemoteTarget != nil
     }
 
+    /// C11-727: a terminal whose program runs on another machine: a linked
+    /// machine's terminal or a `c11 ssh` session. A c11 link it prints
+    /// follows only on Cmd-click.
+    func terminalRunsOnAnotherMachine(_ panelId: UUID) -> Bool {
+        isRemoteTerminalPanel(panelId) || activeRemoteTerminalSurfaceIds.contains(panelId)
+    }
+
     private func noteCurrentDirectorySource(panelId: UUID) {
         let remote = isRemoteTerminalPanel(panelId)
         if currentDirectoryIsRemoteReport != remote { currentDirectoryIsRemoteReport = remote }

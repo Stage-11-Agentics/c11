@@ -187,6 +187,48 @@ final class PanelLinkPolicyTests: XCTestCase {
         }
     }
 
+    // C11-727: in a terminal on another machine, a plain click on a c11 link
+    // is a click on text, captured or not, and a Cmd-click still follows it.
+    // Where the terminal runs is asked only for a plain press on a c11 link.
+    func testOnlyCmdClickFollowsAC11LinkPrintedOnAnotherMachine() {
+        let origin = CGPoint(x: 40, y: 12)
+        let link = "c11://panel/\(id)"
+        var asked = 0
+        let elsewhere: () -> Bool = { asked += 1; return false }
+        func press(_ modifiers: NSEvent.ModifierFlags, captured: Bool, href: String? = link,
+                   follows: @escaping () -> Bool) -> PanelLinkPress? {
+            PanelLinkPress.begin(modifiers: modifiers, startsClickSequence: true, at: origin,
+                                 mouseCaptured: { captured }, hrefAtPointer: { href }, plainClickFollows: follows)
+        }
+        for modifiers: NSEvent.ModifierFlags in [[], .capsLock] {
+            for captured in [false, true] {
+                XCTAssertNil(press(modifiers, captured: captured, follows: elsewhere),
+                             "a plain click followed a link from another machine (\(modifiers), captured \(captured))")
+            }
+        }
+        XCTAssertEqual(asked, 4)
+        // A Cmd-click under capture is held and navigates when released on its link.
+        let held = press(.command, captured: true, follows: elsewhere)
+        XCTAssertEqual(held, .held(CapturedPanelLinkClick(href: link, origin: origin)))
+        if case .held(let click) = held {
+            XCTAssertEqual(click.finish(hrefAtPointer: { link }), link)
+        }
+        // Without capture a Cmd-click is Ghostty's own link path, which follows
+        // a native click as before.
+        XCTAssertNil(press(.command, captured: false, follows: elsewhere))
+        XCTAssertNil(TerminalPanelLinkPolicy(isNativeClick: true, isSocketCommand: false,
+                                             isKeyWindow: true, isVisible: true).refusalReason)
+        // Text and other links never ask.
+        XCTAssertNil(press([], captured: false, href: "https://example.com", follows: elsewhere))
+        XCTAssertNil(press([], captured: false, href: nil, follows: elsewhere))
+        XCTAssertEqual(asked, 4, "a Cmd-click, text or an https link asked where the terminal runs")
+        // On this Mac a plain click is held as before.
+        XCTAssertEqual(press([], captured: false, follows: { true }),
+                       .heldPlain(CapturedPanelLinkClick(href: link, origin: origin)))
+        XCTAssertEqual(press([], captured: true, follows: { true }),
+                       .held(CapturedPanelLinkClick(href: link, origin: origin)))
+    }
+
     // C11H-427: the wait, and what counts as a double click, follow Ghostty's
     // own click-repeat-interval, not AppKit's.
     func testClickSequenceFollowsGhosttysRepeatInterval() {

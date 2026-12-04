@@ -322,7 +322,8 @@ selected workspace, so it is gated on native operator input:
   `operator_activation_required`.
 - Terminals act only on a native Cmd-click on a bare `c11://` URL (Ghostty's
   `link-url` matcher, pinned in the Ghostty fork) or an OSC 8 link, or the
-  plain click on an OSC 8 link below, in a key, visible window. The OSC 8 label is untrusted: the Cmd-hover preview shows
+  plain click on an OSC 8 link in a terminal on this Mac below, in a key,
+  visible window. The OSC 8 label is untrusted: the Cmd-hover preview shows
   the destination's live panel title and workspace, never the label. A
   malformed `c11:` string is consumed so it never reaches Ghostty's external
   opener. Since 1.7.9 (C11-533), a Cmd-click refused only because its window
@@ -330,12 +331,14 @@ selected workspace, so it is gated on native operator input:
   nothing about the target; it is still refused and logged.
 - While the program in a terminal holds the mouse (Claude Code fullscreen),
   Ghostty resolves no links, so c11 reads the cell's OSC 8 target itself: a
-  native plain or Cmd click on an OSC 8 `c11:` link navigates through the same
-  policy and log (`captured_click`) and never reaches the program (C11H-325).
+  native Cmd click on an OSC 8 `c11:` link, or a plain one in a terminal on
+  this Mac, navigates through the same policy and log (`captured_click`) and
+  never reaches the program (C11H-325).
   A drag, or a release off the link, hands the press to the program; other
   schemes are untouched.
 - Since 2.0.1 (C11H-427) a plain click on an OSC 8 `c11:` or `c11h:` link
-  also navigates with the mouse uncaptured, in a plain shell. The press is
+  printed by a terminal on this Mac also navigates with the mouse
+  uncaptured, in a plain shell. The press is
   held back from Ghostty as under capture, and the open is decided at the
   real mouse-up by the same policy (native event, key window, visible view)
   and logged (`plain_click`). It waits Ghostty's `click-repeat-interval`
@@ -352,10 +355,14 @@ selected workspace, so it is gated on native operator input:
 - **Posture moved in 2.0.1:** a plain click, captured or not, follows an
   OSC 8 link whose label the printing program chooses; the Cmd-hover
   preview still shows the true destination. Before 2.0.1 a plain click
-  opened one only while a program held the mouse. The click still grants
-  navigation only (next bullets): it selects an existing panel or
-  workspace that resolves in live inventory, nothing else, and every
-  activation is logged.
+  opened one only while a program held the mouse. Since C11-727 that holds
+  only for a terminal whose program runs on this Mac: in a linked machine's
+  terminal or a `c11 ssh` session a plain click on a `c11:` link is a click
+  on text, and only a Cmd-click, which previews the true destination first,
+  follows it. A terminal c11 cannot place counts as another machine's. The
+  click still grants navigation only (next bullets): it selects an existing
+  panel or workspace that resolves in live inventory, nothing else, and
+  every activation is logged.
 - The parser accepts only the exact canonical spelling (at most 128 bytes,
   a UUID path, no user, port, query or fragment). Unknown, stale or malformed
   targets resolve nothing and show a non-modal notice (a sidebar status
@@ -400,10 +407,11 @@ being dropped silently. Since 1.7.9 (C11-567) the gate and the editor both
 key an IPv6 origin in brackets (`http://[::1]:8080`). A line an earlier build
 saved unbracketed (`http://::1:8080 vnc`) no longer matches, so that site
 prompts again, and the editor marks the line invalid until it is removed; it is
-not migrated, because `::1:8080` also parses as an IPv6 address. Only `mailto:` opens without a prompt.
+not migrated, because `::1:8080` also parses as an IPv6 address. Only `mailto:` opens without a prompt, and only right after the operator's input on the page (C11-725).
 Socket and omnibar navigation (`browser open|goto`, typed URLs) still open app
 links directly: that is the socket caller's or operator's own choice, within the
-existing socket trust boundary.
+existing socket trust boundary. Only a typed one opens in front; a socket
+caller's, a layout's or a restored panel's opens behind the front app (C11-724).
 
 Local-file and profile isolation (1.6):
 
@@ -434,11 +442,14 @@ added to the allowlist. An unattended app therefore cannot be walked
 into an `http://` allowlist entry by a page that raises a prompt
 nobody can answer.
 
-Page guards (2.0, C11H-377). JavaScript dialogs, downloads and scripted
-pop-up windows are gated on the operator. Operator input means a real key or
-mouse event AppKit delivered to that page's web view; a page's own `click()`
-or `dispatchEvent` never reaches AppKit, so it never counts as input. One
-gate per panel, shared with its popups, decides:
+Page guards (2.0, C11H-377). JavaScript dialogs, downloads, pop-up windows
+and new panels are gated on the operator, so a page opens nothing that takes
+the operator's focus without the operator's own input; the plain-HTTP and
+app-link prompts a page can raise answer Cancel to Return and Escape.
+Operator input means a real key or mouse event AppKit delivered to that
+page's web view; a page's own `click()` or `dispatchEvent` never reaches
+AppKit, so it never counts as input. One gate per panel, shared with its
+popups, decides:
 
 - **JavaScript dialogs.** `alert`, `confirm` and `prompt` show at once only
   while the page is on screen and the operator is with it: the page holds
@@ -458,6 +469,17 @@ gate per panel, shared with its popups, decides:
 - **Popups.** A scripted `window.open` opens a window only within five
   seconds of the operator's input on that page while it is on screen. A
   refused popup does not fall back to a new panel.
+- **New panels (C11-725).** Every new panel or window a page opens passes
+  the same rule: a `target=_blank` link, a click the page reports with Cmd or
+  the middle button, a form aimed at a new window, any navigation with no
+  target frame, and a popup's link into its opener's workspace. WebKit
+  reports a page's own `click()` as a link activation, so the navigation type
+  never counts as input. A refused one opens nothing, shows the pop-up
+  notice, and raises no plain-HTTP prompt. The operator's own click,
+  Cmd-click or middle-click opens as before. A `mailto:` link opens without
+  a prompt only right after the operator's input on the page; otherwise it
+  asks like any other app link. The plain-HTTP prompt a page can raise
+  answers Cancel to Return and Escape; its other buttons need a click.
 - **Focus tracking.** Address-bar focus restore runs in the isolated
   `c11-focus` content world in every frame. Page scripts cannot see it or
   reach its `c11FocusState` handler, which accepts only messages from that
@@ -584,6 +606,7 @@ Sources/GhosttyTerminalView.swift                      (terminal link press, hol
 Sources/Panels/BrowserPageGuards.swift:13-31           (operator activation windows)
 Sources/Panels/BrowserPageGuards.swift:43-112          (download policy; downloads cancelled and removed on close)
 Sources/Panels/BrowserPageGuards.swift:116-129         (popup policy)
+Sources/Panels/BrowserPageGuards.swift:131-140         (new-panel policy: the popup rule for every panel a page opens)
 Sources/Panels/BrowserPageGuards.swift:133-314         (JS dialog policy, rate limit and gate)
 Sources/Panels/BrowserPageGuards.swift:323-458         (c11-focus world, c11FocusState handler)
 Sources/Panels/BrowserPageGuards.swift:471             (script message handler lease)
@@ -591,7 +614,11 @@ Sources/Panels/BrowserPanel.swift:2823                 (a replaced web view's wa
 Sources/Panels/BrowserPanel.swift:3367                 (focus tracking installed in every browser configuration)
 Sources/Panels/BrowserPanel.swift:7974                 (download decision)
 Sources/Panels/BrowserPanel.swift:8041                 (JS dialogs through the gate)
-Sources/Panels/BrowserPanel.swift:8113                 (scripted popups need operator input)
+Sources/Panels/BrowserPanel.swift:3492-3497            (one operator gate for popups and new panels; refusal shows the notice)
+Sources/Panels/BrowserPanel.swift:7905-7916            (no-target-frame and new-panel navigations through the gate)
+Sources/Panels/BrowserPanel.swift:8201                 (popups and the new-panel fallback need operator input)
+Sources/Panels/BrowserPanel.swift:1475                 (plain-HTTP and app-link prompts: Return and Escape cancel)
+Sources/Panels/BrowserPopupWindowController.swift:513,666 (a popup's own popups, opener-panel links and no-target navigations through the gate)
 Sources/Panels/BrowserPanel.swift:53-68                (c11 ssh broker credential)
 Sources/Panels/BrowserPanel.swift:81-190               (c11 ssh routing; favicon route and redirect guard)
 Sources/Panels/BrowserPanel.swift:197                  (load gate: waits for broker endpoint and loopback list)
@@ -931,8 +958,8 @@ Evidence:
 ```
 Resources/Info.plist:44-47                             (usage descriptions)
 c11.entitlements                                       (device.camera, device.audio-input)
-Sources/Panels/BrowserPanel.swift:8178-8187            (media capture: .prompt, a linked machine's viewer .deny)
-Sources/Panels/BrowserPopupWindowController.swift:625-633 (the same for popups)
+Sources/Panels/BrowserPanel.swift:8261-8269            (media capture: .prompt, a linked machine's viewer .deny)
+Sources/Panels/BrowserPopupWindowController.swift:638-645 (the same for popups)
 ```
 
 ---
@@ -1201,7 +1228,14 @@ Changes to what reaches the socket and agents in 1.0:
   `input-state` reports the prompt state and draft length, never draft
   text.
 - Socket callers can no longer change the operator's selected workspace
-  (`workspace_switch_blocked`), a close that names one window and a
+  (`workspace_switch_blocked`), only explicit window-focus requests
+  (`focus_window`, `window.focus`) activate c11 or raise a window (C11-724:
+  `settings.open` and `feedback.open` open their window without activating
+  c11 or taking the key window, and ignore `activate`; `app.restart` asked
+  for while another app is in front relaunches behind it; an app link a
+  socket caller names opens behind the front app; a socket-reported
+  activation raises no onboarding window), a close that names one window
+  and a
   workspace in another returns `not_found` instead of closing it, and
   near-miss routing keys (`surfaceId`) return
   `invalid_params` instead of falling back to the focused target.
@@ -1712,7 +1746,7 @@ Sources/Panels/BrowserPanel.swift:3842-3867            (own-address list install
 Sources/Panels/BrowserPanel.swift:4612-4613            (no favicon fetch for a fenced viewer)
 Sources/Panels/BrowserPanel.swift:5137-5148            (c11-show addresses never searched)
 Sources/Panels/BrowserPanel.swift:7783-7799            (navigation and redirect rule; script per main-frame document)
-Sources/Panels/BrowserPanel.swift:8079-8086            (popup rule)
+Sources/Panels/BrowserPanel.swift:8161-8168            (popup rule)
 Sources/Show/ShowViewers.swift:996-1036                (operator link from a linked machine's markdown: rule, refusals, focus)
 Sources/Show/ShowViewers.swift:1061-1077               (menu items and drag sources a fence refuses)
 Sources/Show/ShowViewers.swift:451                     (a show whose record cannot be kept closes its viewer)

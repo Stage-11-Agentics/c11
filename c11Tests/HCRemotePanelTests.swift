@@ -188,7 +188,7 @@ final class HCRemotePanelTests: XCTestCase {
                     composerReads.append(receipt.revision)
                     return mailbox.ownsTerminal
                 })) }
-            await fulfillment(of: [checking], timeout: 3)
+            await fulfillment(of: [checking], timeout: 10)
             XCTAssertEqual(wire.bytes, expectedBytes + payload, "the body is already out, with no Return")
             let churn = Task {
                 if close {
@@ -203,7 +203,7 @@ final class HCRemotePanelTests: XCTestCase {
                     }
                 }
             }
-            await fulfillment(of: [pending], timeout: 3)
+            await fulfillment(of: [pending], timeout: 10)
             observation.cancel()
             // Re-publish the held pending snapshot synchronously through the
             // real session, then drain its coalesced status observation.
@@ -580,7 +580,8 @@ extension HCRemoteLinkTests {
                     return snapshot.machines.isEmpty
                 }
                 var current = await s.snapshot()
-                for _ in 0..<200 where !settled(current) {
+                let deadline = Date().addingTimeInterval(10)
+                while !settled(current), Date() < deadline {
                     try await Task.sleep(nanoseconds: 10_000_000)
                     current = await s.snapshot()
                 }
@@ -984,7 +985,7 @@ final class HCRemoteLinkTests: XCTestCase {
         _ = NSApplication.shared
         let resetGhostty = GhosttyApp.installConfigFreeFixtureForTesting()
         defer { resetGhostty() }
-        func until(_ seconds: Double = 5, _ condition: @MainActor () -> Bool) async -> Bool {
+        func until(_ seconds: Double = 10, _ condition: @MainActor () -> Bool) async -> Bool {
             let deadline = Date().addingTimeInterval(seconds)
             while Date() < deadline { if condition() { return true }; try? await Task.sleep(nanoseconds: 20_000_000) }
             return condition()
@@ -1079,11 +1080,12 @@ final class HCRemoteChipTests: XCTestCase {
     }
 
     private func placement(_ workspace: Workspace, _ panel: UUID, becomes expected: SessionPlacement?) async -> Bool {
-        for _ in 0..<200 {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
             if workspace.sessionPlacements[panel] == expected { return true }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        return false
+        return workspace.sessionPlacements[panel] == expected
     }
 
     /// A restored Studio panel whose line is down binds on its known key and
@@ -1151,12 +1153,14 @@ final class HCRemoteDoorbellTests: XCTestCase {
 
     private func gate(_ workspace: Workspace, _ panel: UUID,
                       becomes expected: (Bool, MailboxStdinBuffer.PromptGate)) async -> Bool {
-        for _ in 0..<200 {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
             if let state = workspace.mailboxDoorbellGateState(surfaceId: panel),
                state.ownsTerminal == expected.0, state.promptGate == expected.1 { return true }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        return false
+        let state = workspace.mailboxDoorbellGateState(surfaceId: panel)
+        return state?.ownsTerminal == expected.0 && state?.promptGate == expected.1
     }
 
     func testOwnershipComesFromThatMachinesForegroundNeverLocalState() {
@@ -1184,7 +1188,8 @@ final class HCRemoteDoorbellTests: XCTestCase {
     func testARemoteAgentJoinsTheFleetSweep() async throws {
         let (workspace, panel, _) = try remotePanel(record(claude, status: "idle"))
         var kind: String?
-        for _ in 0..<200 where kind == nil {
+        let deadline = Date().addingTimeInterval(10)
+        while kind == nil, Date() < deadline {
             kind = AgentDetector.shared.remoteKindForTesting(workspaceId: workspace.id, panelId: panel)
             if kind == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
         }
@@ -1205,7 +1210,8 @@ final class HCRemoteDoorbellTests: XCTestCase {
         // Wait until hc's report has reached the workspace, so the check below
         // reads the remote decision and not the state before any report.
         var applied = false
-        for _ in 0..<200 where !applied {
+        let deadline = Date().addingTimeInterval(10)
+        while !applied, Date() < deadline {
             applied = workspace.hcRemoteForeground[panel]?.name == "zsh" && workspace.hcRemoteAgentOwnsTerminal[panel] != nil
             if !applied { try? await Task.sleep(nanoseconds: 10_000_000) }
         }
@@ -1427,7 +1433,7 @@ final class HCLocalDoorbellSeedTests: XCTestCase {
         flag.canonical = false
         let retried = expectation(description: "the tracker's first retry")
         DispatchQueue.main.asyncAfter(deadline: .now() + HCLocalOwnershipTracker.retryDelays[0] + 0.5) { retried.fulfill() }
-        wait(for: [retried], timeout: 5)
+        wait(for: [retried], timeout: 10)
         XCTAssertFalse(workspace.hasPendingCarriedMailboxClaim(surfaceId: panel),
                        "confirmed ownership runs the waiting claim with no other event")
     }
@@ -1668,7 +1674,8 @@ private final class LinkReports: @unchecked Sendable {
     func add(_ outcome: HCInputOutcome) { lock.lock(); outcomes.append(outcome); lock.unlock() }
     var all: [HCInputOutcome] { lock.lock(); defer { lock.unlock() }; return outcomes }
     func wait(count: Int) async -> [HCInputOutcome] {
-        for _ in 0..<200 where all.count < count { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let deadline = Date().addingTimeInterval(10)
+        while all.count < count, Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
         return all
     }
 }
@@ -1978,11 +1985,12 @@ final class CodexTurnSignalTests: XCTestCase {
     }
 
     private func settle(_ until: () -> Bool) async -> Bool {
-        for _ in 0..<200 {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
             if until() { return true }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        return false
+        return until()
     }
 
     /// hc stuck on Codex's `working` holds the mail; Codex's turn end,
@@ -2653,8 +2661,9 @@ final class HCLiveAgentResumeTests: XCTestCase {
         let runtime = HCPanelSession(identity: HCPanelIdentity(panelID: panel, key: key), session: session)
         workspace.followHCRemoteStatus(panelID: panel, target: HCRemoteTarget(machine: "studio"), runtime: runtime)
         runtime.publish(.live(record(foreground)))
-        for _ in 0..<200 where workspace.hcRemoteForeground[panel]?.name != foreground.name
-            || workspace.hcRemoteAgentOwnsTerminal[panel] == nil {
+        let deadline = Date().addingTimeInterval(10)
+        while workspace.hcRemoteForeground[panel]?.name != foreground.name
+            || workspace.hcRemoteAgentOwnsTerminal[panel] == nil, Date() < deadline {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertEqual(workspace.hcRemoteForeground[panel]?.name, foreground.name, "hc's report never arrived")
@@ -2769,7 +2778,8 @@ final class HCLiveAgentResumeTests: XCTestCase {
         let revision = HCRevision(connectionGeneration: 1, sequence: 2)
         session.feed.publish(HCInventorySnapshot(readiness: .ready(revision), revision: revision,
                                                  records: [key: record(codex)], machines: ["studio": .connected]))
-        for _ in 0..<200 where workspace.hcLiveAgentKind(panelId: panel) == nil {
+        let deadline = Date().addingTimeInterval(10)
+        while workspace.hcLiveAgentKind(panelId: panel) == nil, Date() < deadline {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertEqual(workspace.hcLiveAgentKind(panelId: panel), "codex", "hc's codex report never arrived")
@@ -3359,6 +3369,19 @@ final class StopFailureDoorbellTests: XCTestCase {
         await settle { seat.workspace.hcRemoteForeground[seat.panel]?.cwd == "/work/\(seq)" }
     }
 
+    /// Returns once main has run every block queued on it before this call (`after` 0), or every look the workspace
+    /// scheduled on main for an earlier time: a marker on the same queue, due later, runs after them however
+    /// loaded the host.
+    private func mainQueueReached(after seconds: TimeInterval = 0) async {
+        await withCheckedContinuation { (reached: CheckedContinuation<Void, Never>) in
+            if seconds > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { reached.resume() }
+            } else {
+                DispatchQueue.main.async { reached.resume() }
+            }
+        }
+    }
+
     /// The incident's order: hc's word changes with the failure, then the
     /// relayed StopFailure closes the journal turn. Both agree the turn is
     /// over, so the held mail rings once, at the StopFailure.
@@ -3376,7 +3399,8 @@ final class StopFailureDoorbellTests: XCTestCase {
         let seen = await hcWordLanded(seat, seq: 2)
         XCTAssertTrue(seen, "hc's error reached the workspace")
         XCTAssertEqual(seat.workspace.hcRemoteAgentOwnsTerminal[seat.panel], true)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        // hc's word is applied, ring decision included, in one main-actor turn; anything it queued on main runs first.
+        await mainQueueReached()
         XCTAssertEqual(seat.rings, 0, "hc's error alone is not a turn end while the journal shows the turn")
 
         try hook(seat, "stop-failure", remote: true)
@@ -3419,7 +3443,7 @@ final class StopFailureDoorbellTests: XCTestCase {
         try hook(seat, "stop", remote: true)
         XCTAssertEqual(seat.journal?.phase, .idle, "the nested run's Stop closed the journal turn")
         XCTAssertEqual(seat.rechecks.filter { $0 == "journal_turn_closed" }.count, 1)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await mainQueueReached()
         XCTAssertEqual(seat.rings, 0, "hc still reads working: no ring into the parent's turn")
 
         session.feed.publish(snapshot(2, remoteRecord("idle", seq: 2)))
@@ -3438,7 +3462,8 @@ final class StopFailureDoorbellTests: XCTestCase {
         try hook(seat, "stop", remote: true)
         XCTAssertEqual(seat.journal?.phase, .idle)
         seat.workspace.recheckMailboxDoorbellAfterOpenCodeRouteBound(surfaceId: seat.panel)
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        // The look is due on main `shortRecheck` from now; a marker due after it has seen it run.
+        await mainQueueReached(after: MailboxDoorbellSequence.shortRecheck + 0.2)
         XCTAssertEqual(gate(seat), .closed, "hc still says working: closed, not unknown")
         XCTAssertEqual(seat.rings, 0, "the scheduled look types nothing into the parent")
         XCTAssertEqual(seat.workspace.mailboxWaitByPanel[seat.panel]?.code, "core_working")
@@ -3531,6 +3556,29 @@ final class WindowVisibilityGateTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    /// Runs the main run loop until `condition` holds (10 s backstop).
+    private func spin(until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline { spin(0.01) }
+        return condition()
+    }
+
+    private final class Fires: @unchecked Sendable { var count = 0 }
+
+    /// Runs the main run loop until a probe timer of `interval`, started now, has fired twice, then until main has
+    /// run what those turns queued. A clock left ticking at that interval, started earlier, has ticked by then,
+    /// however loaded the host.
+    private func spinTwoTicks(of interval: TimeInterval) {
+        let fires = Fires()
+        let probe = Timer(timeInterval: interval, repeats: true) { _ in fires.count += 1 }
+        RunLoop.main.add(probe, forMode: .common)
+        defer { probe.invalidate() }
+        XCTAssertTrue(spin(until: { fires.count >= 2 }), "the probe timer fired")
+        let drained = expectation(description: "main ran what the ticks queued")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 10)
+    }
+
     func testAHiddenWindowStopsTheMarkClockAndShowingItCatchesUpOnce() {
         let clock = BonsplitActivityAnimationClock.shared
         let gate = WindowVisibilityGate.shared
@@ -3542,20 +3590,19 @@ final class WindowVisibilityGateTests: XCTestCase {
         }
         gate.apply(anyVisible: true)
         XCTAssertTrue(clock.isTicking)
-        spin(0.5)
-        XCTAssertGreaterThanOrEqual(ticks, 2, "a visible window ticks at 5 Hz")
+        let shown = ticks
+        XCTAssertTrue(spin(until: { ticks > shown }), "a visible window ticks")
 
         gate.apply(anyVisible: false)
         XCTAssertFalse(clock.isTicking, "no window visible: no timer")
         let atHide = ticks
-        spin(0.7)
+        spinTwoTicks(of: BonsplitActivityMarkAnimation.clockInterval)
         XCTAssertEqual(ticks, atHide, "a hidden window costs no ticks")
 
         gate.apply(anyVisible: true)
         XCTAssertEqual(ticks, atHide + 1, "showing a window publishes the current phase at once")
         XCTAssertTrue(clock.isTicking)
-        spin(0.5)
-        XCTAssertGreaterThan(ticks, atHide + 1, "and the clock runs again")
+        XCTAssertTrue(spin(until: { ticks > atHide + 1 }), "and the clock runs again")
     }
 
     func testAnotherAppActiveStopsTheMarkClockAndActivatingCatchesUpOnce() {
@@ -3570,7 +3617,7 @@ final class WindowVisibilityGateTests: XCTestCase {
         gate.apply(anyVisible: true, appActive: false)
         XCTAssertFalse(clock.isTicking, "another app active: the marks hold still")
         let atResign = ticks
-        spin(0.5)
+        spinTwoTicks(of: BonsplitActivityMarkAnimation.clockInterval)
         XCTAssertEqual(ticks, atResign)
         gate.apply(anyVisible: true, appActive: true)
         XCTAssertEqual(ticks, atResign + 1, "activating publishes the current phase at once")
@@ -3580,7 +3627,6 @@ final class WindowVisibilityGateTests: XCTestCase {
     /// C11H-278: the coarse decay clock (description ages, decay pills) runs
     /// nothing while no window is visible and catches up once on show.
     func testAHiddenWindowStopsTheDecayClockAndShowingItPublishesOnce() throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let decay = SidebarDecayClock(interval: 0.1)
         let gate = WindowVisibilityGate.shared
         var publishes = 0
@@ -3591,13 +3637,12 @@ final class WindowVisibilityGateTests: XCTestCase {
         }
         gate.apply(anyVisible: true, decayClock: decay)
         XCTAssertTrue(decay.isTicking)
-        spin(0.35)
-        XCTAssertGreaterThanOrEqual(publishes, 2, "a visible window ticks")
+        XCTAssertTrue(spin(until: { publishes >= 2 }), "a visible window ticks")
 
         gate.apply(anyVisible: false, decayClock: decay)
         XCTAssertFalse(decay.isTicking, "no window visible: no timer")
         let atHide = publishes
-        spin(0.35)
+        spinTwoTicks(of: 0.1)
         XCTAssertEqual(publishes, atHide, "a hidden window costs no ticks")
 
         gate.apply(anyVisible: true, decayClock: decay)
@@ -4191,7 +4236,7 @@ final class HCHeadlessDoorbellTests: XCTestCase {
         // Held in a box and let go inside the block, on main (`HCTeardownHold`).
         let hold = HCTeardownHold(seat)
         addTeardownBlock { @MainActor [hold] in
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(10)
             while hold.value?.workspace.mailboxHeadlessComposerReadInFlightForTesting == true, Date() < deadline {
                 try? await Task.sleep(nanoseconds: 5_000_000)
             }
@@ -4211,7 +4256,7 @@ final class HCHeadlessDoorbellTests: XCTestCase {
 
     private func until(_ what: String, _ done: @MainActor () -> Bool,
                        file: StaticString = #filePath, line: UInt = #line) async {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)
         while !done(), Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(done(), what, file: file, line: line)
     }
@@ -4222,7 +4267,9 @@ final class HCHeadlessDoorbellTests: XCTestCase {
                         file: StaticString = #filePath, line: UInt = #line) async {
         mail(seat, id + "1")
         await until("read once", { seat.reads >= 1 }, file: file, line: line)
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        // The read lands (its result kept, its look done) in the main-actor turn that ends it.
+        await until("the read landed", { !seat.workspace.mailboxHeadlessComposerReadInFlightForTesting },
+                    file: file, line: line)
         mail(seat, id + "2")
         await until("held as \(code)", { seat.wait == code }, file: file, line: line)
     }
@@ -4354,11 +4401,12 @@ final class HCRemoteFileDropTests: XCTestCase {
     }
 
     private func settle(_ e: Effects, records count: Int) async -> Bool {
-        for _ in 0..<200 {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
             if e.records.count >= count { return true }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        return false
+        return e.records.count >= count
     }
 
     func testAFileDraggedFromInsideC11OntoARemoteTerminalIsRefusedBeforeAnyRead() throws {

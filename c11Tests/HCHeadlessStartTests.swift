@@ -251,7 +251,7 @@ final class HCHeadlessLifecycleTests: XCTestCase {
 
     private func settle(_ seconds: Double = 0.3) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 3) async -> Bool {
+    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 10) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline { if condition() { return true }; try? await Task.sleep(nanoseconds: 20_000_000) }
         return condition()
@@ -953,7 +953,10 @@ final class HCHiddenHolderLossReplacementTests: XCTestCase {
     func testAHiddenPanelsHolderLostTerminalIsReplacedInItsShardWithoutBeingShown() async throws {
         _ = NSApplication.shared
         let home = URL(fileURLWithPath: "/Users/tester")      // as HCShardPoolTests: configuration paths only, nothing on disk
-        let fakes = (0...1).map { PoolShardFake(index: $0) }
+        // Each run's own core ids: the app's once-only resume memory is process-wide and keyed by terminal,
+        // so a repeated run must not hand out the keys an earlier run already resumed into.
+        let run = UUID().uuidString.prefix(8)
+        let fakes = (0...1).map { PoolShardFake(index: $0, coreID: "core-\($0)-\(run)") }
         let shards = try fakes.map { fake in
             HCShard(index: fake.index, configuration: try HCLaunchPolicy.configuration(home: home, tag: nil, shard: fake.index,
                 inherited: [:]), session: fake, intents: nil)
@@ -979,7 +982,7 @@ final class HCHiddenHolderLossReplacementTests: XCTestCase {
         panel.surface.setHeadlessBridgeForTesting(headless)
         panel.surface.setLaunchSpecForTesting(launch)
         guard case .live(let first) = runtime.lifecycle else { return XCTFail("live after creation: \(runtime.lifecycle)") }
-        XCTAssertEqual(first.key.owningCoreID, "core-1")
+        XCTAssertEqual(first.key.owningCoreID, fakes[1].coreID)
 
         // The shard's holder dies: hc's event reaches the panel through the pool, with no socket call.
         fakes[1].finish(first.key, reason: "holder_lost")
@@ -997,7 +1000,7 @@ final class HCHiddenHolderLossReplacementTests: XCTestCase {
         XCTAssertEqual(fakes[1].creates, 2, "one replacement, in the shard that lost its holder")
         XCTAssertEqual(fakes[0].creates, 0, "never shard 0")
         guard case .live(let replacement) = runtime.lifecycle else { return XCTFail("replaced: \(runtime.lifecycle)") }
-        XCTAssertEqual(replacement.key.owningCoreID, "core-1")
+        XCTAssertEqual(replacement.key.owningCoreID, fakes[1].coreID)
         XCTAssertNotEqual(replacement.key, first.key)
 
         // C11H-167: the conversation resume reaches the headless replacement at once. A headless terminal never
@@ -1234,7 +1237,7 @@ final class HCHiddenHolderLossReplacementTests: XCTestCase {
         XCTAssertEqual(shard.writers.last?.received, Data())
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 3) async -> Bool {
+    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 10) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline { if condition() { return true }; try? await Task.sleep(nanoseconds: 20_000_000) }
         return condition()
@@ -1549,7 +1552,7 @@ final class HCHostEndRecoveryTests: XCTestCase {
 
         rig.fakes[1].listCreatesAfter = 1_000
         rig.panel.startNewShellAfterEnd()
-        let failed = await waitUntil({ rig.panel.hcNewShellFailure != nil }, 5)
+        let failed = await waitUntil { rig.panel.hcNewShellFailure != nil }
         XCTAssertTrue(failed, "an unlisted creation is not a shell yet: \(rig.runtime.lifecycle)")
         XCTAssertEqual(rig.panel.hcEndedNotice, notice)
         XCTAssertEqual(rig.fakes[1].creates, 2, "the creation went out")
@@ -2279,7 +2282,9 @@ final class HCHostEndRecoveryTests: XCTestCase {
         let end = HCEndEvidence(id: UUID(), key: rig.first, revision: HCRevision(connectionGeneration: 1, sequence: 902),
                                 kind: .finished, hcReason: "exited", exitSignal: SIGTERM)
         XCTAssertTrue(rig.workspace.keepPanelAfterOutsideSignal(panelId: rig.panel.id, evidence: end, lastLive: nil))
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        // The check has reached the disk and is held there.
+        let held = await waitUntil { gate.hasWaiter }
+        XCTAssertTrue(held, "the transcript check reached the disk")
         XCTAssertEqual(rig.panel.hcHostEnd?.phase, .deciding, "held while the check runs")
         XCTAssertEqual(rig.panel.hcHostEnd?.offersResume, false, "the banner, strip and restore run offer nothing yet")
         XCTAssertEqual(rig.panel.hcHostEnd?.recordState, "pending")
@@ -2410,15 +2415,27 @@ final class HCHostEndRecoveryTests: XCTestCase {
         let rig = try await rig(onDisk: true)
         defer { Task { @MainActor in await cleanUp(rig) } }
         rig.fakes[1].finish(rig.first, reason: "holder_lost")
-        let replaced = await waitUntil { rig.fakes[1].creates == 2 }
-        XCTAssertTrue(replaced)
+        // The fresh terminal is bound to the panel, not only created in the core.
+        let replaced = await waitUntil {
+            guard rig.fakes[1].creates == 2, case .live(let record) = rig.runtime.lifecycle else { return false }
+            return record.key != rig.first
+        }
+        XCTAssertTrue(replaced, "\(rig.runtime.lifecycle)")
         guard case .live(let fresh) = rig.runtime.lifecycle else { return XCTFail("\(rig.runtime.lifecycle)") }
         rig.fakes[1].setAgent(fresh.key, status: "idle")
         let seen = await waitUntil { rig.workspace.hcLiveAgentKind(panelId: rig.panel.id) != nil }
         XCTAssertTrue(seen)
         rig.workspace.updatePanelShellActivityState(panelId: rig.panel.id, state: .promptIdle)
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual(rig.fakes[1].writers.last?.received, Data(), "nothing typed into the running agent")
+        // The recovery has settled: no resume is left to type, and the end says why.
+        let settled = await waitUntil {
+            guard rig.panel.pendingHCConversationRecovery == nil, let phase = rig.panel.hcHostEnd?.phase else { return false }
+            return ![.deciding, .queued, .starting, .resuming].contains(phase)
+        }
+        XCTAssertTrue(settled, "\(String(describing: rig.panel.hcHostEnd))")
+        guard case .kept = rig.panel.hcHostEnd?.phase else {
+            return XCTFail("the running agent holds the resume: \(String(describing: rig.panel.hcHostEnd))")
+        }
+        XCTAssertTrue(rig.fakes[1].writers.allSatisfy { $0.received.isEmpty }, "nothing typed into the running agent")
     }
 
     // MARK: C11H-203, the re-review's findings
@@ -2652,7 +2669,7 @@ final class HCHostEndRecoveryTests: XCTestCase {
         XCTAssertEqual(rig.fakes[1].creates, 2)
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 5) async -> Bool {
+    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 10) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline { if condition() { return true }; try? await Task.sleep(nanoseconds: 20_000_000) }
         return condition()
@@ -2747,7 +2764,7 @@ final class HCHostEndResumeQueueTests: XCTestCase {
         q.enqueue(panelID: next, endedKey: key, priority: .hidden, admit: {
             admitted.append("next"); q.finished(panelID: next)
         }, abandon: { _ in XCTFail("the next one is not abandoned") })
-        let moved = await waitUntil({ admitted == ["hung", "next"] }, 5)
+        let moved = await waitUntil { admitted == ["hung", "next"] }
         XCTAssertTrue(moved, "\(admitted)")
         XCTAssertEqual(stalled, [HCHostEndResumeQueue.stalledReason])
     }
@@ -2765,7 +2782,7 @@ final class HCHostEndResumeQueueTests: XCTestCase {
         XCTAssertEqual(attempts, 3)
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 3) async -> Bool {
+    private func waitUntil(_ condition: @MainActor () -> Bool, _ seconds: Double = 10) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline { if condition() { return true }; try? await Task.sleep(nanoseconds: 5_000_000) }
         return condition()
@@ -3009,14 +3026,20 @@ final class HCRestoreNoticeTests: XCTestCase {
         let gate = LaunchResumeGate()
         gate.begin(asking: true)
         var dropped: [String] = []
+        var ran: [String] = []
+        let keptRan = expectation(description: "the kept resume runs")
         for name in ["a", "b", "c"] {
             await gate.submit(panelID: UUID(), workspaceTitle: "W", panelTitle: name, launchScoped: true,
-                              dropped: { dropped.append(name) }, perform: { XCTFail("parked, never run") })
+                              dropped: { dropped.append(name) }, perform: { ran.append(name); keptRan.fulfill() })
         }
+        XCTAssertEqual(ran, [], "parked, never run")
         let keep = Set(gate.held.filter { $0.panelTitle == "b" }.map(\.id))
         gate.releaseStagger = 0
         gate.resume(only: keep)
         XCTAssertEqual(dropped.sorted(), ["a", "c"])
+        // The release runs after `resume(only:)` returns: wait for it here, so it never lands in a later test.
+        await fulfillment(of: [keptRan], timeout: 10)
+        XCTAssertEqual(ran, ["b"], "only the kept resume runs")
         await gate.submit(panelID: UUID(), workspaceTitle: "W", panelTitle: "late", launchScoped: true,
                           dropped: { dropped.append("late") }, perform: { XCTFail("declined, never run") })
         XCTAssertEqual(dropped.sorted(), ["a", "c", "late"])

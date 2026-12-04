@@ -294,11 +294,12 @@ final class RemoteProxyHandshakeTests: XCTestCase {
 /// Real loopback sockets and URLSession's own proxy client (the Network-framework proxy stack
 /// WebKit's networking process uses), against the broker's real session code.
 final class RemoteProxySessionLoopbackTests: XCTestCase {
-    private func fetch(_ url: URL, proxies: [ProxyConfiguration]) -> (body: String?, error: Error?) {
+    /// A refused client may wait out `timeout`; a served one ends on its answer, so its timeout is a backstop.
+    private func fetch(_ url: URL, proxies: [ProxyConfiguration], timeout: TimeInterval = 2) -> (body: String?, error: Error?) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.proxyConfigurations = proxies
-        configuration.timeoutIntervalForRequest = 2
-        configuration.timeoutIntervalForResource = 3
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout + 1
         configuration.urlCache = nil
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
@@ -346,7 +347,8 @@ final class RemoteProxySessionLoopbackTests: XCTestCase {
             )
             XCTAssertEqual(transport.opened.count, opensBefore, "\(name): a refused client must never reach the remote")
 
-            let served = fetch(target, proxies: proxies(BrowserProxyEndpoint(host: "127.0.0.1", port: server.port, credential: credential), kind: kind))
+            let served = fetch(target, proxies: proxies(BrowserProxyEndpoint(host: "127.0.0.1", port: server.port, credential: credential), kind: kind),
+                               timeout: 10)
             XCTAssertNil(served.error, "\(name) with the credential: \(String(describing: served.error))")
             XCTAssertEqual(served.body, "REMOTE-CANARY", name)
             XCTAssertEqual(transport.opened.last, "proxy-canary.c11.example:8080", name)
@@ -367,7 +369,6 @@ final class RemoteProxySessionLoopbackTests: XCTestCase {
     /// c11's own favicon fetch in a c11 ssh workspace: a page-named literal-loopback icon and a
     /// remote redirect to this Mac's loopback are both refused; the direct path is the control.
     func testProxiedFaviconFetchNeverReachesThisMacsLoopback() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let probe = try XCTUnwrap(LocalServiceProbe())
         let redirect = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(probe.port)/icon.png\r\n" +
             "Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -380,26 +381,27 @@ final class RemoteProxySessionLoopbackTests: XCTestCase {
         defer { direct.invalidateAndCancel() }
         let proxied = try XCTUnwrap(routing.faviconSession(direct: { direct }))
         defer { proxied.invalidateAndCancel() }
+        // A backstop only: every fetch here ends on its own answer or refusal.
         func request(_ text: String) -> URLRequest {
             var request = URLRequest(url: URL(string: text)!)
-            request.timeoutInterval = 2
+            request.timeoutInterval = 10
             return request
         }
 
-        // (a) The page names its icon on a literal loopback host: refused before any connection.
-        let started = Date()
+        // (a) The page names its icon on a literal loopback host: refused by the guard, before any request
+        // (so it never waits out a timeout).
         do {
             _ = try await routing.fetchFavicon(request("https://localhost:\(probe.port)/favicon.ico"), session: proxied, maximumBytes: BrowserFavicon.maximumBytes)
             XCTFail("a literal-loopback favicon must be refused")
-        } catch {}
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1, "a refused icon must not wait out a timeout")
+        } catch BrowserFavicon.FetchError.refused {} catch { XCTFail("a refused icon must not be sent: \(error)") }
         XCTAssertEqual(probe.connections, 0, "(a) reached this Mac's loopback")
 
-        // (b) The remote's /favicon.ico redirects to this Mac's loopback: the redirect is refused.
+        // (b) The remote's /favicon.ico redirects to this Mac's loopback: the redirect is refused, so the
+        // remote's 3xx is the fetch's answer.
         do {
             _ = try await routing.fetchFavicon(request("http://c11-loopback.localtest.me:8080/favicon.ico"), session: proxied, maximumBytes: BrowserFavicon.maximumBytes)
             XCTFail("a redirect to this Mac's loopback must not be followed")
-        } catch {}
+        } catch BrowserFavicon.FetchError.badResponse {} catch { XCTFail("the remote's redirect should be the answer: \(error)") }
         XCTAssertEqual(transport.opened, ["127.0.0.1:8080"], "the alias request went to the remote once")
         XCTAssertEqual(probe.connections, 0, "(b) reached this Mac's loopback")
 

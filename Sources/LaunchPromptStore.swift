@@ -50,13 +50,14 @@ final class LaunchPromptStore: @unchecked Sendable {
     private let cleanupQueue = DispatchQueue(label: "c11.launch-prompts.cleanup", qos: .utility)
     private let storeID = UUID()
     private let rootDirectory: URL
+    private let ownerlessFallbackDirectory: URL?
+    /// The folder prompts are staged in: `rootDirectory`, or the fallback
+    /// when that is on a volume that keeps no owners. Set once, with
+    /// `directoryFD`.
+    private var stagingDirectory: URL
     private let namespaceName: String
     private let nextFileID: () -> UUID
     private let volumeIgnoresOwnership: (Int32) -> Bool
-    /// On a volume that keeps no owners, every mode reads the same and
-    /// `fchmod` changes nothing, so modes are neither set nor required there;
-    /// device, inode, owner, link count and type still are (C11-715).
-    private var ownerless = false
     private var directoryFD: Int32 = -1
     private var entries: [UUID: Entry] = [:]
     private var releasedOwners: Set<UUID> = []
@@ -69,12 +70,23 @@ final class LaunchPromptStore: @unchecked Sendable {
             .appendingPathComponent("launch-prompts", isDirectory: true)
     }
 
-    init(rootDirectory: URL? = nil, namespaceID: UUID = UUID(), nextFileID: @escaping () -> UUID = UUID.init,
+    /// `<user temp>c11/launch-prompts`, in c11's own per-user folder on the
+    /// boot volume: where prompts go when `rootDirectory` is on a volume that
+    /// keeps no owners (C11-716).
+    static func defaultOwnerlessFallbackDirectory() -> URL {
+        URL(fileURLWithPath: C11UserRuntime.directoryPath(), isDirectory: true)
+            .appendingPathComponent("launch-prompts", isDirectory: true)
+    }
+
+    init(rootDirectory: URL? = nil, ownerlessFallbackDirectory: URL? = LaunchPromptStore.defaultOwnerlessFallbackDirectory(),
+         namespaceID: UUID = UUID(), nextFileID: @escaping () -> UUID = UUID.init,
          volumeIgnoresOwnership: @escaping (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership) {
         self.volumeIgnoresOwnership = volumeIgnoresOwnership
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         self.rootDirectory = rootDirectory ?? Self.defaultRootDirectory(applicationSupport: support)
+        self.ownerlessFallbackDirectory = ownerlessFallbackDirectory
+        stagingDirectory = self.rootDirectory
         namespaceName = "\(getpid())-\(namespaceID.uuidString)"
         self.nextFileID = nextFileID
     }
@@ -101,7 +113,7 @@ final class LaunchPromptStore: @unchecked Sendable {
             Darwin.close(fd)
             if !succeeded { unlinkat(directoryFD, filename, 0) }
         }
-        guard ownerless || fchmod(fd, mode_t(0o600)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
+        guard fchmod(fd, mode_t(0o600)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
         let data = Data(prompt.utf8)
         try data.withUnsafeBytes { bytes in
             var offset = 0
@@ -115,7 +127,7 @@ final class LaunchPromptStore: @unchecked Sendable {
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw StoreError.io(operation: "inspect", code: errno) }
         let staged = StagedPrompt(
-            url: rootDirectory.appendingPathComponent(namespaceName, isDirectory: true).appendingPathComponent(filename),
+            url: stagingDirectory.appendingPathComponent(namespaceName, isDirectory: true).appendingPathComponent(filename),
             id: id,
             storeID: storeID
         )
@@ -195,20 +207,16 @@ final class LaunchPromptStore: @unchecked Sendable {
         // migration's link for the state root is c11's own, any other link on
         // the way must be the user's and lead only to folders others cannot
         // write to, and nothing past such a link is changed (C11-715, C11-716).
-        let root: PrivateFileWriter.StoreFolder
-        do {
-            guard let opened = try PrivateFileWriter.openStoreFolder(
-                rootDirectory, storeRoot: rootDirectory, access: .write,
-                tightensFolder: false, volumeIgnoresOwnership: volumeIgnoresOwnership) else {
-                throw StoreError.unsafeDirectory
-            }
-            root = opened
-        } catch let error as StoreError {
-            throw error
-        } catch let error as POSIXError {
-            throw StoreError.io(operation: "directory", code: error.code.rawValue)
-        } catch {
-            throw StoreError.unsafeDirectory
+        var root = try openRoot(rootDirectory, storeRoot: rootDirectory)
+        if root.ignoresOwnership {
+            // An agent takes its prompt as its instructions and reads it by
+            // path, so a prompt is never staged where any account could change
+            // it: on a volume that keeps no owners, c11's own per-user folder
+            // takes it instead (C11-716).
+            guard let fallback = ownerlessFallbackDirectory else { throw StoreError.unsafeDirectory }
+            root = try openRoot(fallback, storeRoot: fallback.deletingLastPathComponent())
+            guard !root.ignoresOwnership else { throw StoreError.unsafeDirectory }
+            stagingDirectory = fallback
         }
         // `root` itself is a real folder: an agent reads its prompt by path,
         // which `verifyDirectoryPath` checks again without following a link.
@@ -217,10 +225,7 @@ final class LaunchPromptStore: @unchecked Sendable {
         guard fstat(root.descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o700 == 0o700 else {
             throw StoreError.unsafeDirectory
         }
-        ownerless = root.ignoresOwnership
-        if ownerless {
-            // Nothing to set or judge by mode there (see `ownerless`).
-        } else if root.isC11s {
+        if root.isC11s {
             guard fchmod(root.descriptor, mode_t(0o700)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
         } else {
             // Reached through a link the user made: c11 leaves its mode alone
@@ -233,7 +238,7 @@ final class LaunchPromptStore: @unchecked Sendable {
         }
         let fd = openat(root.descriptor, namespaceName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw StoreError.unsafeDirectory }
-        guard ownerless || fchmod(fd, mode_t(0o700)) == 0 else {
+        guard fchmod(fd, mode_t(0o700)) == 0 else {
             let code = errno
             Darwin.close(fd)
             throw StoreError.io(operation: "permissions", code: code)
@@ -242,13 +247,30 @@ final class LaunchPromptStore: @unchecked Sendable {
         try verifyDirectoryPath()
     }
 
+    private func openRoot(_ folder: URL, storeRoot: URL) throws -> PrivateFileWriter.StoreFolder {
+        do {
+            guard let opened = try PrivateFileWriter.openStoreFolder(
+                folder, storeRoot: storeRoot, access: .write,
+                tightensFolder: false, volumeIgnoresOwnership: volumeIgnoresOwnership) else {
+                throw StoreError.unsafeDirectory
+            }
+            return opened
+        } catch let error as StoreError {
+            throw error
+        } catch let error as POSIXError {
+            throw StoreError.io(operation: "directory", code: error.code.rawValue)
+        } catch {
+            throw StoreError.unsafeDirectory
+        }
+    }
+
     private func verifyDirectoryPath() throws {
-        let rootFD = open(rootDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let rootFD = open(stagingDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard rootFD >= 0 else { throw StoreError.unsafeDirectory }
         defer { Darwin.close(rootFD) }
         var rootInfo = stat()
         guard fstat(rootFD, &rootInfo) == 0, rootInfo.st_uid == getuid(),
-              ownerless || rootInfo.st_mode & 0o777 == 0o700 else {
+              rootInfo.st_mode & 0o777 == 0o700 else {
             throw StoreError.unsafeDirectory
         }
         let currentFD = openat(rootFD, namespaceName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -258,7 +280,7 @@ final class LaunchPromptStore: @unchecked Sendable {
         var current = stat()
         guard fstat(directoryFD, &expected) == 0, fstat(currentFD, &current) == 0,
               current.st_dev == expected.st_dev, current.st_ino == expected.st_ino,
-              current.st_uid == getuid(), ownerless || current.st_mode & 0o777 == 0o700 else {
+              current.st_uid == getuid(), current.st_mode & 0o777 == 0o700 else {
             throw StoreError.unsafeDirectory
         }
     }
@@ -268,7 +290,7 @@ final class LaunchPromptStore: @unchecked Sendable {
         return fstatat(directoryFD, entry.prompt.url.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0
             && info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
             && info.st_dev == entry.device && info.st_ino == entry.inode
-            && info.st_uid == getuid() && info.st_nlink == 1 && (ownerless || info.st_mode & 0o777 == 0o600)
+            && info.st_uid == getuid() && info.st_nlink == 1 && info.st_mode & 0o777 == 0o600
     }
 
     private func removeIfUnchanged(_ entry: Entry) {

@@ -212,16 +212,49 @@ final class LaunchPromptStoreTests: XCTestCase {
         XCTAssertEqual(try permissions(runtime), 0o777)
     }
 
-    /// On a volume that keeps no owners every file reads with the same mode,
-    /// so a prompt's mode does not stop its release there; elsewhere it does.
-    func testOnAVolumeThatKeepsNoOwnersAPromptIsReleasedWhateverItsMode() throws {
-        let ownerless = LaunchPromptStore(rootDirectory: root, volumeIgnoresOwnership: { _ in true })
-        let there = try ownerless.stage(prompt: "on a disk with no owners")
-        XCTAssertEqual(chmod(there.url.path, mode_t(0o700)), 0)
-        XCTAssertNoThrow(try ownerless.validate(there))
-        ownerless.discard(there)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: there.url.path))
+    /// An agent takes its prompt as instructions and reads it by path, so on
+    /// a volume that keeps no owners, where any account could change it, the
+    /// prompt is staged in c11's own per-user folder instead, and the launch
+    /// still works. With no such folder to use, nothing is staged (C11-716).
+    func testOnAVolumeThatKeepsNoOwnersAPromptIsStagedInC11sOwnFolder() throws {
+        let usb = sandbox.appendingPathComponent("usb", isDirectory: true)
+        XCTAssertEqual(mkdir(usb.path, mode_t(0o755)), 0)
+        let prompts = usb.appendingPathComponent("launch-prompts", isDirectory: true)
+        let userTemp = sandbox.appendingPathComponent("user-temp", isDirectory: true)
+        XCTAssertEqual(mkdir(userTemp.path, mode_t(0o700)), 0)
+        let fallback = userTemp.appendingPathComponent("c11/launch-prompts", isDirectory: true)
+        let resolved = try XCTUnwrap(realpath(usb.path, nil))
+        let usbPath = String(cString: resolved)
+        free(resolved)
+        let onUSB: (Int32) -> Bool = { fd in
+            guard let path = PrivateFileWriter.currentPath(of: fd) else { return false }
+            return path == usbPath || path.hasPrefix(usbPath + "/")
+        }
+        let store = LaunchPromptStore(rootDirectory: prompts, ownerlessFallbackDirectory: fallback,
+                                      volumeIgnoresOwnership: onUSB)
+        let staged = try store.stage(prompt: "read me")
+        XCTAssertEqual(staged.url.deletingLastPathComponent().deletingLastPathComponent().path, fallback.path)
+        XCTAssertEqual(try String(contentsOf: staged.url, encoding: .utf8), "read me")
+        XCTAssertEqual(try permissions(fallback), 0o700)
+        XCTAssertEqual(try permissions(staged.url), 0o600)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [],
+                       "a prompt was staged on a volume that keeps no owners")
+        XCTAssertNoThrow(try store.validate(staged))
+        store.discard(staged)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.url.path))
 
+        let nowhere = LaunchPromptStore(rootDirectory: prompts, ownerlessFallbackDirectory: nil, volumeIgnoresOwnership: onUSB)
+        XCTAssertThrowsError(try nowhere.stage(prompt: "must not be written")) {
+            XCTAssertEqual($0 as? LaunchPromptStore.StoreError, .unsafeDirectory)
+        }
+        let bothOwnerless = LaunchPromptStore(rootDirectory: prompts, ownerlessFallbackDirectory: fallback,
+                                              volumeIgnoresOwnership: { _ in true })
+        XCTAssertThrowsError(try bothOwnerless.stage(prompt: "must not be written"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [])
+    }
+
+    /// A prompt whose mode changed after it was staged is not released.
+    func testAPromptWhoseModeChangedIsNotReleased() throws {
         let owned = LaunchPromptStore(rootDirectory: root)
         let here = try owned.stage(prompt: "on a disk that keeps owners")
         XCTAssertEqual(chmod(here.url.path, mode_t(0o700)), 0)

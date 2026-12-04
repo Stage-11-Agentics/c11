@@ -1014,8 +1014,8 @@ extension TerminalController {
         // of the caller's own panel (caller attribution, never a target, so a
         // panel that is gone is no error), else c11's frontmost window: an
         // inactive c11 has no key or main window to fall back to.
-        let callerPanel = ["caller_surface_id", "caller_panel_id", "caller_tab_id"].lazy
-            .compactMap { v2UUID(params, $0) }.first
+        let callerPanel = v2UUID(params, "caller_surface_id") ?? v2UUID(params, "caller_panel_id")
+            ?? v2UUID(params, "caller_tab_id")
         let window = targetWindow
         DispatchQueue.main.async {
             var composerWindow = window

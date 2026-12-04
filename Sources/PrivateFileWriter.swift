@@ -247,7 +247,8 @@ enum PrivateFileWriter {
         at url: URL,
         followLink: Bool,
         expectedOwner: uid_t = getuid(),
-        volumeIgnoresOwnership: (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership
+        volumeIgnoresOwnership: (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership,
+        inspect: (String) -> stat? = PrivateFileWriter.linkInfo
     ) throws {
         let path = url.standardizedFileURL.path
         let refusal = DirectoryError.unsafeLinkedFolder(path)
@@ -256,7 +257,7 @@ enum PrivateFileWriter {
             guard lstat(path, &link) == 0 else { throw posixError() }
             guard link.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK),
                   link.st_uid == expectedOwner,
-                  linksOnTheWayAreTrusted(path, owner: expectedOwner) else {
+                  linksOnTheWayAreTrusted(path, owner: expectedOwner, inspect: inspect) else {
                 throw refusal
             }
         }
@@ -282,10 +283,7 @@ enum PrivateFileWriter {
     static func linksOnTheWayAreTrusted(
         _ path: String,
         owner: uid_t,
-        inspect: (String) -> stat? = { path in
-            var info = stat()
-            return lstat(path, &info) == 0 ? info : nil
-        }
+        inspect: (String) -> stat? = PrivateFileWriter.linkInfo
     ) -> Bool {
         var pending = path.split(separator: "/").map(String.init)
         var resolved = ""
@@ -314,6 +312,12 @@ enum PrivateFileWriter {
             pending = target.split(separator: "/").map(String.init) + pending
         }
         return true
+    }
+
+    /// `lstat`, as a value: what the path itself is, never what it leads to.
+    static func linkInfo(_ path: String) -> stat? {
+        var info = stat()
+        return lstat(path, &info) == 0 ? info : nil
     }
 
     private static func folderIsOnAVolumeThatIgnoresOwnership(_ path: String) -> Bool {

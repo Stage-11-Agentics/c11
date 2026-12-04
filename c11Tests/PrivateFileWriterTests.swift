@@ -368,6 +368,11 @@ final class PrivateFileWriterTests: XCTestCase {
 
         XCTAssertTrue(PrivateFileWriter.linksOnTheWayAreTrusted(root.path, owner: getuid()), "the user's own chain")
         XCTAssertFalse(PrivateFileWriter.linksOnTheWayAreTrusted(root.path, owner: getuid(), inspect: theirs))
+        XCTAssertNoThrow(try PrivateFileWriter.verifyFolderOthersCannotWrite(at: root, followLink: true))
+        XCTAssertThrowsError(try PrivateFileWriter.verifyFolderOthersCannotWrite(
+            at: root, followLink: true, inspect: theirs)) {
+            XCTAssertEqual($0 as? PrivateFileWriter.DirectoryError, .unsafeLinkedFolder(root.path))
+        }
         XCTAssertTrue(PrivateFileWriter.linksOnTheWayAreTrusted("/tmp", owner: getuid()), "root's links are the system's")
         XCTAssertFalse(PrivateFileWriter.linksOnTheWayAreTrusted(home.appendingPathComponent("missing").path, owner: getuid()))
     }

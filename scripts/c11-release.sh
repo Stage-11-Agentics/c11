@@ -582,17 +582,22 @@ check_commit() {
 }
 
 # remote_build.py renames the tag's derived-release to derived-release.noindex (Spotlight skips
-# it) on its first build there; a build from an older script still writes the old name.
+# it) on its first build there; a build from an older script still writes the old name. When
+# both hold an app, the one built from HEAD wins; check_commit refuses any other.
 pristine_app() {
-  local tag_dir products
+  local tag_dir products head first=""
   tag_dir="$BUILD_ROOT/$(slug_of "$TAG")"
+  head="$(git -C "$ROOT" rev-parse --short=9 HEAD)" || die "cannot read HEAD"
   for products in "$tag_dir/derived-release.noindex/Build/Products/Release" \
                   "$tag_dir/derived-release/Build/Products/Release"; do
-    if [[ -d "$products/c11.app" ]]; then
+    [[ -d "$products/c11.app" ]] || continue
+    if [[ "$(/usr/libexec/PlistBuddy -c 'Print :C11Commit' "$products/c11.app/Contents/Info.plist" 2>/dev/null)" == "$head" ]]; then
       printf '%s\n' "$products/c11.app"
       return 0
     fi
+    [[ -n "$first" ]] || first="$products/c11.app"
   done
+  [[ -z "$first" ]] || { printf '%s\n' "$first"; return 0; }
   die "no pristine app under $tag_dir/derived-release.noindex or $tag_dir/derived-release"
 }
 

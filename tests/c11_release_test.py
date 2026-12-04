@@ -127,6 +127,14 @@ class ReleaseTests(unittest.TestCase):
         proc = self.run_release(["--build"], env=self.env(C11_ATLAS_BUILD=str(self.fake_atlas()), C11_SIGN_DRY="1"))
         self.assertEqual(self.signed_fixture(proc), "noindex-folder")
 
+    def test_build_takes_the_head_product_over_a_stale_noindex_one(self):
+        # An older build script wrote HEAD's product to derived-release; an earlier build left
+        # another commit's product in derived-release.noindex.
+        self.pristine("c11.app", BUNDLE, {"C11Fixture": "older-folder", "C11Commit": HEAD}, folder="derived-release")
+        self.pristine("c11.app", BUNDLE, {"C11Fixture": "stale-noindex", "C11Commit": "0123456789"})
+        proc = self.run_release(["--build"], env=self.env(C11_ATLAS_BUILD=str(self.fake_atlas()), C11_SIGN_DRY="1"))
+        self.assertEqual(self.signed_fixture(proc), "older-folder")
+
     def test_build_without_a_product_names_both_folders(self):
         proc = self.run_release(["--build"], env=self.env(C11_ATLAS_BUILD=str(self.fake_atlas()), C11_SIGN_DRY="1"))
         self.assertNotEqual(proc.returncode, 0)

@@ -98,7 +98,9 @@ done
 [[ "$STATE" != *".."* && "$FIXTURE_ROOT" != *".."* ]] || die "parent traversal is not allowed"
 
 SOCKET="${C11_SOCKET:-/tmp/c11-debug-${TAG_SLUG}.sock}"
-APP="${HOME}/Library/Developer/Xcode/DerivedData/c11-${TAG_SLUG}/Build/Products/Debug/c11 DEV ${TAG}.app"
+# shellcheck source=lib/c11-user-paths.sh
+source "$ROOT_DIR/scripts/lib/c11-user-paths.sh"
+APP="$(c11_tagged_app_path "$TAG_SLUG" "$TAG")"
 CLI="${C11_CLI:-${APP}/Contents/Resources/bin/c11}"
 
 [[ "$SOCKET" = /* ]] || die "C11_SOCKET must be absolute"

@@ -563,6 +563,31 @@ class RoutingTests(unittest.TestCase):
                 self.assertIn(new_cache.name + "/SourcePackages/artifacts/Fixture.xcframework", state)
                 self.assertNotIn(old_cache.name + "/SourcePackages", state)
 
+    def test_a_build_stopped_after_the_rename_is_repaired_by_the_next(self):
+        # The folder already has its .noindex name, but SwiftPM's state still names the old one,
+        # as a build stopped between the rename and the state fix leaves it.
+        home = self.base / "home-stopped"
+        code, _, _ = self._cache_build(home, "test")
+        self.assertEqual(code, 0)
+        cache = home / (self.CACHES["test"] + ".noindex")
+        state = cache / "SourcePackages/workspace-state.json"
+        state.write_text(state.read_text().replace("derived-test.noindex/", "derived-test/"))
+        self.assertNotIn(".noindex/", state.read_text())
+        code, seen, _ = self._cache_build(home, "test")
+        self.assertEqual(code, 0, "a stale state left by a stopped build must not fail the tag's next build")
+        self.assertEqual(seen.resolve(), cache.resolve())
+        self.assertIn("derived-test.noindex/SourcePackages/", state.read_text())
+
+    def test_a_client_on_the_build_host_copies_its_app_into_the_noindex_folder(self):
+        home = self.base / "home-client"
+        derived = home / "Library/Developer/Xcode/DerivedData"
+        with patch.dict(os.environ, HOME=str(home)):
+            # A laptop: no build has renamed anything here.
+            self.assertEqual(remote.app_derived_data("fixture"), derived / "c11-fixture")
+            # The build host: the locked child renamed the folder before the client copies.
+            (derived / "c11-fixture.noindex").mkdir(parents=True)
+            self.assertEqual(remote.app_derived_data("fixture"), derived / "c11-fixture.noindex")
+
     def test_package_state_is_repointed_in_plain_and_escaped_json(self):
         old, new = self.base / "c11-builds/t/derived-test", self.base / "c11-builds/t/derived-test.noindex"
         (new / "SourcePackages").mkdir(parents=True)

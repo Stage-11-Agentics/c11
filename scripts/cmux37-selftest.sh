@@ -53,8 +53,9 @@ bundle_slug() { echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/./
 TAG_SLUG="$(slug "$TAG")"
 TAG_BUNDLE_SLUG="$(bundle_slug "$TAG")"
 SOCKET="/tmp/c11-debug-${TAG_SLUG}.sock"
-DERIVED="$HOME/Library/Developer/Xcode/DerivedData/c11-${TAG_SLUG}"
-APP_PATH="${DERIVED}/Build/Products/Debug/c11 DEV ${TAG}.app"
+# shellcheck source=lib/c11-user-paths.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/c11-user-paths.sh"
+APP_PATH="$(c11_tagged_app_path "$TAG_SLUG" "$TAG")"
 BUNDLE_ID="com.stage11.c11.debug.${TAG_BUNDLE_SLUG}"
 CLI="${APP_PATH}/Contents/Resources/bin/c11"
 

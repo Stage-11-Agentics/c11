@@ -586,8 +586,9 @@ def noindex_folder(path):
     writes the tag's caches only while it holds the tag's admission lock, so no other build of
     the tag can be using the folder while it is renamed. The rename stays in one parent folder on
     one volume: no data moves and the tag's disk use is unchanged. If both names exist (an older
-    copy built under the old name after the rename, or a client on this host copied its app
-    there), this build keeps the .noindex folder, leaves the other alone and names it."""
+    copy built under the old name after the rename), this build keeps the .noindex folder, leaves
+    the other alone and names it. SwiftPM's state is pointed at the new name on every build, not
+    only the one that renames, so a build stopped between the two steps is repaired by the next."""
     path = Path(path)
     target = path.with_name(path.name + NOINDEX)
     if os.path.lexists(path):
@@ -597,8 +598,17 @@ def noindex_folder(path):
         else:
             os.rename(path, target)
             print(f"[remote-build] renamed {path} to {target.name}, a name Spotlight skips", flush=True)
-            repoint_package_state(target, path)
+    repoint_package_state(target, path)
     return target
+
+
+def app_derived_data(slug):
+    """The app DerivedData folder of a tag on this machine. On the build host a build has renamed
+    it to c11-<slug>.noindex, so a client running there copies its app beside the Xcode product, as
+    before; elsewhere (the laptop's tagged dev apps) it stays c11-<slug>."""
+    plain = Path.home() / "Library/Developer/Xcode/DerivedData" / ("c11-" + slug)
+    noindex = plain.with_name(plain.name + NOINDEX)
+    return noindex if noindex.is_dir() else plain
 
 
 def repoint_package_state(derived, old):
@@ -933,7 +943,7 @@ def client(args):
             plist.write_bytes(plistlib.dumps(info))
             run(["codesign", "--force", "--sign", "-", "--timestamp=none", "--generate-entitlement-der", app])
             run(["codesign", "--verify", "--deep", "--strict", app])
-            destination = Path.home() / "Library/Developer/Xcode/DerivedData" / ("c11-" + manifest["slug"]) / "Build/Products/Debug" / app.name
+            destination = app_derived_data(manifest["slug"]) / "Build/Products/Debug" / app.name
         else:
             destination = Path.home() / "Library/Developer/Xcode/DerivedData" / ("remote-release-" + manifest["slug"]) / app.name
         destination.parent.mkdir(parents=True, exist_ok=True)

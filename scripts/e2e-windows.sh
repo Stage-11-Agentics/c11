@@ -25,7 +25,9 @@ done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SLUG="$(echo "$TAG" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
 BID="com.stage11.c11.debug.$(echo "$TAG" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/./g')"
-APP="$HOME/Library/Developer/Xcode/DerivedData/c11-${SLUG}/Build/Products/Debug/c11 DEV ${TAG}.app"
+# shellcheck source=lib/c11-user-paths.sh
+source "$ROOT/scripts/lib/c11-user-paths.sh"
+APP="$(c11_tagged_app_path "$SLUG" "$TAG")"
 SOCK="/tmp/c11-debug-${SLUG}.sock"
 STATE="$OUT/state.json"
 [[ -d "$APP" ]] || { echo "no tagged app at $APP (build it with scripts/remote-build.sh --tag $TAG)" >&2; exit 2; }

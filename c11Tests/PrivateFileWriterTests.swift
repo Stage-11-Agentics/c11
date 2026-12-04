@@ -18,6 +18,7 @@ final class PrivateFileWriterTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        StoreSwap.disarm()
         if let sandbox { try FileManager.default.removeItem(at: sandbox) }
     }
 
@@ -852,4 +853,274 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(lstat(url.path, &info), 0)
         return info.st_mode & mode_t(S_IFMT)
     }
+
+    // MARK: - C11-716: store I/O through the folder the walk checked
+
+    /// Another account that can write a folder on the way puts its own folder
+    /// where the store folder was, right after the check. The write, the read
+    /// and the listing all stay in the folder that was checked.
+    func testAFolderSwappedInAfterTheCheckIsNeverWrittenReadOrListed() throws {
+        let home = try realHome()
+        let root = home.appendingPathComponent(".c11", isDirectory: true)
+        let moved = home.appendingPathComponent("moved", isDirectory: true)
+        let decoy = try looseFolder(home.appendingPathComponent("decoy", isDirectory: true), mode: 0o700)
+        try Data("planted".utf8).write(to: decoy.appendingPathComponent("planted.json"))
+        StoreSwap.arm(root, decoy: decoy, movedTo: moved)
+
+        let folder = try PrivateFileWriter.storeFolderForWriting(root, storeRoot: root)
+        try folder.write(Data("state".utf8), named: "state.json")
+
+        XCTAssertTrue(StoreSwap.happened(root), "the swap never ran")
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("state.json")), Data("state".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["planted.json"],
+                       "the write landed in the folder put there after the check")
+        XCTAssertEqual(try folder.names(), ["state.json"])
+        XCTAssertEqual(try folder.read(named: "state.json", maxBytes: 64), Data("state".utf8))
+        XCTAssertThrowsError(try folder.read(named: "planted.json", maxBytes: 64))
+        XCTAssertFalse(folder.contains("planted.json"))
+        XCTAssertTrue(folder.remove(named: "state.json"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: moved.appendingPathComponent("state.json").path))
+    }
+
+    /// A linked `~/Library`, or a relocated `~/Library/Application Support`,
+    /// is judged like a linked store folder: written through, never chmodded,
+    /// and refused when it leads to a folder others can write to. Without the
+    /// link, c11's folder there is set to 0700 as before.
+    func testAStoreUnderALinkedLibraryIsWrittenThroughAndNeverChmodded() throws {
+        for linked in ["Library", "Library/Application Support"] {
+            let home = try realHome()
+            let relocated = try looseFolder(home.appendingPathComponent("Relocated", isDirectory: true))
+            var inside = relocated
+            if linked == "Library/Application Support" {
+                _ = try looseFolder(home.appendingPathComponent("Library", isDirectory: true), mode: 0o700)
+            } else {
+                inside = try looseFolder(relocated.appendingPathComponent("Application Support", isDirectory: true))
+            }
+            let state = try looseFolder(inside.appendingPathComponent("c11", isDirectory: true))
+            try FileManager.default.createSymbolicLink(atPath: home.appendingPathComponent(linked).path,
+                                                       withDestinationPath: relocated.path)
+            let root = home.appendingPathComponent("Library/Application Support/c11", isDirectory: true)
+            for start: URL? in [home, nil] {
+                let folder = try PrivateFileWriter.storeFolderForWriting(
+                    root.appendingPathComponent("runtime", isDirectory: true), storeRoot: root, walkFrom: start)
+                try folder.write(Data("marker".utf8), named: "marker")
+                XCTAssertFalse(folder.isC11s, linked)
+            }
+            XCTAssertEqual(try permissions(state), 0o755, "c11 changed a folder it reached through \(linked)")
+            XCTAssertEqual(try permissions(relocated), 0o755, linked)
+            XCTAssertEqual(try permissions(state.appendingPathComponent("runtime")), 0o700, linked)
+            XCTAssertEqual(try Data(contentsOf: state.appendingPathComponent("runtime/marker")), Data("marker".utf8))
+        }
+
+        // The same folders, not linked: c11's folder is set to 0700.
+        let home = try realHome()
+        let support = home.appendingPathComponent("Library/Application Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let state = try looseFolder(support.appendingPathComponent("c11", isDirectory: true))
+        try PrivateFileWriter.storeFolderForWriting(state.appendingPathComponent("runtime"), storeRoot: state, walkFrom: home)
+            .write(Data("marker".utf8), named: "marker")
+        XCTAssertEqual(try permissions(state), 0o700)
+
+        // A linked Library that leads to a folder others can write to.
+        let open = try realHome()
+        let shared = try looseFolder(open.appendingPathComponent("shared", isDirectory: true), mode: 0o777)
+        let openState = try looseFolder(shared.appendingPathComponent("Application Support", isDirectory: true), mode: 0o700)
+        try FileManager.default.createSymbolicLink(atPath: open.appendingPathComponent("Library").path,
+                                                   withDestinationPath: shared.path)
+        let openRoot = open.appendingPathComponent("Library/Application Support/c11", isDirectory: true)
+        XCTAssertThrowsError(try PrivateFileWriter.storeFolderForWriting(openRoot, storeRoot: openRoot, walkFrom: open))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: openState.path), [])
+        XCTAssertEqual(try permissions(shared), 0o777)
+    }
+
+    /// Outside the home folder the walk starts at the top of the disk, so a
+    /// link above the store root that another account owns is refused, and
+    /// root's own links (the system's layout, like `/var`) are followed as a
+    /// path is, judging nothing past them differently.
+    func testLinksAboveAStoreRootOutsideHomeAreJudgedFromTheTop() throws {
+        let base = try realHome()
+        let real = try looseFolder(base.appendingPathComponent("real", isDirectory: true))
+        let store = try looseFolder(real.appendingPathComponent("store", isDirectory: true))
+        let link = base.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "real")
+        let root = link.appendingPathComponent("store", isDirectory: true)
+        func owned(by uid: uid_t) -> (String) -> stat? {
+            { path in
+                guard path == link.path else { return nil }
+                var info = stat()
+                guard lstat(path, &info) == 0 else { return nil }
+                info.st_uid = uid
+                return info
+            }
+        }
+
+        XCTAssertThrowsError(try PrivateFileWriter.openStoreFolder(
+            root, storeRoot: root, access: .write, inspect: owned(by: getuid() + 1)))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.path), [])
+        XCTAssertEqual(try permissions(store), 0o755)
+
+        let system = try XCTUnwrap(PrivateFileWriter.openStoreFolder(
+            root, storeRoot: root, access: .write, inspect: owned(by: 0)))
+        try system.write(Data("x".utf8), named: "x")
+        XCTAssertTrue(system.isC11s)
+        XCTAssertEqual(try permissions(store), 0o700, "past a link of root's the store is still c11's")
+
+        // The temporary folder by its `/var` name: root's link, followed.
+        let viaVar = URL(fileURLWithPath: "/var" + String(base.path.dropFirst("/private/var".count)), isDirectory: true)
+            .appendingPathComponent("plain", isDirectory: true)
+        XCTAssertTrue(base.path.hasPrefix("/private/var/"), base.path)
+        try PrivateFileWriter.storeFolderForWriting(viaVar, storeRoot: viaVar).write(Data("y".utf8), named: "y")
+        XCTAssertEqual(try permissions(base.appendingPathComponent("plain")), 0o700)
+    }
+
+    /// A link that sits on a volume that keeps no owners could have been
+    /// made by anyone there: it may lead only to a folder on such a volume.
+    func testALinkOnAVolumeThatKeepsNoOwnersMayLeadOnlyToSuchAVolume() throws {
+        let home = try realHome()
+        let disk = try looseFolder(home.appendingPathComponent("disk", isDirectory: true), mode: 0o777)
+        let onDisk = try looseFolder(disk.appendingPathComponent("c11", isDirectory: true), mode: 0o777)
+        let privateFolder = try looseFolder(home.appendingPathComponent("Private", isDirectory: true), mode: 0o700)
+        let ownerless = Self.volumesKeepingNoOwners([disk, onDisk])
+        let root = home.appendingPathComponent(".c11", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "disk/steer")
+
+        // `disk/steer`, rewritten by another account, steers to a private folder.
+        try FileManager.default.createSymbolicLink(atPath: disk.appendingPathComponent("steer").path,
+                                                   withDestinationPath: privateFolder.path)
+        XCTAssertThrowsError(try PrivateFileWriter.openStoreFolder(
+            root, storeRoot: root, access: .write, volumeIgnoresOwnership: ownerless))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: privateFolder.path), [])
+
+        // The same link leading to a folder on that disk is the user's choice.
+        try FileManager.default.removeItem(at: disk.appendingPathComponent("steer"))
+        try FileManager.default.createSymbolicLink(atPath: disk.appendingPathComponent("steer").path,
+                                                   withDestinationPath: "c11")
+        let folder = try XCTUnwrap(PrivateFileWriter.openStoreFolder(
+            root, storeRoot: root, access: .write, volumeIgnoresOwnership: ownerless))
+        try folder.write(Data("ok".utf8), named: "state.json")
+        XCTAssertEqual(try Data(contentsOf: onDisk.appendingPathComponent("state.json")), Data("ok".utf8))
+        XCTAssertEqual(try permissions(onDisk), 0o777, "a folder on such a volume is never changed")
+    }
+
+    /// Nothing at a store name makes the walk wait: a FIFO where a folder, a
+    /// file or the lock goes is refused at once.
+    func testAFIFOAtAStoreNameIsRefusedWithoutWaiting() throws {
+        let home = try realHome()
+        let root = home.appendingPathComponent(".c11", isDirectory: true)
+        XCTAssertEqual(mkfifo(root.path, 0o600), 0)
+        XCTAssertThrowsError(try finishesQuickly { try PrivateFileWriter.storeFolderForWriting(root, storeRoot: root) })
+
+        let other = try looseFolder(home.appendingPathComponent(".c11-snapshots", isDirectory: true), mode: 0o700)
+        XCTAssertEqual(mkfifo(other.appendingPathComponent("x.json").path, 0o600), 0)
+        let folder = try PrivateFileWriter.storeFolderForWriting(other, storeRoot: other)
+        XCTAssertThrowsError(try finishesQuickly { try folder.read(named: "x.json", maxBytes: 64) })
+        XCTAssertEqual(try finishesQuickly { folder.open(named: "x.json", flags: O_RDWR) }, -1)
+    }
+
+    /// A held folder lives for one operation: none of its descriptors outlive it.
+    func testHeldFoldersLeaveNoDescriptorsOpen() throws {
+        let home = try realHome()
+        let root = home.appendingPathComponent(".c11", isDirectory: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Linked", isDirectory: true),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "Linked")
+        func openDescriptors() throws -> Int { try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count }
+        func cycle() throws {
+            let folder = try PrivateFileWriter.storeFolderForWriting(root.appendingPathComponent("runtime"), storeRoot: root)
+            try folder.write(Data("x".utf8), named: "x")
+            _ = try folder.read(named: "x", maxBytes: 8)
+            _ = try folder.names()
+            let lock = folder.open(named: "x.lock", flags: O_CREAT | O_RDWR)
+            XCTAssertGreaterThanOrEqual(lock, 0)
+            Darwin.close(lock)
+            _ = try PrivateFileWriter.openStoreFolder(root, storeRoot: root, access: .read)
+        }
+        try cycle()
+        let before = try openDescriptors()
+        for _ in 0..<200 { try cycle() }
+        XCTAssertEqual(try openDescriptors(), before)
+    }
+
+    /// Only `<Application Support>/c11` is the migration's `c11` link; a
+    /// folder of that name anywhere else, linked to a `c11h` beside it, is the
+    /// user's link and its folder keeps its mode.
+    func testOnlyTheApplicationSupportC11LinkIsTheMigrations() throws {
+        let home = try realHome()
+        let projects = try looseFolder(home.appendingPathComponent("Projects", isDirectory: true))
+        let sibling = try looseFolder(projects.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true))
+        let root = projects.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: C11Identity.Legacy.stateDirectoryName)
+        let folder = try PrivateFileWriter.storeFolderForWriting(root, storeRoot: root, walkFrom: home)
+        XCTAssertFalse(folder.isC11s)
+        XCTAssertEqual(try permissions(sibling), 0o755)
+
+        let (support, earlier) = try adoptedStateRootFixture(target: C11Identity.Legacy.stateDirectoryName)
+        XCTAssertEqual(chmod(earlier.path, 0o755), 0)
+        let adopted = support.appendingPathComponent(C11Identity.stateDirectoryName, isDirectory: true)
+        XCTAssertTrue(try PrivateFileWriter.storeFolderForWriting(adopted, storeRoot: adopted).isC11s)
+        XCTAssertEqual(try permissions(earlier), 0o700)
+    }
+
+    /// A fresh home folder under the sandbox, named by its real path.
+    private func realHome() throws -> URL {
+        let home = try makeHome()
+        guard let resolved = realpath(home.path, nil) else { throw POSIXError(.ENOENT) }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+    }
+
+    /// Runs `body` on another thread and fails if it takes over five seconds.
+    private func finishesQuickly<T>(_ body: @escaping () throws -> T, file: StaticString = #filePath,
+                                    line: UInt = #line) throws -> T {
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<T, Error>!
+        DispatchQueue.global().async {
+            result = Result { try body() }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 5) == .success else {
+            XCTFail("it waited", file: file, line: line)
+            throw POSIXError(.ETIMEDOUT)
+        }
+        return try result.get()
+    }
+
+    /// Stands in for `volumeIgnoresOwnership`: true for these folders only.
+    static func volumesKeepingNoOwners(_ folders: [URL]) -> (Int32) -> Bool {
+        let ids = Set(folders.compactMap { url -> [UInt64]? in
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            return [UInt64(info.st_dev), UInt64(info.st_ino)]
+        })
+        return { descriptor in
+            var info = stat()
+            guard fstat(descriptor, &info) == 0 else { return false }
+            return ids.contains([UInt64(info.st_dev), UInt64(info.st_ino)])
+        }
+    }
+}
+
+/// What another account that can write a folder on a store's way could do
+/// (C11-716): put its own folder where the store folder was, right after c11
+/// checked it. Armed for one folder; the swap runs once, from
+/// `PrivateFileWriter.folderCheckedForTesting`.
+enum StoreSwap {
+    private static var done: Set<String> = []
+
+    static func arm(_ folder: URL, decoy: URL, movedTo moved: URL,
+                    file: StaticString = #filePath, line: UInt = #line) {
+        let target = PrivateFileWriter.lexical(folder).path
+        let physical = folder.path
+        PrivateFileWriter.folderCheckedForTesting = { checked in
+            guard PrivateFileWriter.lexical(checked).path == target else { return }
+            PrivateFileWriter.folderCheckedForTesting = nil
+            XCTAssertEqual(rename(physical, moved.path), 0, "move the checked folder away", file: file, line: line)
+            XCTAssertEqual(rename(decoy.path, physical), 0, "put another folder in its place", file: file, line: line)
+            done.insert(target)
+        }
+    }
+
+    static func happened(_ folder: URL) -> Bool { done.contains(PrivateFileWriter.lexical(folder).path) }
+
+    static func disarm() { PrivateFileWriter.folderCheckedForTesting = nil }
 }

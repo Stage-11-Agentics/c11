@@ -348,4 +348,24 @@ final class LaunchPromptStoreTests: XCTestCase {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
     }
+
+    // MARK: - C11-716: a root swapped after its check
+
+    /// The prompts root swapped for another folder right after the walk
+    /// checked it: the prompt is refused or written in the folder checked,
+    /// and the folder swapped in receives nothing.
+    func testARootSwappedAfterItsCheckReceivesNothing() throws {
+        addTeardownBlock { StoreSwap.disarm() }
+        let decoy = sandbox.appendingPathComponent("decoy", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoy, withIntermediateDirectories: true)
+        let moved = sandbox.appendingPathComponent("moved", isDirectory: true)
+        StoreSwap.arm(root, decoy: decoy, movedTo: moved)
+        let staged = Result { try LaunchPromptStore(rootDirectory: root).stage(prompt: "after the swap") }
+        XCTAssertTrue(StoreSwap.happened(root))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [],
+                       "the folder put in place after the check received the prompt")
+        if case .success(let prompt) = staged {
+            XCTAssertFalse(prompt.url.path.hasPrefix(root.path + "/"), "a staged prompt is read by a path that now leads elsewhere")
+        }
+    }
 }

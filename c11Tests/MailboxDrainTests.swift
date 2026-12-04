@@ -2122,3 +2122,213 @@ final class MailboxDeliveryBoundaryTests: XCTestCase {
         XCTAssertTrue(context.hasSuffix("\n1 more waiting; c11 delivers them next."))
     }
 }
+
+// MARK: - C11-716: the CLI's stores use the folder they checked
+
+/// The bundled CLI against this test's home (`HOME` and `CFFIXED_USER_HOME`,
+/// so no store of the real home is reached) and, where it needs one, a fake app.
+extension MailboxAdmissionCLITests {
+    /// Claude hook state is checked, then waits for its lock, then is written,
+    /// so the gap has no bound. A folder put where the state folder was during
+    /// that wait never receives the state; the folder checked does.
+    func testClaudeHookStateIsWrittenToTheFolderCheckedAfterALockWait() throws {
+        let folder = home.appendingPathComponent("hook-state", isDirectory: true)
+        XCTAssertEqual(mkdir(folder.path, 0o700), 0)
+        let state = folder.appendingPathComponent("claude-hook-sessions.json")
+        let held = Darwin.open(state.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        XCTAssertGreaterThanOrEqual(held, 0)
+        defer { Darwin.close(held) }
+        XCTAssertEqual(flock(held, LOCK_EX), 0)
+        var lock = stat()
+        XCTAssertEqual(fstat(held, &lock), 0)
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let session = "c11-716-hook-session"
+        let cli = try launchCLI(
+            ["claude-hook", "session-start", "--workspace", workspace.uuidString, "--panel", caller.uuidString],
+            stdin: "{\"session_id\":\"\(session)\",\"hook_event_name\":\"SessionStart\"}",
+            environment: ["CMUX_CLAUDE_HOOK_STATE_PATH": state.path], socket: socket)
+        // The lock file is opened only after the walk checked the folder.
+        // Still open a moment later, the CLI is waiting on the lock.
+        let pid = cli.process.processIdentifier
+        XCTAssertTrue(Self.within(seconds: 10) { Self.process(pid, holdsOpen: lock) }, "the CLI never opened the lock")
+        usleep(150_000)
+        XCTAssertTrue(Self.process(pid, holdsOpen: lock), "the CLI did not wait on the lock")
+        let checked = home.appendingPathComponent("hook-state-checked", isDirectory: true)
+        XCTAssertEqual(rename(folder.path, checked.path), 0)
+        XCTAssertEqual(mkdir(folder.path, 0o700), 0)
+        XCTAssertEqual(flock(held, LOCK_UN), 0)
+        let result = try cli.finish()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [],
+                       "the state went into the folder put in place during the wait. stderr: \(result.stderr)")
+        let saved = try String(contentsOf: checked.appendingPathComponent(state.lastPathComponent), encoding: .utf8)
+        XCTAssertTrue(saved.contains(session), "stderr: \(result.stderr)")
+    }
+
+    /// `~/.cmuxterm` linked to a folder of the user's: the teams shim is
+    /// written there and the folder keeps its mode. Linked to a folder others
+    /// can write to: refused, nothing written.
+    func testTheTeamsShimGoesThroughTheUsersLinkAndNeverIntoAnOpenFolder() throws {
+        let bin = home.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let claude = bin.appendingPathComponent("claude")
+        try Data("#!/bin/sh\nprintf 'shim=%s\\n' \"$(command -v tmux)\"\n".utf8).write(to: claude)
+        XCTAssertEqual(chmod(claude.path, 0o755), 0)
+        let path = ["PATH": "\(bin.path):/usr/bin:/bin"]
+
+        let linked = try Self.home(in: home, "h1", linking: ".cmuxterm", to: "dotfiles", mode: 0o755)
+        let ran = try launchCLI(["claude-teams", "--version"], home: linked.home, environment: path, socket: nil).finish()
+        let shim = linked.target.appendingPathComponent("claude-teams-bin/tmux")
+        XCTAssertEqual(ran.status, 0, ran.stderr)
+        XCTAssertEqual(try Self.mode(shim), 0o700)
+        XCTAssertEqual(try Self.mode(linked.target), 0o755, "c11 changed a folder the user linked")
+
+        let open = try Self.home(in: home, "h2", linking: ".cmuxterm", to: "shared", mode: 0o777)
+        let refused = try launchCLI(["claude-teams", "--version"], home: open.home, environment: path, socket: nil).finish()
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: open.target.path), [])
+        XCTAssertEqual(try Self.mode(open.target), 0o777)
+    }
+
+    /// The tmux-compat store, whose hooks run as commands: saved through the
+    /// user's link and read back; in a folder others can write to, neither
+    /// saved nor read, so a store left there runs nothing.
+    func testTmuxCompatHooksAreSavedThroughTheUsersLinkAndNeverReadFromAnOpenFolder() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let linked = try Self.home(in: home, "h1", linking: ".cmuxterm", to: "dotfiles", mode: 0o755)
+        let saved = try launchCLI(["set-hook", "after-split-window", "echo c11-716-linked"],
+                                  home: linked.home, socket: socket).finish()
+        XCTAssertEqual(saved.status, 0, saved.stderr)
+        let store = linked.target.appendingPathComponent("tmux-compat-store.json")
+        XCTAssertEqual(try Self.mode(store), 0o600)
+        XCTAssertEqual(try Self.mode(linked.target), 0o755)
+        let listed = try launchCLI(["set-hook", "--list"], home: linked.home, socket: socket).finish()
+        XCTAssertTrue(listed.stdout.contains("echo c11-716-linked"), listed.stdout + listed.stderr)
+
+        let open = try Self.home(in: home, "h2", linking: ".cmuxterm", to: "shared", mode: 0o777)
+        // What another account would leave there: a store with a hook.
+        let plantedHook = try String(contentsOf: store, encoding: .utf8)
+            .replacingOccurrences(of: "c11-716-linked", with: "c11-716-planted")
+        try Data(plantedHook.utf8).write(to: open.target.appendingPathComponent("tmux-compat-store.json"))
+        let listedOpen = try launchCLI(["set-hook", "--list"], home: open.home, socket: socket).finish()
+        XCTAssertFalse(listedOpen.stdout.contains("c11-716-planted"), listedOpen.stdout)
+        let refused = try launchCLI(["set-hook", "after-split-window", "echo c11-716-open"],
+                                    home: open.home, socket: socket).finish()
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: open.target.path), ["tmux-compat-store.json"])
+        XCTAssertFalse(try String(contentsOf: open.target.appendingPathComponent("tmux-compat-store.json"),
+                                  encoding: .utf8).contains("c11-716-open"))
+    }
+
+    /// `c11 restore <file>` stages the file in `~/.c11-snapshots`: through the
+    /// user's link, keeping the folder's mode; never into a folder others can
+    /// write to.
+    func testRestoreStagesThroughTheUsersLinkAndNeverIntoAnOpenFolder() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let snapshotId = "01KQ0CLISTAGED000000000001"
+        let file = home.appendingPathComponent("export.json")
+        try Data("{\"snapshot_id\":\"\(snapshotId)\",\"plan\":{}}".utf8).write(to: file)
+
+        let linked = try Self.home(in: home, "h1", linking: ".c11-snapshots", to: "Saved", mode: 0o755)
+        let staged = try launchCLI(["restore", file.path], home: linked.home, socket: socket).finish()
+        let copy = linked.target.appendingPathComponent("\(snapshotId).json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), staged.stderr)
+        XCTAssertEqual(try Self.mode(copy), 0o600)
+        XCTAssertEqual(try Self.mode(linked.target), 0o755)
+
+        let open = try Self.home(in: home, "h2", linking: ".c11-snapshots", to: "shared", mode: 0o777)
+        let refused = try launchCLI(["restore", file.path], home: open.home, socket: socket).finish()
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertTrue(refused.stderr.contains("failed to stage"), refused.stderr)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: open.target.path), [])
+    }
+
+    private struct LaunchedCLI {
+        let process: Process
+        let out: Pipe
+        let err: Pipe
+        let exited: DispatchSemaphore
+
+        func finish() throws -> (status: Int32, stdout: String, stderr: String) {
+            let stdout = out.fileHandleForReading.readDataToEndOfFile()
+            let stderr = err.fileHandleForReading.readDataToEndOfFile()
+            guard exited.wait(timeout: .now() + 15) == .success else {
+                process.terminate()
+                throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "c11 did not exit within 15 s"])
+            }
+            return (process.terminationStatus, String(decoding: stdout, as: UTF8.self), String(decoding: stderr, as: UTF8.self))
+        }
+    }
+
+    private func launchCLI(_ args: [String], stdin: String = "", home cliHome: URL? = nil,
+                           environment extra: [String: String] = [:], socket: FakeAppSocket?) throws -> LaunchedCLI {
+        let process = Process()
+        process.executableURL = try Self.bundledCLI()
+        process.arguments = ["--socket", socket?.path ?? "/tmp/c11-716-\(UUID().uuidString.prefix(8)).sock"] + args
+        var environment = ProcessInfo.processInfo.environment
+        for key in environment.keys where key.hasPrefix("C11_") || key.hasPrefix("CMUX_") || key.hasPrefix("CLAUDE") {
+            environment.removeValue(forKey: key)
+        }
+        let cliHome = cliHome ?? home!
+        environment["HOME"] = cliHome.path
+        environment["CFFIXED_USER_HOME"] = cliHome.path
+        environment["CMUX_SOCKET_PASSWORD"] = "c11-716-test-only"
+        environment.merge(extra) { _, new in new }
+        process.environment = environment
+        let out = Pipe(), err = Pipe(), input = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = input
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        try process.run()
+        input.fileHandleForWriting.write(Data(stdin.utf8))
+        try? input.fileHandleForWriting.close()
+        return LaunchedCLI(process: process, out: out, err: err, exited: exited)
+    }
+
+    /// A home folder inside `parent` whose `link` is the user's link to a
+    /// folder beside it with exactly `mode`.
+    private static func home(in parent: URL, _ name: String, linking link: String, to target: String,
+                             mode: mode_t) throws -> (home: URL, target: URL) {
+        let home = parent.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let folder = home.appendingPathComponent(target, isDirectory: true)
+        XCTAssertEqual(Darwin.mkdir(folder.path, mode), 0)
+        XCTAssertEqual(chmod(folder.path, mode), 0)
+        try FileManager.default.createSymbolicLink(atPath: home.appendingPathComponent(link).path, withDestinationPath: target)
+        return (home, folder)
+    }
+
+    private static func mode(_ url: URL) throws -> Int {
+        try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber).intValue
+    }
+
+    private static func within(seconds: Double, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            usleep(2_000)
+        }
+        return condition()
+    }
+
+    /// Whether `pid` has `file` open, by its device and inode.
+    private static func process(_ pid: pid_t, holdsOpen file: stat) -> Bool {
+        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard size > 0 else { return false }
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 8)
+        let filled = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        guard filled > 0 else { return false }
+        for fd in fds.prefix(Int(filled) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+            var info = vnode_fdinfowithpath()
+            let wanted = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, wanted) == wanted else { continue }
+            let found = info.pvip.vip_vi.vi_stat
+            if found.vst_dev == UInt32(bitPattern: file.st_dev), found.vst_ino == file.st_ino { return true }
+        }
+        return false
+    }
+}

@@ -198,12 +198,12 @@ enum PrivateFileWriter {
         volumeIgnoresOwnership: @escaping (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership,
         inspect: ((String) -> stat?)? = nil
     ) throws -> StoreFolder? {
-        let root = storeRoot.standardizedFileURL
-        let target = folder.standardizedFileURL
+        let root = lexical(storeRoot)
+        let target = lexical(folder)
         guard target.path == root.path || target.path.hasPrefix(root.path + "/") else {
             throw DirectoryError.unsafeDirectory(target.path)
         }
-        let anchor = (start ?? walkStart(for: root)).standardizedFileURL
+        let anchor = lexical(start ?? walkStart(for: root))
         let anchorPrefix = anchor.path == "/" ? "/" : anchor.path + "/"
         guard root.path.hasPrefix(anchorPrefix), root.path != anchor.path else {
             throw DirectoryError.unsafeDirectory(root.path)
@@ -232,11 +232,14 @@ enum PrivateFileWriter {
         if walk.passedOwnerlessLink, !ignoresOwnership {
             throw DirectoryError.unsafeLinkedFolder(target.path)
         }
-        let checked = StoreFolder(handle: walk.folder, url: target, ignoresOwnership: ignoresOwnership,
+        // The folder's name as the caller gave it, so the paths it lists and
+        // reports read the way they did before (`standardizedFileURL` turns
+        // `/private/var` into `/var`).
+        let checked = StoreFolder(handle: walk.folder, url: folder, ignoresOwnership: ignoresOwnership,
                                   isC11s: walk.c11Owns, isReachedThroughLink: walk.lastWasLink,
                                   changedMode: walk.changedMode)
         #if DEBUG
-        folderCheckedForTesting?(target)
+        folderCheckedForTesting?(folder)
         #endif
         return checked
     }
@@ -250,23 +253,40 @@ enum PrivateFileWriter {
     ) throws -> StoreFolder {
         guard let opened = try openStoreFolder(folder, storeRoot: storeRoot, access: .write,
                                                walkFrom: start, storeIsC11s: storeIsC11s) else {
-            throw DirectoryError.unsafeDirectory(folder.standardizedFileURL.path)
+            throw DirectoryError.unsafeDirectory(lexical(folder).path)
         }
         return opened
     }
 
     #if DEBUG
     /// Runs after a walk has checked a folder and before c11 uses it, with the
-    /// folder's path, so a test can put another folder there in between.
+    /// folder as the caller named it, so a test can put another folder there
+    /// in between.
     nonisolated(unsafe) static var folderCheckedForTesting: ((URL) -> Void)?
     #endif
+
+    /// `url`'s path with `.` and `..` taken out by name. Unlike
+    /// `standardizedFileURL`, which drops `/private` only from a path that
+    /// exists, it reads the same before a folder is made and after.
+    static func lexical(_ url: URL) -> URL {
+        var parts: [Substring] = []
+        for part in url.path.split(separator: "/") {
+            if part == "." { continue }
+            if part == ".." {
+                if !parts.isEmpty { parts.removeLast() }
+                continue
+            }
+            parts.append(part)
+        }
+        return URL(fileURLWithPath: "/" + parts.joined(separator: "/"), isDirectory: true)
+    }
 
     /// Where a walk starts by default: the home folder when the store root is
     /// under it, so a link between the two is walked too; else the top of the
     /// disk, so no link on the way goes unjudged.
     static func walkStart(for root: URL) -> URL {
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL
-        if home.path != "/", root.standardizedFileURL.path.hasPrefix(home.path + "/") { return home }
+        let home = lexical(URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+        if home.path != "/", lexical(root).path.hasPrefix(home.path + "/") { return home }
         return URL(fileURLWithPath: "/", isDirectory: true)
     }
 
@@ -286,7 +306,7 @@ enum PrivateFileWriter {
         volumeIgnoresOwnership: @escaping (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership,
         inspect: ((String) -> stat?)? = nil
     ) throws {
-        let path = url.standardizedFileURL
+        let path = lexical(url)
         let refusal = DirectoryError.unsafeLinkedFolder(path.path)
         let checked: StoreFolder?
         do {

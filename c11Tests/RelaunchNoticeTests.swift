@@ -361,4 +361,56 @@ final class RelaunchNoticeTests: XCTestCase {
         XCTAssertEqual(try mode(shared), 0o777, "c11 changed the mode of a folder it refused")
     }
 
+
+    // MARK: - C11-716: markers and the record stay in the folder checked
+
+    /// `~/.c11/runtime` swapped for another folder right after each check:
+    /// the markers and the record land in the folder checked, and a marker or
+    /// a record waiting in the folder swapped in decides nothing.
+    func testRuntimeMarkersAndTheRecordUseOnlyTheFolderChecked() throws {
+        addTeardownBlock { StoreSwap.disarm() }
+        let runtime = tempRoot.appendingPathComponent("home/.c11/runtime", isDirectory: true)
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+        let moved = tempRoot.appendingPathComponent("moved", isDirectory: true)
+        let recordURL = try XCTUnwrap(RelaunchRecordStore.url(bundleId: "b", directory: runtime))
+        func decoy(_ name: String, holding files: [String: Data] = [:]) throws -> URL {
+            let url = tempRoot.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            for (file, data) in files { try data.write(to: url.appendingPathComponent(file)) }
+            return url
+        }
+        func swapped(_ decoy: URL, _ body: () throws -> Void) throws {
+            StoreSwap.arm(runtime, decoy: decoy, movedTo: moved)
+            try body()
+            XCTAssertTrue(StoreSwap.happened(runtime))
+            try FileManager.default.removeItem(at: runtime)
+            XCTAssertEqual(rename(moved.path, runtime.path), 0)
+        }
+
+        try swapped(try decoy("decoy-1")) {
+            XCTAssertTrue(ShutdownSentinel.writeDirty(bundleId: "b", at: Date(timeIntervalSince1970: 1000), directory: runtime))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: runtime.path), [])
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: runtime.appendingPathComponent("shutdown.b.dirty").path))
+
+        try swapped(try decoy("decoy-2")) {
+            XCTAssertTrue(RelaunchRecordStore.write(record(runLaunchedAt: 1000, reason: .quit), to: recordURL))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: runtime.path), [])
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recordURL.path))
+
+        try swapped(try decoy("decoy-3", holding: ["shutdown.b.clean": Data("5000\n".utf8)])) {
+            XCTAssertEqual(ShutdownSentinel.readPriorShutdown(bundleId: "b", directory: runtime),
+                           .dirty(launchedAt: Date(timeIntervalSince1970: 1000)))
+        }
+
+        let planted = try JSONEncoder().encode(record(runLaunchedAt: 9000, reason: .quit))
+        try swapped(try decoy("decoy-4", holding: ["relaunch.b.json": planted])) {
+            let consumed = RelaunchRecordStore.consume(url: recordURL,
+                                                       priorShutdown: .clean(at: Date(timeIntervalSince1970: 1060)))
+            XCTAssertEqual(consumed?.runLaunchedAt, 1000)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: recordURL.path), "the record put in place was removed")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: moved.appendingPathComponent("relaunch.b.json").path))
+        }
+    }
 }

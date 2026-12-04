@@ -399,4 +399,60 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         XCTAssertEqual(try mode(chosen), 0o755)
         XCTAssertEqual(try mode(url), 0o600)
     }
+
+    // MARK: - C11-716: the store uses the folder it checked
+
+    /// The store root swapped for another folder right after each check: a
+    /// snapshot and a set land in the folder checked, and a listing or a read
+    /// never sees what the folder swapped in holds.
+    func testAStoreRootSwappedAfterItsCheckIsNeitherWrittenNorListedNorRead() throws {
+        addTeardownBlock { StoreSwap.disarm() }
+        let root = tmpRoot.appendingPathComponent("store", isDirectory: true)
+        let moved = tmpRoot.appendingPathComponent("moved", isDirectory: true)
+        let store = WorkspaceSnapshotStore(currentDirectory: root, legacyDirectory: root, fileManager: .default)
+        let snapshotId = "01KQ0SWAPCHECKED0000000001"
+        let setId = "01KQ0SWAPCHECKEDSET0000001"
+        let plantedId = "01KQ0SWAPPLANTED0000000001"
+        func decoy(_ name: String, planted: Bool = false) throws -> URL {
+            let url = tmpRoot.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            if planted {
+                // What another account would leave there.
+                _ = try WorkspaceSnapshotStore(currentDirectory: url, legacyDirectory: url, fileManager: .default)
+                    .writeToDefaultDirectory(makeEnvelope(snapshotId: plantedId))
+            }
+            return url
+        }
+        func putBack(_ folder: URL) throws {
+            try FileManager.default.removeItem(at: folder)
+            XCTAssertEqual(rename(moved.path, folder.path), 0)
+        }
+
+        StoreSwap.arm(root, decoy: try decoy("decoy-1"), movedTo: moved)
+        _ = try store.writeToDefaultDirectory(makeEnvelope(snapshotId: snapshotId))
+        XCTAssertTrue(StoreSwap.happened(root))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appendingPathComponent("\(snapshotId).json").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        try putBack(root)
+
+        let sets = root.appendingPathComponent("sets", isDirectory: true)
+        try FileManager.default.createDirectory(at: sets, withIntermediateDirectories: true)
+        StoreSwap.arm(sets, decoy: try decoy("decoy-2"), movedTo: moved)
+        _ = try store.writeSet(makeSet(setId))
+        XCTAssertTrue(StoreSwap.happened(sets))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appendingPathComponent("\(setId).json").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sets.path), [])
+        try putBack(sets)
+
+        StoreSwap.arm(root, decoy: try decoy("decoy-3", planted: true), movedTo: moved)
+        XCTAssertEqual(try store.list().map(\.snapshotId), [snapshotId])
+        XCTAssertTrue(StoreSwap.happened(root))
+        try putBack(root)
+
+        StoreSwap.arm(root, decoy: try decoy("decoy-4", planted: true), movedTo: moved)
+        XCTAssertThrowsError(try store.read(byId: plantedId)) {
+            XCTAssertEqual(($0 as? WorkspaceSnapshotStore.StoreError)?.code, "snapshot_not_found")
+        }
+        XCTAssertTrue(StoreSwap.happened(root))
+    }
 }

@@ -1666,6 +1666,37 @@ final class HCRemoteArtifactTests: XCTestCase {
         XCTAssertNil(HCRemoteArtifactStore.overrideBase([HCRemoteArtifactStore.overrideVariable: "file:///tmp/assets"]))
         XCTAssertNil(HCRemoteArtifactStore.overrideBase([:]))
     }
+
+    /// C11-716: the cache folder swapped for another right after its check.
+    /// A download lands in the folder checked, never the one swapped in, and
+    /// a copy waiting in a folder swapped in before a read is never used.
+    func testACacheFolderSwappedAfterItsCheckIsNeitherWrittenNorUsed() throws {
+        addTeardownBlock { StoreSwap.disarm() }
+        let c11 = try artifact("c11", cliBytes)
+        let served = Served(cliBytes, dir: tmp)
+        let folder = store(served).cachedURL(c11).deletingLastPathComponent()
+        let decoy = tmp.appendingPathComponent("decoy", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoy, withIntermediateDirectories: true)
+        let moved = tmp.appendingPathComponent("moved", isDirectory: true)
+        StoreSwap.arm(folder, decoy: decoy, movedTo: moved)
+        _ = store(served).resolve(c11)
+        XCTAssertTrue(StoreSwap.happened(folder))
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(c11.name)), cliBytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+
+        let readServed = Served(cliBytes, dir: tmp)
+        let readStore = HCRemoteArtifactStore(cacheRoot: tmp.appendingPathComponent("cache-2"),
+                                              fetch: { readServed.fetch($0, $1) }, overrideBase: nil)
+        let readFolder = readStore.cachedURL(c11).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: readFolder, withIntermediateDirectories: true)
+        let planted = tmp.appendingPathComponent("planted", isDirectory: true)
+        try FileManager.default.createDirectory(at: planted, withIntermediateDirectories: true)
+        try cliBytes.write(to: planted.appendingPathComponent(c11.name))
+        StoreSwap.arm(readFolder, decoy: planted, movedTo: tmp.appendingPathComponent("moved-2", isDirectory: true))
+        _ = readStore.resolve(c11)
+        XCTAssertTrue(StoreSwap.happened(readFolder))
+        XCTAssertEqual(readServed.asked.count, 1, "the copy in the folder swapped in was used")
+    }
 }
 
 /// C11H-392: the real downloader, with a stand-in for the network. A redirect

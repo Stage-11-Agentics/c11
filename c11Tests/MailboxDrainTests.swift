@@ -2294,6 +2294,24 @@ extension MailboxAdmissionCLITests {
                        "c11 wrote into a folder on a disk that keeps no owners")
         XCTAssertTrue(ran.stdout.contains("/.c11/claude-teams-bin/tmux"), ran.stdout + ran.stderr)
 
+        // `~/.cmuxterm` itself is fine, but its `claude-teams-bin` is the
+        // user's link onto such a disk: c11's own folder again.
+        let innerHome = home.appendingPathComponent("h3", isDirectory: true)
+        let cmuxterm = innerHome.appendingPathComponent(".cmuxterm", isDirectory: true)
+        try FileManager.default.createDirectory(at: cmuxterm, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(cmuxterm.path, 0o700), 0)
+        let usb3 = innerHome.appendingPathComponent("usb3", isDirectory: true)
+        XCTAssertEqual(mkdir(usb3.path, 0o755), 0)
+        try FileManager.default.createSymbolicLink(atPath: cmuxterm.appendingPathComponent("claude-teams-bin").path,
+                                                   withDestinationPath: usb3.path)
+        let ranInner = try launchCLI(["claude-teams", "--version"], home: innerHome,
+                                     environment: path.merging(["C11_CLI_TEST_FOLDERS_KEEPING_NO_OWNERS": try Self.physical(usb3)]) { _, new in new },
+                                     socket: nil).finish()
+        XCTAssertEqual(ranInner.status, 0, ranInner.stderr)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: usb3.path), [],
+                       "the shim was written onto a disk that keeps no owners")
+        XCTAssertTrue(ranInner.stdout.contains("/.c11/claude-teams-bin/tmux"), ranInner.stdout + ranInner.stderr)
+
         let both = try Self.home(in: home, "h2", linking: ".cmuxterm", to: "usb", mode: 0o755)
         let other = both.home.appendingPathComponent("usb2", isDirectory: true)
         XCTAssertEqual(mkdir(other.path, 0o755), 0)
@@ -2380,11 +2398,32 @@ extension MailboxAdmissionCLITests {
         XCTAssertEqual(chmod(store.path, 0o700), 0)
         // `set-buffer` checks the folder to read the store, then to save it.
         let checked = try swapAfterCheck(of: store, number: 2, home: swapHome, socket: socket,
-                                         ["set-buffer", "--name", "mine", "echo c11-716"])
+                                         ["set-buffer", "--name", "mine", "echo c11-716"]).checked
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.path), [],
                        "the buffer was saved into the folder put in place of the store")
         XCTAssertTrue(try String(contentsOf: checked.appendingPathComponent("tmux-compat-store.json"), encoding: .utf8)
             .contains("c11-716"))
+    }
+
+    /// The tmux-compat store is read only from the folder checked: hooks
+    /// planted in a folder put in place of `~/.cmuxterm` right after the
+    /// check are never listed.
+    func testTheTmuxStoreIsReadOnlyFromTheFolderChecked() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let swapHome = home.appendingPathComponent("tmux-read-home", isDirectory: true)
+        let store = swapHome.appendingPathComponent(".cmuxterm", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(store.path, 0o700), 0)
+        let saved = try launchCLI(["set-hook", "after-split-window", "echo c11-716-own"], home: swapHome, socket: socket).finish()
+        XCTAssertEqual(saved.status, 0, saved.stderr)
+        let planted = try String(contentsOf: store.appendingPathComponent("tmux-compat-store.json"), encoding: .utf8)
+            .replacingOccurrences(of: "c11-716-own", with: "c11-716-planted")
+        let listed = try swapAfterCheck(of: store, number: 1, home: swapHome, socket: socket,
+                                        planting: ["tmux-compat-store.json": Data(planted.utf8)],
+                                        ["set-hook", "--list"]).ran
+        XCTAssertTrue(listed.stdout.contains("c11-716-own"), listed.stdout + listed.stderr)
+        XCTAssertFalse(listed.stdout.contains("c11-716-planted"), "a hook was read from the folder put in place of the store")
     }
 
     /// `c11 restore <file>` stages the file only into the store folder
@@ -2399,17 +2438,20 @@ extension MailboxAdmissionCLITests {
         let store = swapHome.appendingPathComponent(".c11-snapshots", isDirectory: true)
         try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
         XCTAssertEqual(chmod(store.path, 0o700), 0)
-        let checked = try swapAfterCheck(of: store, number: 1, home: swapHome, socket: socket, ["restore", file.path])
+        let checked = try swapAfterCheck(of: store, number: 1, home: swapHome, socket: socket, ["restore", file.path]).checked
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.path), [],
                        "the snapshot was staged into the folder put in place of the store")
         XCTAssertTrue(FileManager.default.fileExists(atPath: checked.appendingPathComponent("\(snapshotId).json").path))
     }
 
     /// Runs the CLI, and once it has checked `folder` for the `number`th
-    /// time, moves that folder to `<folder>-checked` and makes an empty
-    /// 0700 folder in its place. Returns where the checked folder went.
+    /// time, moves that folder to `<folder>-checked` and makes a 0700 folder
+    /// in its place holding `planted`. Returns where the checked folder went,
+    /// and the run.
+    @discardableResult
     private func swapAfterCheck(of folder: URL, number: Int, home swapHome: URL, socket: FakeAppSocket?,
-                                _ args: [String]) throws -> URL {
+                                planting planted: [String: Data] = [:],
+                                _ args: [String]) throws -> (checked: URL, ran: (status: Int32, stdout: String, stderr: String)) {
         let signals = home.appendingPathComponent("signals-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: signals, withIntermediateDirectories: true)
         let cli = try launchCLI(args, home: swapHome,
@@ -2421,9 +2463,10 @@ extension MailboxAdmissionCLITests {
         let checked = URL(fileURLWithPath: folder.path + "-checked", isDirectory: true)
         XCTAssertEqual(rename(folder.path, checked.path), 0)
         XCTAssertEqual(mkdir(folder.path, 0o700), 0)
+        for (name, data) in planted { try PrivateFileWriter.write(data, to: folder.appendingPathComponent(name)) }
         XCTAssertTrue(FileManager.default.createFile(atPath: signals.appendingPathComponent("go").path, contents: nil))
-        _ = try cli.finish()
-        return checked
+        let ran = try cli.finish()
+        return (checked, (ran.status, ran.stdout, ran.stderr))
     }
 
     /// A `claude` that prints the `tmux` it would run.

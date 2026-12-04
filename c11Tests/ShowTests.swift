@@ -2164,7 +2164,9 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
         window.identifier = NSUserInterfaceItemIdentifier("cmux.main.\(windowId.uuidString)")
         app.registerMainWindow(window, windowId: windowId, workspaceManager: manager,
                                sidebarState: SidebarState(), sidebarSelectionState: SidebarSelectionState())
-        ShowOwnAddresses.provider = { .init(names: ["operator-mac", "operator-mac.local"], addresses: ["192.168.1.20"]) }
+        // This Mac, as the fence sees it: documentation addresses, so a test
+        // that fails open still reaches nothing real.
+        ShowOwnAddresses.provider = { .init(names: ["operator-mac", "operator-mac.local"], addresses: ["198.51.100.20"]) }
         // No name reaches real DNS: a public answer, and one name that answers this Mac.
         ShowHostResolver.lookup = { host in host == "loop.example.invalid" ? ["127.0.0.1"] : ["203.0.113.7"] }
         tmp = FileManager.default.temporaryDirectory.appendingPathComponent("show-link-fence-\(UUID().uuidString)")
@@ -2270,8 +2272,8 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
 
     func testALinkToThisMacIsRefusedWhereTheOperatorSeesIt() async throws {
         let (_, renderer) = try openShownMarkdown("/home/agent/notes.md")
-        for link in ["http://127.0.0.1:8737/", "http://localhost:5173/", "http://192.168.1.20/",
-                     "http://operator-mac.local:3000/", "https://loop.example.invalid/"] {
+        for link in ["http://127.0.0.1:9/", "http://localhost:9/", "http://198.51.100.20:9/",
+                     "http://operator-mac.local:9/", "https://loop.example.invalid:9/"] {
             clearNotice(in: renderer.webView)
             await renderer.routeLink(link, modifiers: [:], position: nil)?.value
             XCTAssertEqual(browsers.count, 0, "\(link) opened a browser panel")

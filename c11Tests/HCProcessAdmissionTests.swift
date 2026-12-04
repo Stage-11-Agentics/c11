@@ -346,7 +346,7 @@ final class HCProcessAdmissionTests: XCTestCase {
         try assertReason(uninstalled, .backendNotInstalled, "stop=backend_not_installed")
 
         let slow = HCProcessAdmission()
-        slow.install(inventory: Inventory(snapshot([record()]), delay: 500_000_000))
+        slow.install(inventory: Inventory(snapshot([record()]), delay: 30_000_000_000))
         let timedOut = await Task.detached { slow.checkOnSocketWorker(peer: peer, requiresOwnership: true) }.value
         try assertReason(timedOut, .inventoryTimeout, "stop=inventory_timeout budget_ms=50")
     }
@@ -521,6 +521,9 @@ final class HCProcessAdmissionTests: XCTestCase {
         XCTAssertEqual(result.0.decision, .pending)
         XCTAssertEqual(result.0.stop, .inventoryTimeout, "slow inventory must not consume a short hook's deadline")
         XCTAssertLessThan(result.1, 10, "a backstop")
+        // The wait and the stop reason both read this budget, so a longer wait
+        // fails here without a wall-clock bound.
+        XCTAssertEqual(HCProcessAdmission.socketWorkerInventoryBudgetMilliseconds, 50)
     }
 
     func testActualKernelProcessIdentity() {

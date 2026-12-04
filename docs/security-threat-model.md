@@ -1102,7 +1102,7 @@ command is complete, checked after each 4 KiB read. One command line may
 be 64 MiB; a longer one is refused (`request_too_large`), nothing of it is
 run and the connection is closed, which a client still writing sees as a
 failed write. c11's own clients send nothing near that: the CLI stops a
-JSON workspace plan at 16 MiB and hc stops one terminal input at 1 MiB,
+JSON workspace plan at 16 MiB and hc stops one terminal input under 1 MiB,
 each somewhat larger on the wire once escaped. A connection that would be
 refused at that moment (the `c11Only` rule above, or no password login
 yet) may hold 1 MiB of an unfinished line; past that c11 answers with the

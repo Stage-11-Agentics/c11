@@ -4263,8 +4263,8 @@ final class C11RelayReadScopeTests: XCTestCase {
         }
         defer { ShowViewerController.shared.close(caller: panelA, source: nil) }
         let viewer = try XCTUnwrap(wsA.panels[outcome.panel] as? BrowserPanel)
-        // What a page on the operator's network would leave behind.
-        let mark = "PAGE-SET-7F3A", pageTitle = "Router admin PAGE-SET-7F3A", pageURL = "http://192.0.2.1/PAGE-SET-7F3A"
+        // What the page itself would set.
+        let mark = "PAGE-SET-7F3A", pageTitle = "Page title PAGE-SET-7F3A", pageURL = "http://192.0.2.1/PAGE-SET-7F3A"
         viewer.setPageForTesting(title: pageTitle, url: try XCTUnwrap(URL(string: pageURL)))
         let deadline = Date().addingTimeInterval(5)
         while wsA.panelTitle(panelId: viewer.id) != pageTitle, Date() < deadline {

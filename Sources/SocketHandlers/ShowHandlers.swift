@@ -107,7 +107,7 @@ extension TerminalController {
 
     /// C11-726: what `show.open` says about the viewer's load. This Mac's own
     /// agents get the whole check. A linked machine gets a bare status:
-    /// `opened` for a URL, whose viewer may reach the operator's networks, and
+    /// `opened` for a URL, with nothing about what its viewer loaded, and
     /// for a file the status its entry document earned (settled at commit, so
     /// nothing the page does moves it). No size, count, HTTP status or reason
     /// goes back.

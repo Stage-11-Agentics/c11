@@ -1552,8 +1552,8 @@ whose only panel-creating method is `show.open`, with `show.close` to close
 what it showed. A relayed
 show carries no machine, placement or session parameter, and a path is always
 read on the caller's own machine. The agent can show, show again and close
-what it showed. It cannot evaluate script in a viewer, click in it or
-navigate it. A show that lands while c11 is away waits as a Feed row and
+what it showed. It cannot evaluate script in a viewer, click in it,
+navigate it or read what it loaded. A show that lands while c11 is away waits as a Feed row and
 opens only when the operator opens the panel that showed it (from Feed or a
 jump), never from an agent's request.
 
@@ -1643,11 +1643,8 @@ address is never taken as a local markdown path. Snapshots and blueprints
 leave the viewer's page, file and show record out, so a plan never rebuilds
 it as an ordinary panel.
 
-**Blind.** A linked machine's agent can make its viewer load pages on the
-operator's networks: private, CGNAT and ULA addresses stay reachable,
-because showing that machine's own development server at a LAN or tailnet
-address is the main use of `c11 show`. c11 carries nothing about those
-pages back:
+**Blind.** c11 carries nothing about what a linked machine's viewer loads
+back to that machine:
 
 - `show.open` from a linked machine answers `opened` for a URL. For a file
   it answers `loaded`, `failed` or `timeout`, settled when the file's entry
@@ -1783,6 +1780,7 @@ git diff <last-tag>..HEAD -- \
   Sources/HC/HCBuildVerifier.swift \
   Sources/Relay/C11RelayPolicy.swift \
   Sources/Relay/C11RelayAuth.swift \
+  Sources/Relay/C11RelayHC.swift \
   Sources/Panels/BrowserPageGuards.swift \
   Sources/Panels/BrowserExternalOpenGate.swift \
   Sources/Panels/BrowserPopupWindowController.swift \
@@ -1795,6 +1793,7 @@ git diff <last-tag>..HEAD -- \
   Sources/Show/ShowSchemeHandler.swift \
   Sources/Show/ShowViewerLoopbackBlocker.swift \
   Sources/Show/ShowPointAndSay.swift \
+  Sources/Show/ShowViewers.swift \
   Sources/SocketHandlers/ShowHandlers.swift \
   Sources/PrivateFileWriter.swift \
   Sources/LaunchPromptStore.swift \
@@ -1814,8 +1813,9 @@ renderer library is upgraded. `EventLog.swift` owns the data-at-rest posture for
 the activity history. The paths after `PanelLinkActivation.swift` are the
 files that own the other boundaries this document describes: panel-link
 parsing and scheme claims, the socket's connection gate and hc ownership
-walk, the hc build check, the relay's policy and credentials, the
-browser's page guards, outside-open gate and pop-up routes, the OSC 52 and
+walk, the hc build check, the relay's policy, credentials and the
+executor that filters its replies, the browser's page guards, outside-open
+gate and pop-up routes, the OSC 52 and
 file-drop gates, the `c11 show` fence, the linked-store rule and launch
 prompts, the mail that reaches agents' terminals, and the session-resume
 wrappers in `Resources/bin/`. A busy folder is named by its boundary files

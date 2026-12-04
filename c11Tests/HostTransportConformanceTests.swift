@@ -636,11 +636,18 @@ class HostTransportConformanceSuite: XCTestCase {
         let first = await drain(b.receive(from: "studio"), expecting: 1).map(\.id)
         XCTAssertEqual(first, [newer.id])
         XCTAssertEqual(h.releaseLateAccepts(), 1, "the late completion was attempted")
-        let late = await drain(b.receive(from: "studio"), expecting: 0).map(\.id)
-        XCTAssertTrue(late.isEmpty, "the late seq 5 never reaches the consumer")
+        let lateInbox = b.receive(from: "studio")
+        var late = await drain(lateInbox, expecting: 0).map(\.id)
         if h.timeoutDelivery == .unknown {
+            // The acknowledgement follows the drop: read on until it lands, so a
+            // stale write that arrives after the quiet tail is still seen.
+            let deadline = Date().addingTimeInterval(Self.arrivalBackstop)
+            while !h.isAcknowledged(older.id, by: "laptop"), Date() < deadline {
+                if case .envelope(let envelope)? = await lateInbox.next(timeout: 0.05) { late.append(envelope.id) }
+            }
             XCTAssertTrue(h.isAcknowledged(older.id, by: "laptop"), "an applied-late stale write is acknowledged and dropped")
         }
+        XCTAssertTrue(late.isEmpty, "the late seq 5 never reaches the consumer")
     }
 
     /// A multi-key clear split into tombstones (title at 5, description at 6)

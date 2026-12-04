@@ -75,7 +75,9 @@ final class RelayTestNetwork: @unchecked Sendable {
 
     /// The relay's claim bound toward a silent peer, at the bottom of its
     /// allowed range: the cancel at this deadline is what such a send measures.
-    let claimMilliseconds = C11Relay.claimMillisecondsRange.lowerBound
+    /// A test that needs the silent peer to see (park) the request first raises
+    /// it, since the pump must scan the slot before the client withdraws it.
+    var claimMilliseconds = C11Relay.claimMillisecondsRange.lowerBound
     /// Toward a peer that claims, the top of the range: a backstop a loaded
     /// host's descheduled pump never meets, since the claim ends the wait.
     let answeringClaimMilliseconds = C11Relay.claimMillisecondsRange.upperBound
@@ -506,6 +508,9 @@ final class RelayTestNetworkSilenceTests: XCTestCase {
         let h = RelayHostTransportHarness()
         let a = h.endpoint("studio")
         let store = h.network.store(from: "studio", to: "laptop")
+        // The first request must be parked: give the pump the whole claim range
+        // to scan it, not the short bound a descheduled pump can miss.
+        h.network.claimMilliseconds = h.network.answeringClaimMilliseconds
         func write(_ seq: UInt64) -> HostEnvelope {
             HostEnvelope(id: HostTransportTestIDs.make(), from: "id:sender", to: "c11:layer", body: Data("v".utf8),
                          state: .init(panel: UUID(), key: "metadata.title", seq: seq))

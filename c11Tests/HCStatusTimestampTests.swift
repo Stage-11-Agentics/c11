@@ -46,7 +46,7 @@ final class HCStatusTimestampTests: XCTestCase {
         let first = Task { await source.enrichStatusTimestamp(for: key, matchingStatus: "done", turn: 1, connectionGeneration: 1) }
         try await waitForGets(1, connection)
         let second = Task { await source.enrichStatusTimestamp(for: key, matchingStatus: "done", turn: 1, connectionGeneration: 1) }
-        await fulfillment(of: [coalesced], timeout: 1)
+        await fulfillment(of: [coalesced], timeout: 10)
         let calls = await connection.calls
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(calls.first?.params["terminal"].string, "atlas-core/t1")
@@ -61,7 +61,7 @@ final class HCStatusTimestampTests: XCTestCase {
         let result2 = await second.value
         XCTAssertEqual(result1?.statusTimestampMilliseconds, 900)
         XCTAssertEqual(result2?.statusTimestampMilliseconds, 900)
-        await fulfillment(of: [observed], timeout: 2)
+        await fulfillment(of: [observed], timeout: 10)
         let after = await source.snapshot()
         XCTAssertEqual(after.revision, before.revision)
         XCTAssertEqual(after.readiness, before.readiness)

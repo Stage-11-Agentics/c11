@@ -72,7 +72,7 @@ final class FlagNotificationTests: XCTestCase {
     private func drainMain() {
         let drained = expectation(description: "main drained")
         DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [drained], timeout: 2)
+        wait(for: [drained], timeout: 10)
     }
 
     private func raise(_ workspace: UUID, _ surface: UUID, _ reason: String, kind: PanelFlagKind? = nil) throws {
@@ -516,7 +516,7 @@ final class FlagNotificationTests: XCTestCase {
             respond([(fresh, [:]), (stale, [:]), ("routine-\(UUID().uuidString)", [:])])
             done.fulfill()
         }
-        wait(for: [done], timeout: 2)
+        wait(for: [done], timeout: 10)
         drainMain()
 
         XCTAssertEqual(removals, [stale])

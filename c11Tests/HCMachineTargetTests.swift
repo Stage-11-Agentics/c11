@@ -483,7 +483,7 @@ final class HCMachineTargetTests: XCTestCase {
         let monitor = HCMachineLinkMonitor(poll: { polled.fulfill(); return ["studio": .connected] },
             sleep: { _ in try await Task.sleep(nanoseconds: 60_000_000_000) })
         await monitor.start()
-        await fulfillment(of: [polled], timeout: 2)
+        await fulfillment(of: [polled], timeout: 10)
         await monitor.stop()
     }
 

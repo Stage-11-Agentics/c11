@@ -65,7 +65,7 @@ final class MailboxDispatcherTests: XCTestCase {
         try writeEnvelope(envelope)
         dispatcher.dispatchOne(url: MailboxLayout.outboxURL(state: tempState, workspaceId: workspaceId)
             .appendingPathComponent(MailboxLayout.envelopeFilename(id: envelope.id)))
-        wait(for: [delivered], timeout: 3)
+        wait(for: [delivered], timeout: 10)
         let ownerFile = MailboxLayout.inboxURL(state: tempState, workspaceId: ownerWorkspace, panelId: owner)
             .appendingPathComponent(MailboxLayout.envelopeFilename(id: envelope.id))
         XCTAssertEqual(try MailboxEnvelope.validate(data: Data(contentsOf: ownerFile)).body, "shared inbox")

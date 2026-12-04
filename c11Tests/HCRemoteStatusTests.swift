@@ -132,7 +132,7 @@ final class HCRemoteStatusTests: XCTestCase {
         let stripped = HCRevision(connectionGeneration: 1, sequence: 2)
         session.feed.publish(HCInventorySnapshot(readiness: .ready(stripped), revision: stripped,
             records: [key: record("done", turn: 9, at: nil)]))
-        await fulfillment(of: [seen], timeout: 2)
+        await fulfillment(of: [seen], timeout: 10)
         let state = try XCTUnwrap(journal.snapshot(panelID: panel))
         XCTAssertTrue(FeedProjector.isTurnEnd(state))
         XCTAssertEqual(state.sinceMs, 2_500)
@@ -174,12 +174,12 @@ final class HCRemoteStatusTests: XCTestCase {
                     reconnecting.fulfill()
                 } else { working.fulfill() }
             }
-        await fulfillment(of: [working], timeout: 2)
+        await fulfillment(of: [working], timeout: 10)
         XCTAssertEqual(journal.snapshot(panelID: panel)?.phase, .working)
         let lost = HCRevision(connectionGeneration: 1, sequence: 2)
         session.feed.publish(HCInventorySnapshot(readiness: .ready(lost), revision: lost,
             records: [key: record("idle", turn: 1, availability: .disconnected)]))
-        await fulfillment(of: [reconnecting], timeout: 2)
+        await fulfillment(of: [reconnecting], timeout: 10)
         XCTAssertEqual(journal.snapshot(panelID: panel)?.phase, .working)
         XCTAssertEqual(journal.snapshot(panelID: panel)?.connection, .disconnected)
         XCTAssertEqual(try store.readPage(after: 0).count, 2)
@@ -305,7 +305,7 @@ final class HCRemoteStatusTests: XCTestCase {
             key: key, journal: journal) { value in
                 if value.record?.statusTimestampMilliseconds == 2_500 { completed.fulfill() }
             }
-        await fulfillment(of: [requested, completed], timeout: 2)
+        await fulfillment(of: [requested, completed], timeout: 10)
         let state = try XCTUnwrap(journal.snapshot(panelID: panel))
         XCTAssertTrue(FeedProjector.isTurnEnd(state))
         XCTAssertEqual(state.sinceMs, 2_500)

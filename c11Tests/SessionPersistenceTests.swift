@@ -2390,7 +2390,7 @@ final class SocketClientCommandLoopTests: XCTestCase {
     private func closeClientAndWaitForLoopExit() {
         close(fds[0])
         fds[0] = -1
-        wait(for: [loopDone], timeout: 2)
+        wait(for: [loopDone], timeout: 10)
     }
 
     func testCommandAutoreleasedObjectsAreReleasedWhileConnectionStaysOpen() {

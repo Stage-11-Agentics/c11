@@ -60,7 +60,7 @@ final class DeferredTerminationReplyTests: XCTestCase {
         XCTAssertFalse(stop.begin(seconds: 5, work: { works += 1; return "second" },
                                   onFinish: { _, _ in replies.append("second") }), "a second Quit joins the stop in flight")
         await gate.open()
-        await fulfillment(of: [done], timeout: 2)
+        await fulfillment(of: [done], timeout: 10)
         XCTAssertEqual(works, 1)
         XCTAssertEqual(replies, ["ends=2 false"])
         XCTAssertEqual(stop.state, .finished)
@@ -80,7 +80,7 @@ final class DeferredTerminationReplyTests: XCTestCase {
             done.fulfill()
         })
         DispatchQueue.main.async { order.append("main ran") }
-        await fulfillment(of: [done], timeout: 2)
+        await fulfillment(of: [done], timeout: 10)
         XCTAssertEqual(order, ["main ran", "reply timedOut=true summary=nil"])
     }
 

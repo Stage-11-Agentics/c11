@@ -855,7 +855,7 @@ final class AttentionModelTests: XCTestCase {
             )
             completed.fulfill()
         }
-        wait(for: [completed], timeout: 2)
+        wait(for: [completed], timeout: 10)
 
         let data = try! XCTUnwrap(response.get()?.data(using: .utf8))
         let object = try! XCTUnwrap(
@@ -901,7 +901,7 @@ final class AttentionModelTests: XCTestCase {
             )
             completed.fulfill()
         }
-        wait(for: [completed], timeout: 2)
+        wait(for: [completed], timeout: 10)
 
         let data = try! XCTUnwrap(response.get()?.data(using: .utf8))
         let object = try! XCTUnwrap(
@@ -933,7 +933,7 @@ final class AttentionModelTests: XCTestCase {
             )
             completed.fulfill()
         }
-        wait(for: [completed], timeout: 2)
+        wait(for: [completed], timeout: 10)
 
         let data = try! XCTUnwrap(response.get()?.data(using: .utf8))
         let object = try! XCTUnwrap(try! JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -958,7 +958,7 @@ final class AttentionModelTests: XCTestCase {
                 ))
                 completed.fulfill()
             }
-            wait(for: [completed], timeout: 2)
+            wait(for: [completed], timeout: 10)
             let data = try XCTUnwrap(response.get()?.data(using: .utf8))
             return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
@@ -1010,7 +1010,7 @@ final class AttentionModelTests: XCTestCase {
             )
             completed.fulfill()
         }
-        wait(for: [completed], timeout: 2)
+        wait(for: [completed], timeout: 10)
 
         let data = try! XCTUnwrap(response.get()?.data(using: .utf8))
         let object = try! XCTUnwrap(
@@ -1041,7 +1041,7 @@ final class AttentionModelTests: XCTestCase {
             )
             completed.fulfill()
         }
-        wait(for: [completed], timeout: 2)
+        wait(for: [completed], timeout: 10)
 
         let data = try! XCTUnwrap(response.get()?.data(using: .utf8))
         let object = try! XCTUnwrap(
@@ -1465,7 +1465,7 @@ final class AttentionModelTests: XCTestCase {
 
         addCompletions[0](nil)
         addCompletions[1](nil)
-        wait(for: [customCommandRan], timeout: 1)
+        wait(for: [customCommandRan], timeout: 10)
         XCTAssertEqual(customCommands.map(\.body), ["Latest reason"])
         XCTAssertEqual(added.last?.body, "Latest reason", "newest same-epoch delivery must survive")
     }

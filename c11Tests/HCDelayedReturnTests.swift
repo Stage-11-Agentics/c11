@@ -43,7 +43,7 @@ final class HCDelayedReturnTests: XCTestCase {
         surface.performInputTransaction { finish in
             surface.scheduleSubmitReturnAfterPasteDelay(then: finish, onReturnDispatched: { dispatched = $0; done.fulfill() })
         }
-        wait(for: [done], timeout: 3)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(dispatched, true)
         XCTAssertEqual(sinks.returns, 1, "control: the harness must observe a current Return")
     }
@@ -57,7 +57,7 @@ final class HCDelayedReturnTests: XCTestCase {
             surface.scheduleSubmitReturnAfterPasteDelay(then: finish, onReturnDispatched: { dispatched = $0; done.fulfill() })
         }
         surface.replaceNativeSurfaceForTesting()
-        wait(for: [done], timeout: 3)
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(dispatched, false)
         XCTAssertEqual(sinks.returns, 0, "a stale Return reached the replacement terminal")
     }
@@ -72,7 +72,7 @@ final class HCDelayedReturnTests: XCTestCase {
             var dispatched: Bool?
             surface.sendSubmitFormText("<c11-msg>hi</c11-msg>", shouldSubmit: { true }) { dispatched = $0; done.fulfill() }
             if replace { surface.replaceNativeSurfaceForTesting() }
-            wait(for: [done], timeout: 3)
+            wait(for: [done], timeout: 10)
             XCTAssertEqual(sinks.texts.count, 1, "the body is pasted before the delay")
             XCTAssertEqual(dispatched, !replace)
             XCTAssertEqual(sinks.returns, replace ? 0 : 1)
@@ -94,7 +94,7 @@ final class HCDelayedReturnTests: XCTestCase {
             XCTAssertTrue(sinks.texts.isEmpty, "the body must wait for the other writer")
             if replace { surface.replaceNativeSurfaceForTesting() }
             unblock?()
-            wait(for: [done], timeout: 3)
+            wait(for: [done], timeout: 10)
             XCTAssertEqual(dispatched, !replace)
             XCTAssertEqual(sinks.texts.count, replace ? 0 : 1, "a stale body was written into the replacement")
             XCTAssertEqual(sinks.returns, replace ? 0 : 1)

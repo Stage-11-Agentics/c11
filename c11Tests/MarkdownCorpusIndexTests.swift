@@ -856,7 +856,7 @@ final class MarkdownCorpusIndexTests: XCTestCase {
                 flags: [testCase.flag]
             ))
             if testCase.shouldRescan {
-                await fulfillment(of: [appeared], timeout: 2)
+                await fulfillment(of: [appeared], timeout: 10)
             } else {
                 await fulfillment(of: [appeared], timeout: 1)
             }

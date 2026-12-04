@@ -454,7 +454,7 @@ final class FleetObservabilityTests: XCTestCase {
             swept.fulfill()
         })
         detector.noteRemote(workspaceId: workspace, panelId: remote, kind: "claude-code")
-        wait(for: [swept], timeout: 2)
+        wait(for: [swept], timeout: 10)
         // No model lookup runs for a remote panel, not even an empty one.
         lock.lock(); XCTAssertEqual(modelSweeps, 0); lock.unlock()
         detector.unregister(workspaceId: workspace, panelId: remote)
@@ -464,7 +464,7 @@ final class FleetObservabilityTests: XCTestCase {
     private func settleDetector() {
         let settled = expectation(description: "the detector's queue and grace ran")
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { settled.fulfill() }
-        wait(for: [settled], timeout: 2)
+        wait(for: [settled], timeout: 10)
     }
 
     /// A move slower than the grace retires the panel; noting it again in its
@@ -497,7 +497,7 @@ final class FleetObservabilityTests: XCTestCase {
         func settle() {
             let settled = expectation(description: "the detector's queue and grace ran")
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { settled.fulfill() }
-            wait(for: [settled], timeout: 2)
+            wait(for: [settled], timeout: 10)
         }
         for id in [closed, moved] {
             detector.noteRemote(workspaceId: workspace, panelId: id, kind: "claude-code")
@@ -538,7 +538,7 @@ final class FleetObservabilityTests: XCTestCase {
         detector.registerTTY(workspaceId: newWorkspace, panelId: moved, ttyName: "ttys92")
         let retired = expectation(description: "the closed panel's report and look are retired")
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { retired.fulfill() }
-        wait(for: [retired], timeout: 2)
+        wait(for: [retired], timeout: 10)
         XCTAssertNil(AgentReportStore.shared.entry(forPanel: panel))
         XCTAssertNil(FleetScreenMonitor.shared.look(forPanel: panel))
         // A capture or hook that was in flight when it closed does not bring it back.

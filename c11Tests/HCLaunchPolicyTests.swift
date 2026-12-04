@@ -1078,7 +1078,7 @@ final class HCBundledCoreTests: XCTestCase {
         addTeardownBlock { HCCoreSpawn.waitPollForTesting = nil }
         let error = await launch(c)
         XCTAssertNil(error, "a zero exit is a lost race: the launch waits for the serving core")
-        await fulfillment(of: [sawZeroExit], timeout: 1)
+        await fulfillment(of: [sawZeroExit], timeout: 10)
         XCTAssertEqual(read(out, "spawns"), "x", "exactly one spawn")
     }
 

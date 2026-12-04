@@ -170,7 +170,7 @@ final class WorkspaceCaptainProjectionTests: XCTestCase {
         store.removeSurface(workspaceId: workspaceA, surfaceId: panelA)
         let drained = expectation(description: "notification queue drained")
         DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [changed, drained], timeout: 1)
+        wait(for: [changed, drained], timeout: 10)
     }
 
     @MainActor

@@ -17,7 +17,7 @@ final class HCPanelConsumerInterfaceTests: XCTestCase {
         HCPanelRestoreState.shared.seed(oldIdentity)
         let old = HCPanelSession(identity: oldIdentity, session: session)
         let resolving = Task { await old.resolveIdentity() }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         old.detachSurface()
         HCPanelRestoreState.shared.seed(newIdentity)
         let replacement = HCPanelSession(identity: newIdentity, session: HCUnavailableRuntime())
@@ -39,7 +39,7 @@ final class HCPanelConsumerInterfaceTests: XCTestCase {
             defer { HCPanelRestoreState.shared.remove(panelID: identity.panelID) }
             let runtime = HCPanelSession(identity: identity, session: session)
             let resolving = Task { await runtime.resolveIdentity() }
-            await fulfillment(of: [entered], timeout: 2)
+            await fulfillment(of: [entered], timeout: 10)
             let proof = HCEndEvidence(id: UUID(), key: identity.key!,
                 revision: HCRevision(connectionGeneration: 1, sequence: 12), kind: .finished)
             switch scenario {

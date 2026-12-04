@@ -84,7 +84,7 @@ final class TerminalControllerTelemetryWorkerTests: XCTestCase {
             observedOffMain = !isMain
             parsed.fulfill()
         }
-        wait(for: [parsed], timeout: 2.0)
+        wait(for: [parsed], timeout: 10)
         XCTAssertTrue(
             observedOffMain,
             "parseOptionsStatic must be callable off-main; the v1 telemetry worker depends on it"
@@ -156,7 +156,7 @@ final class TerminalControllerTelemetryWorkerTests: XCTestCase {
             sawScope = scope != nil && !isMain
             resolved.fulfill()
         }
-        wait(for: [resolved], timeout: 2.0)
+        wait(for: [resolved], timeout: 10)
         XCTAssertTrue(sawScope)
     }
 

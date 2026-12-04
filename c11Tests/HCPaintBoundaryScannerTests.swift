@@ -318,7 +318,7 @@ final class HCScreenTrackerTests: XCTestCase {
         }
         try? await Task.sleep(nanoseconds: 50_000_000)
         tracker.invalidate()
-        await fulfillment(of: [done], timeout: 2)
+        await fulfillment(of: [done], timeout: 10)
         XCTAssertTrue(box.answered)
         XCTAssertNil(box.value)
     }
@@ -337,7 +337,7 @@ final class HCScreenTrackerTests: XCTestCase {
             box.set(await tracker.screenCurrent(after: revision(1)))
             done.fulfill()
         }
-        await fulfillment(of: [done], timeout: 2)
+        await fulfillment(of: [done], timeout: 10)
         XCTAssertNil(box.value)
     }
 

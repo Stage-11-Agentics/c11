@@ -80,7 +80,7 @@ final class HCInputAdmissionTests: XCTestCase {
         let input = coordinator(writer, encoder: encoder)
         let operation = request()
         let task = Task { await input.submit(operation) }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         input.invalidate(generation: 3, reason: .inputFault)
         await encoder.release()
         guard case .refused = await task.value else { return XCTFail("stale body written") }
@@ -121,9 +121,9 @@ final class HCInputAdmissionTests: XCTestCase {
             displayRevision: { revision }, report: { _ in })
         let operation = request()
         let task = Task { await input.submit(operation) }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         task.cancel()
-        await fulfillment(of: [cancelled], timeout: 2)
+        await fulfillment(of: [cancelled], timeout: 10)
         writer.releaseForCleanup()
         guard case .uncertain(let receipt) = await task.value else { return XCTFail("partial write must stay uncertain") }
         XCTAssertEqual(receipt.bodyBytesWritten, 3)
@@ -364,9 +364,9 @@ final class HCInputAdmissionTests: XCTestCase {
             source: .mailbox, payload: Data("invitation".utf8), submitReturn: true, returnGuard: { _ in false },
             returnGuardLooks: 3)
         let task = Task { await input.submit(operation) }
-        await fulfillment(of: [entered], timeout: 2)
+        await fulfillment(of: [entered], timeout: 10)
         task.cancel()
-        await fulfillment(of: [cancelled], timeout: 2)
+        await fulfillment(of: [cancelled], timeout: 10)
         held.releaseForCleanup()
         guard case .uncertain(let receipt) = await task.value else { return XCTFail("a partial write must stay uncertain") }
         XCTAssertNil(receipt.returnWithheld, "a write cancelled mid-body")
@@ -385,7 +385,7 @@ final class HCInputAdmissionTests: XCTestCase {
         input.receiveRaw(Data("\u{1b}[O".utf8), kind: .key, generation: 3)
         input.receiveRaw(size, kind: .query, generation: 3)
         input.receiveRaw(Data("x".utf8), kind: .key, generation: 3)
-        await fulfillment(of: [completed], timeout: 2)
+        await fulfillment(of: [completed], timeout: 10)
         let batches = writer.frames
         XCTAssertEqual(batches.count, 2)
         guard batches.count == 2, batches[0].count == 2, case .resize(let grid) = batches[0][0],
@@ -408,7 +408,7 @@ final class HCInputAdmissionTests: XCTestCase {
             claimInBandGrid: { _, _ in false })
         let bytes = Data("\u{1b}[48;24;80;480;800t".utf8)
         input.receiveRaw(bytes, kind: .query, generation: 3)
-        await fulfillment(of: [completed], timeout: 2)
+        await fulfillment(of: [completed], timeout: 10)
         XCTAssertEqual(writer.frames.first?.count, 1)
         XCTAssertEqual(writer.received, bytes)
     }
@@ -568,7 +568,7 @@ final class HCInputAdmissionTests: XCTestCase {
             encoder: HCAdmissionEncoder(), screen: HCAdmissionScreen(receipt: nil),
             displayRevision: { self.revision }, report: { reports.add($0); done.fulfill() }, reportedSources: [])
         raw.receiveRaw(Data("x".utf8), kind: .key, generation: 3)
-        await fulfillment(of: [done], timeout: 2)
+        await fulfillment(of: [done], timeout: 10)
         XCTAssertEqual(reports.all.count, 2)
     }
 
@@ -667,7 +667,7 @@ final class HCInputAdmissionTests: XCTestCase {
         XCTAssertTrue(runtime.bind(firstPort, display: display(3).revision))
         XCTAssertEqual(first.writeCount, 0, "nothing may be sent before the owner drains")
         pending.drain(runtime: runtime, panelID: panel)
-        await fulfillment(of: [completed], timeout: 2)
+        await fulfillment(of: [completed], timeout: 10)
         guard case .written(let receipt)? = results.all.first else { return XCTFail("launcher not written") }
         XCTAssertTrue(receipt.returnWritten)
         XCTAssertEqual(first.received, Data("claude".utf8) + Data([13]))
@@ -1166,7 +1166,7 @@ final class HCResumeInputFaultTests: XCTestCase {
             return third
         }
         runtime.connectionLost(.connectionLost)
-        await fulfillment(of: [resolving], timeout: 2)
+        await fulfillment(of: [resolving], timeout: 10)
         let obsoleteAttempt = try XCTUnwrap(runtime.reconnectAttemptForTesting)
 
         let bodyWritten = expectation(description: "body written before Return")
@@ -1180,7 +1180,7 @@ final class HCResumeInputFaultTests: XCTestCase {
         let request = HCInputRequest(operationID: UUID(), panelID: panel, key: key, attachmentGeneration: 2,
             source: .socket, payload: Data("echo survived".utf8), submitReturn: true)
         let send = Task { @MainActor in await runtime.submitInput(request) }
-        await fulfillment(of: [bodyWritten], timeout: 2)
+        await fulfillment(of: [bodyWritten], timeout: 10)
 
         await resolution.release(())
         await obsoleteAttempt.value

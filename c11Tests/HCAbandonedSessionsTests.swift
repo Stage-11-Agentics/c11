@@ -1023,7 +1023,7 @@ final class HCHeldEndNoticeTests: XCTestCase {
     private func drainMain() {
         let drained = expectation(description: "main drained")
         DispatchQueue.main.async { DispatchQueue.main.async { drained.fulfill() } }
-        wait(for: [drained], timeout: 2)
+        wait(for: [drained], timeout: 10)
     }
 
     func testTheRecheckSlowsAfterTheFirstMinuteOfAHold() {

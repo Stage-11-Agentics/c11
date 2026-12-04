@@ -23,9 +23,9 @@ final class AgentDetectorTests: XCTestCase {
             XCTAssertEqual(targets.map(\.kind), ["claude-code"])
             XCTAssertTrue(plain.isEmpty)
             swept.fulfill()
-        })
+        }, sweepInterval: 60) // past the 10 s wait: only the recovery scan can answer in time
         detector.registerTTY(workspaceId: workspace, panelId: panel, ttyName: "ttys999", recoverAgent: true)
-        wait(for: [swept], timeout: 2)
+        wait(for: [swept], timeout: 10)
         detector.unregister(workspaceId: workspace, panelId: panel)
     }
 

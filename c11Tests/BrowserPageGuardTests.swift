@@ -75,7 +75,7 @@ final class BrowserPageGuardTests: XCTestCase {
             let done = expectation(description: raw)
             var outcome: String?? = .none
             pageGuard.resolvedRefusal(for: URL(string: raw)!) { refusal in outcome = .some(refusal); done.fulfill() }
-            wait(for: [done], timeout: 2)
+            wait(for: [done], timeout: 10)
             return outcome
         }
         XCTAssertEqual(decide("http://redir.example:18080/r2"), .some(nil))

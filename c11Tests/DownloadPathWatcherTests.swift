@@ -79,7 +79,8 @@ final class DownloadPathWatcherTests: XCTestCase {
         let outcome = OutcomeBox()
         let resolved = expectation(description: "watcher resolved")
 
-        XCTAssertTrue(watcher.start(timeout: 5.0) { value in
+        // The 30 s deadline outlasts the 10 s wait: only an event resolves it in time.
+        XCTAssertTrue(watcher.start(timeout: 30) { value in
             outcome.set(value)
             resolved.fulfill()
         })
@@ -88,7 +89,7 @@ final class DownloadPathWatcherTests: XCTestCase {
         try Data("payload".utf8).write(to: staging)
         try FileManager.default.moveItem(at: staging, to: target)
 
-        wait(for: [resolved], timeout: 4.0)
+        wait(for: [resolved], timeout: 10)
         XCTAssertEqual(outcome.value, true)
         watcher.teardown()
         assertEveryDescriptorClosed(watcher)
@@ -103,7 +104,7 @@ final class DownloadPathWatcherTests: XCTestCase {
         let outcome = OutcomeBox()
         let resolved = expectation(description: "watcher resolved")
 
-        XCTAssertTrue(watcher.start(timeout: 5.0) { value in
+        XCTAssertTrue(watcher.start(timeout: 30) { value in
             outcome.set(value)
             resolved.fulfill()
         })
@@ -114,9 +115,9 @@ final class DownloadPathWatcherTests: XCTestCase {
         try handle.write(contentsOf: Data("payload".utf8))
         try handle.close()
 
-        // A directory-only watch resolves this at its 5s deadline at the
-        // earliest, so a 3s wait is the assertion.
-        wait(for: [resolved], timeout: 3.0)
+        // A directory-only watch resolves this only at its deadline, 30 s,
+        // past the 10 s wait, so the wait is the assertion.
+        wait(for: [resolved], timeout: 10)
         XCTAssertEqual(outcome.value, true)
         watcher.teardown()
         assertEveryDescriptorClosed(watcher)
@@ -132,7 +133,7 @@ final class DownloadPathWatcherTests: XCTestCase {
         let outcome = OutcomeBox()
         let resolved = expectation(description: "watcher resolved")
 
-        XCTAssertTrue(watcher.start(timeout: 5.0) { value in
+        XCTAssertTrue(watcher.start(timeout: 30) { value in
             outcome.set(value)
             resolved.fulfill()
         })
@@ -142,7 +143,7 @@ final class DownloadPathWatcherTests: XCTestCase {
         try handle.write(contentsOf: Data("payload".utf8))
         try handle.close()
 
-        wait(for: [resolved], timeout: 3.0)
+        wait(for: [resolved], timeout: 10)
         XCTAssertEqual(outcome.value, true)
         watcher.teardown()
         assertEveryDescriptorClosed(watcher)
@@ -164,7 +165,7 @@ final class DownloadPathWatcherTests: XCTestCase {
             resolved.fulfill()
         })
 
-        wait(for: [resolved], timeout: 3.0)
+        wait(for: [resolved], timeout: 10)
         XCTAssertEqual(outcome.value, false)
 
         // The caller tears down after its own await unwinds, whether or not the

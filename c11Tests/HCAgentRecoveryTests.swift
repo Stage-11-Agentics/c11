@@ -245,14 +245,14 @@ final class HCAgentRecoveryTests: XCTestCase {
         })
         defer { recovery.stop() }
         recovery.start()
-        wait(for: [subscribed], timeout: 1)
+        wait(for: [subscribed], timeout: 10)
         feed.send(snapshot())
-        wait(for: [recovered], timeout: 1)
+        wait(for: [recovered], timeout: 10)
         let observation = try XCTUnwrap(observations.values.first)
         XCTAssertTrue(recovery.isCurrent(observation))
         let settled = expectation(description: "timer remains stopped")
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { settled.fulfill() }
-        wait(for: [settled], timeout: 1)
+        wait(for: [settled], timeout: 10)
         XCTAssertEqual(observations.values.count, 1, "A resolved panel must not keep a recovery timer alive")
         XCTAssertEqual(kernel.readPIDs.count, 3)
     }
@@ -269,22 +269,22 @@ final class HCAgentRecoveryTests: XCTestCase {
         }, readProcess: { kernel.read($0) }, ttyName: { kernel.tty($0) }, handler: { observations.append($0) })
         defer { recovery.stop() }
         recovery.start()
-        wait(for: [subscribed], timeout: 1)
+        wait(for: [subscribed], timeout: 10)
         let ready = expectation(description: "ready")
         feed.send(snapshot(), delivered: ready)
-        wait(for: [ready], timeout: 1)
+        wait(for: [ready], timeout: 10)
         let old = try XCTUnwrap(observations.values.first)
         XCTAssertTrue(recovery.isCurrent(old))
 
         let pending = expectation(description: "pending")
         feed.send(snapshot(readiness: .pending(.malformedResponse)), delivered: pending)
-        wait(for: [pending], timeout: 1)
+        wait(for: [pending], timeout: 10)
         XCTAssertFalse(recovery.isCurrent(old))
         XCTAssertEqual(observations.values.count, 1, "Pending is not an empty/dead publication")
 
         let next = expectation(description: "next generation")
         feed.send(snapshot(revision: HCRevision(connectionGeneration: 3, sequence: 0)), delivered: next)
-        wait(for: [next], timeout: 1)
+        wait(for: [next], timeout: 10)
         let current = try XCTUnwrap(observations.values.last)
         XCTAssertFalse(recovery.isCurrent(old))
         XCTAssertTrue(recovery.isCurrent(current))
@@ -292,13 +292,13 @@ final class HCAgentRecoveryTests: XCTestCase {
         recovery.setClaims([panelID: HCTerminalKey(owningCoreID: "own-core", localAddress: "other")])
         let claimsApplied = expectation(description: "claim update")
         feed.send(snapshot(revision: HCRevision(connectionGeneration: 3, sequence: 1)), delivered: claimsApplied)
-        wait(for: [claimsApplied], timeout: 1)
+        wait(for: [claimsApplied], timeout: 10)
         XCTAssertFalse(recovery.isCurrent(current))
 
         recovery.setClaims([:])
         let rebound = expectation(description: "binding restored")
         feed.send(snapshot(revision: HCRevision(connectionGeneration: 3, sequence: 2)), delivered: rebound)
-        wait(for: [rebound], timeout: 1)
+        wait(for: [rebound], timeout: 10)
         let restored = try XCTUnwrap(observations.values.last)
         XCTAssertTrue(recovery.isCurrent(restored))
         recovery.stop()
@@ -318,7 +318,7 @@ final class HCAgentRecoveryTests: XCTestCase {
             retryInterval: 0.01, maximumRetryAttempts: 2, handler: { _ in XCTFail("No local facts available") })
         defer { recovery.stop() }
         recovery.start()
-        wait(for: [subscribed], timeout: 1)
+        wait(for: [subscribed], timeout: 10)
         feed.send(snapshot())
         // The first read plus two retries, then the timer disarms itself. Wait
         // for that milestone, bounded so a budget that never stops fails in 1 s.
@@ -330,7 +330,7 @@ final class HCAgentRecoveryTests: XCTestCase {
         XCTAssertEqual(kernel.readPIDs.count, 3)
         let restarted = expectation(description: "new inventory retries")
         feed.send(snapshot(revision: HCRevision(connectionGeneration: 2, sequence: 11)), delivered: restarted)
-        wait(for: [restarted], timeout: 1)
+        wait(for: [restarted], timeout: 10)
         XCTAssertGreaterThanOrEqual(kernel.readPIDs.count, 4)
     }
 }

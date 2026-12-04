@@ -59,7 +59,8 @@ final class MessagesPageTests: XCTestCase {
 
     func testRedactedEventOverridesDurableMailboxBodyAndReference() throws {
         let instance = "privacy-test"
-        let log = EventLog(url: EventLogLayout.logURL(state: tempDir, instance: instance), instance: instance)
+        let log = EventLog(url: EventLogLayout.logURL(state: tempDir, instance: instance), instance: instance,
+                           queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         log.open()
         log.append(EventEnvelope(type: .panelInputSent, instance: instance, ts: Date(), payload: [
             "text_recorded": false, "bytes": 11, "kind": "text", "submitted": true,
@@ -160,7 +161,8 @@ final class MessagesPageTests: XCTestCase {
     }
 
     func testRejectedInvalidArtifactFollowsCurrentPolicyWithoutAnAcceptanceDecision() throws {
-        let log = EventLog(url: EventLogLayout.logURL(state: tempDir, instance: "rejected-policy"), instance: "rejected-policy")
+        let log = EventLog(url: EventLogLayout.logURL(state: tempDir, instance: "rejected-policy"), instance: "rejected-policy",
+                           queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "rejected-policy")
         defer { EventEmitter.shared.resetForTesting() }
         let directory = MailboxLayout.rejectedURL(state: tempDir, workspaceId: UUID())

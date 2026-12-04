@@ -64,14 +64,17 @@ final class SelectionReadTests: XCTestCase {
         XCTAssertNil(operation.wait())
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
         XCTAssertGreaterThanOrEqual(elapsed, timeout * 0.9)
-        XCTAssertLessThan(elapsed, timeout + 0.5)
+        // Under the 5 s default: the operation's own 0.2 s ended the wait.
+        XCTAssertLessThan(elapsed, SelectionRead.defaultOperationTimeout)
         XCTAssertFalse(operation.beginCapture())
         XCTAssertFalse(operation.complete("late"))
         XCTAssertFalse(operation.canPublish)
     }
 
     func testCallerCanLeaveWhileCaptureOwnsCleanup() {
-        let operation = SelectionReadOperation<String>(timeout: 0.03)
+        // The capture must begin before the deadline: 1 s leaves a loaded host
+        // time to start the worker block.
+        let operation = SelectionReadOperation<String>(timeout: 1)
         let cleanup = expectation(description: "capture finished its cleanup")
         let gate = DispatchSemaphore(value: 0)
         let began = DispatchSemaphore(value: 0)
@@ -82,10 +85,10 @@ final class SelectionReadTests: XCTestCase {
             defer { cleanup.fulfill() }
             XCTAssertFalse(operation.complete("abandoned native result"))
         }
-        XCTAssertEqual(began.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(began.wait(timeout: .now() + 10), .success)
         XCTAssertNil(operation.wait())
         gate.signal()
-        wait(for: [cleanup], timeout: 1)
+        wait(for: [cleanup], timeout: 10)
     }
 
     func testValueCompletedInTimeSurvivesALateWake() {

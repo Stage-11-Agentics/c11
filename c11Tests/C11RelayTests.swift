@@ -2840,13 +2840,15 @@ final class C11RelayAuthTests: XCTestCase {
         }
     }
 
-    /// A pickup against a core that is not running gives up at once.
+    /// A pickup against a core that is not running gives up at once. The
+    /// store's 30 s timeout is never used: a pickup that waited on it would
+    /// cross the 10 s backstop, which a loaded host never reaches otherwise.
     func testAPickupWithNoCoreGivesNothingAtOnce() {
         let pickup = C11RelayAuth.Pickup(linkID: link.id, creation: UUID(), pad: Data(repeating: 1, count: 32))
-        let store = C11RelayHCStore(socketPath: "/tmp/c11-176-absent-\(UUID().uuidString.prefix(8)).sock", timeout: 0.3)
+        let store = C11RelayHCStore(socketPath: "/tmp/c11-176-absent-\(UUID().uuidString.prefix(8)).sock", timeout: 30)
         let start = Date()
         XCTAssertNil(C11RelayAuth.pickUp(environment: [C11RelayAuth.pickupVariable: pickup.value], store: store))
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
     }
 
     // MARK: Policy
@@ -4219,7 +4221,8 @@ final class C11RelayReadScopeTests: XCTestCase {
              controller.relayReadOutsideScope(["window_id": windowOne], scope: scope, mainBound: 0.2)]
         }
         XCTAssertEqual(answers, [true, true], "no answer from main in time is not_found")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "the hop is bounded")
+        // Under one default main wait for both hops: each used its 0.2 s mainBound.
+        XCTAssertLessThan(Date().timeIntervalSince(started), SelectionRead.defaultOperationTimeout, "the hop is bounded")
     }
 
     func testARelayedPanelLocateAnswersWhileMainIsBusy() throws {

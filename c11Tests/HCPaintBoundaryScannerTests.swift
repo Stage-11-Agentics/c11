@@ -227,7 +227,7 @@ final class HCScreenTrackerTests: XCTestCase {
         let started = Date()
         let receipt = await tracker.screenCurrent(after: revision(1))
         XCTAssertNil(receipt)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5, "the wait must be bounded")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10, "the wait must be bounded (a backstop over the 0.2 s timeout)")
     }
 
     func testEarlyBytesBeforeTheDisplayIsRecordedStillCount() async {
@@ -242,7 +242,8 @@ final class HCScreenTrackerTests: XCTestCase {
     }
 
     func testAGridMismatchHoldsTheReceiptUntilTheGridsAgree() async {
-        let tracker = HCScreenTracker(attachmentGeneration: 1, pinVersion: pin, timeout: 2)
+        // A 10 s backstop: the receipt comes as soon as the grids agree.
+        let tracker = HCScreenTracker(attachmentGeneration: 1, pinVersion: pin, timeout: 10)
         tracker.noteDisplaySent(revision(1), grid: grid)
         tracker.noteSurfaceGrid(HCGridSize(columns: 76, rows: 24))
         tracker.didParse(chunk(HCPaintFixture.paint()))
@@ -263,14 +264,15 @@ final class HCScreenTrackerTests: XCTestCase {
     }
 
     func testAnotherAttachmentGenerationIsRefusedAtOnce() async {
-        let tracker = HCScreenTracker(attachmentGeneration: 2, pinVersion: pin, timeout: 5)
+        // A 60 s timeout: a refusal that waited it out would cross the 10 s backstop.
+        let tracker = HCScreenTracker(attachmentGeneration: 2, pinVersion: pin, timeout: 60)
         tracker.noteDisplaySent(revision(1, generation: 2), grid: grid)
         tracker.noteSurfaceGrid(grid)
         tracker.didParse(chunk(HCPaintFixture.paint(), generation: 2))
         let started = Date()
         let receipt = await tracker.screenCurrent(after: revision(1, generation: 1))
         XCTAssertNil(receipt)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
     }
 
     func testBytesFromAnOldGenerationAreIgnored() async {

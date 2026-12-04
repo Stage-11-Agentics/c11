@@ -166,7 +166,7 @@ final class BusHostTransportTests: XCTestCase {
         let started = Date()
         let incoming = await transport.receive(from: "laptop").next(timeout: 0.3)
         XCTAssertNil(incoming, "a stream with no daemon is suspended and invents nothing")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), backstop, "the 0.3 s wait ends; it does not hang")
     }
 
     func testAConnectionLostAfterTheWholeRequestWentOutIsResentOnceThenUnknown() async {

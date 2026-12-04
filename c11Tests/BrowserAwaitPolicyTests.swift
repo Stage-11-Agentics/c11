@@ -295,7 +295,9 @@ final class BrowserAwaitPolicyTests: XCTestCase {
         var elapsed: TimeInterval = 0
         inMainQueueDrain {
             let started = ProcessInfo.processInfo.systemUptime
-            outcome = TerminalController.v2AwaitCallbackPumpingMainRunLoop(timeout: 3.0) { finish in
+            // A 30 s deadline, so a 10 s bound separates prompt delivery from
+            // waiting out the deadline on a loaded host.
+            outcome = TerminalController.v2AwaitCallbackPumpingMainRunLoop(timeout: 30.0) { finish in
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
                     finish("delivered")
                 }
@@ -303,7 +305,7 @@ final class BrowserAwaitPolicyTests: XCTestCase {
             elapsed = ProcessInfo.processInfo.systemUptime - started
         }
         XCTAssertEqual(outcome ?? nil, "delivered")
-        XCTAssertLessThan(elapsed, 1.5, "off-main delivery should resolve promptly, not at the deadline")
+        XCTAssertLessThan(elapsed, 10, "off-main delivery should resolve promptly, not at the deadline")
     }
 
     func testSynchronousDeliveryResolvesThePumpWithoutWaiting() {
@@ -346,7 +348,7 @@ final class BrowserAwaitPolicyTests: XCTestCase {
         }
         XCTAssertNil(outcome ?? nil)
         XCTAssertGreaterThanOrEqual(elapsed, 0.4)
-        XCTAssertLessThan(elapsed, 2.0, "the deadline loop must unwind on time, not hang")
+        XCTAssertLessThan(elapsed, 10, "the deadline loop must unwind, not hang (a backstop)")
     }
 
     func testOnlyTheFirstResolutionWins() {

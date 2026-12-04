@@ -211,7 +211,7 @@ final class MailboxReceiptRecorderTests: XCTestCase {
 
     func testDefaultRecorderConfirmsRealEventLogBeforeDeletingReceipt() throws {
         let logURL = eventsDir.appendingPathComponent("events-confirmed.ndjson")
-        let log = EventLog(url: logURL, instance: "confirmed")
+        let log = EventLog(url: logURL, instance: "confirmed", queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "confirmed")
         defer { EventEmitter.shared.resetForTesting() }
         let receiptURL = try XCTUnwrap(writeReceipt([idA, idB]))
@@ -232,7 +232,8 @@ final class MailboxReceiptRecorderTests: XCTestCase {
         // real filesystem failure, without mocking admission or the writer.
         let blocked = root.appendingPathComponent("not-a-directory")
         try Data("blocked".utf8).write(to: blocked)
-        let log = EventLog(url: blocked.appendingPathComponent("events-failed.ndjson"), instance: "failed")
+        let log = EventLog(url: blocked.appendingPathComponent("events-failed.ndjson"), instance: "failed",
+                           queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "failed")
         defer { EventEmitter.shared.resetForTesting() }
         let receiptURL = try XCTUnwrap(writeReceipt([idA]))
@@ -337,16 +338,19 @@ final class MailboxReceiptRecorderTests: XCTestCase {
         let shortRetryDelay: TimeInterval = 0.2
         let recorder = makeRecorder(sink, retryDelay: shortRetryDelay)
         writeReceipt([idA])
+        // Timed from before the sweep that schedules the retry, so a late test
+        // thread can only lengthen what is measured.
+        let retryBegan = ProcessInfo.processInfo.systemUptime
         sweep(recorder)
         XCTAssertEqual(sink.snapshot, [])
         XCTAssertEqual(names(spool(workspace)).count, 1)
 
         sink.recording = true
-        let retryBegan = ProcessInfo.processInfo.systemUptime
-        XCTAssertTrue(waitUntil(timeout: 2) { !sink.snapshot.isEmpty }, "the retry records the receipt")
+        XCTAssertTrue(waitUntil(timeout: 10) { !sink.snapshot.isEmpty }, "the retry records the receipt")
         let retryElapsed = ProcessInfo.processInfo.systemUptime - retryBegan
         XCTAssertGreaterThanOrEqual(retryElapsed, shortRetryDelay * 0.75)
-        XCTAssertLessThan(retryElapsed, 0.8)
+        // A retry at the 2 s default would arrive later than this.
+        XCTAssertLessThan(retryElapsed, MailboxReceiptRecorder.defaultRetryDelay, "the configured delay drove the retry")
         XCTAssertEqual(sink.snapshot.map(\.id), [idA])
         recorder.sync()
         XCTAssertEqual(names(spool(workspace)), [])

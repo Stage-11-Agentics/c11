@@ -115,7 +115,7 @@ final class FeedProjectorTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("feed-move-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let logURL = directory.appendingPathComponent("events.ndjson")
-        let log = EventLog(url: logURL, instance: "synthetic-feed-move")
+        let log = EventLog(url: logURL, instance: "synthetic-feed-move", queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "synthetic-feed-move")
         defer {
             EventEmitter.shared.resetForTesting()
@@ -152,7 +152,7 @@ final class FeedProjectorTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("feed-corpus-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let logURL = directory.appendingPathComponent("events.ndjson")
-        let log = EventLog(url: logURL, instance: "synthetic-feed-corpus")
+        let log = EventLog(url: logURL, instance: "synthetic-feed-corpus", queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: log, instance: "synthetic-feed-corpus")
         defer {
             EventEmitter.shared.resetForTesting()

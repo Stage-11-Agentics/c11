@@ -162,7 +162,8 @@ final class MailboxDispatcherTests: XCTestCase {
     /// event carries no such field.
     func testAcceptedEventCarriesTheRelayMachine() throws {
         let instance = "dispatcher-relay-origin"
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance)
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance,
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: instance)
         defer { EventEmitter.shared.resetForTesting() }
         let recipient = seedSurface(name: "origin-recipient")
@@ -253,7 +254,8 @@ final class MailboxDispatcherTests: XCTestCase {
     ///  4. Call the registered handler with the right recipient tuple.
     func testTextOptOutKeepsDeliveryBodyButSuppressesDurableHistory() throws {
         let instance = "dispatcher-privacy"
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance)
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance,
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: instance)
         EventEmitter.shared.updatePolicy(ActivityHistoryPolicy(keepText: false))
         defer { EventEmitter.shared.resetForTesting() }
@@ -289,7 +291,8 @@ final class MailboxDispatcherTests: XCTestCase {
     }
 
     func testTextOptOutSurvivesUnresolvedRecipientQuarantineAndLogRetention() throws {
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: "privacy-rejected"), instance: "privacy-rejected")
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: "privacy-rejected"), instance: "privacy-rejected",
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: "privacy-rejected")
         EventEmitter.shared.updatePolicy(ActivityHistoryPolicy(keepText: false))
         defer { EventEmitter.shared.resetForTesting() }
@@ -321,7 +324,8 @@ final class MailboxDispatcherTests: XCTestCase {
 
     func testSenderCannotHideAcceptedDeliveryOrQuarantineWithReservedPrivacyMarker() throws {
         let instance = "privacy-sender-marker"
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance)
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance,
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: instance)
         EventEmitter.shared.updatePolicy(ActivityHistoryPolicy(keepText: true))
         defer { EventEmitter.shared.resetForTesting() }
@@ -364,7 +368,8 @@ final class MailboxDispatcherTests: XCTestCase {
 
     func testLateTextOptOutDeliversEvenIfSecondMarkerWriteFails() throws {
         let instance = "privacy-late-policy"
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance)
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance,
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: instance)
         defer { EventEmitter.shared.resetForTesting() }
         let recipient = seedSurface(name: "privacy-recipient")
@@ -427,7 +432,8 @@ final class MailboxDispatcherTests: XCTestCase {
 
     private func assertTextOptOutPersistenceFailure(recipientExists: Bool) throws {
         let instance = "privacy-persistence-failure"
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance)
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance,
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: instance)
         EventEmitter.shared.updatePolicy(ActivityHistoryPolicy(keepText: false))
         defer { EventEmitter.shared.resetForTesting() }
@@ -708,7 +714,8 @@ final class MailboxDispatcherTests: XCTestCase {
     /// field; without it the sender waits for a relaunch's file scan.
     func testDeliveredEventCarriesTheDispatchersSenderStamp() throws {
         let instance = "dispatcher-delivered-sender-stamp"
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance)
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance,
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: instance)
         defer { EventEmitter.shared.resetForTesting() }
         let sender = seedSurface(name: "stamped-sender")
@@ -729,7 +736,8 @@ final class MailboxDispatcherTests: XCTestCase {
 
     func testUntitledPanelDeliveryUsesPanelIdInEventRecipient() throws {
         let instance = "dispatcher-untitled-recipient"
-        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance)
+        let eventLog = EventLog(url: EventLogLayout.logURL(state: tempState, instance: instance), instance: instance,
+                                queueWaitTimeout: EventLogTests.loadedHostDrainTimeout)
         EventEmitter.shared.startForTesting(log: eventLog, instance: instance)
         defer { EventEmitter.shared.resetForTesting() }
         let recipient = seedSurface(name: "")

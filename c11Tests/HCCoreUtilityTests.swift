@@ -759,11 +759,13 @@ final class HCCoreUtilityTests: XCTestCase {
     }
 
     func testRunningThePinTimesOutAChildThatNeverFinishes() throws {
+        // A timed-out run returns within about 6 s (1 s, then at most 5 s for
+        // the exit); a run that waited for this 60 s child would cross the 10 s backstop.
         let start = Date()
-        let result = HCCoreUtility.runPinned(["-c", "sleep 8"], configuration: try shell(), timeout: 1)
+        let result = HCCoreUtility.runPinned(["-c", "sleep 60"], configuration: try shell(), timeout: 1)
         XCTAssertEqual(result.status, -1)
         XCTAssertTrue(result.output.contains("timed out"), result.output)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 5, "the timeout applies even while the pipe stays open")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "the timeout applies even while the pipe stays open")
     }
 
     func testRunningThePinReadsLargeOutputAndItsStatus() throws {

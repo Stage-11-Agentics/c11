@@ -224,7 +224,7 @@ final class TerminalReadCompletionTests: XCTestCase {
         let completion = TerminalReadCompletion<String>(deadline: .now() + 0.03)
         let started = ProcessInfo.processInfo.systemUptime
         XCTAssertNil(completion.wait())
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 0.5)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 10, "a backstop over the 0.03 s deadline")
         XCTAssertTrue(completion.isAbandoned)
         XCTAssertFalse(completion.complete("late result"))
     }

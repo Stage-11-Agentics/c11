@@ -265,7 +265,7 @@ final class WorkspaceMissionTests: XCTestCase {
         XCTAssertEqual(mkfifo(file.path, 0o600), 0)
         let before = Date()
         XCTAssertNil(read(root))
-        XCTAssertLessThan(Date().timeIntervalSince(before), 1, "FIFO must not wait for a writer")
+        XCTAssertLessThan(Date().timeIntervalSince(before), 10, "FIFO must not wait for a writer (a backstop)")
         try FileManager.default.removeItem(at: file)
         let other = root.appendingPathComponent("other.md")
         try "Other agent's notes.".write(to: other, atomically: true, encoding: .utf8)

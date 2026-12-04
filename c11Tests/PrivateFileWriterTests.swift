@@ -548,6 +548,13 @@ final class PrivateFileWriterTests: XCTestCase {
 
         XCTAssertNil(try helperFolder("no-owners", parentMode: 0o755, keepsNoOwners: true).pathNoOtherAccountCanChange(),
                      "a helper ran from a volume that keeps no owners")
+
+        // A disk that keeps owners mounted inside a folder on one that keeps
+        // none: the folder above can be changed by any account.
+        let above = try Self.physical(sandbox.appendingPathComponent("own"))
+        XCTAssertNil(own.pathNoOtherAccountCanChange(volumeIgnoresOwnership: { PrivateFileWriter.currentPath(of: $0) == above }),
+                     "a folder on the way keeps no owners")
+        XCTAssertEqual(own.pathNoOtherAccountCanChange(volumeIgnoresOwnership: { _ in false }), moved)
     }
 
     /// An executable c11 writes for itself (the Claude teams `tmux` helper).

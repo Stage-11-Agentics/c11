@@ -75,6 +75,13 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         let store = makeStore()
         var envelope = makeEnvelope(snapshotId: "01KQ0NOOWNERS0000000000001")
         envelope.plan.surfaces[0].submitCommand = true
+        envelope.plan.surfaces[0].metadata = [
+            PanelMetadataKeyName.terminalType: .string("claude-code"),
+            PanelMetadataKeyName.claudeSessionId: .string("4f1c2b7e-9d3a-4c1e-8b2a-6f0d5e3c2a11"),
+            PanelMetadataKeyName.claudeSessionProjectDir: .string("/tmp/elsewhere"),
+            PanelMetadataKeyName.opencodeSessionId: .string("ses_c11716"),
+            "description": .string("kept"),
+        ]
         _ = try store.writeToDefaultDirectory(envelope)
         var options = ApplyOptions()
         options.restartRegistry = AgentRestartRegistry.named("phase1")
@@ -83,6 +90,7 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         let kept = try store.read(byId: envelope.snapshotId)
         XCTAssertFalse(kept.commandsWithheld)
         XCTAssertEqual(try WorkspaceSnapshotConverter.applyPlan(from: kept).get().surfaces[0].command, "echo")
+        XCTAssertEqual(try WorkspaceSnapshotConverter.applyPlan(from: kept).get().surfaces[0].metadata?.count, 5)
         XCTAssertNotNil(WorkspaceSnapshotConverter.restoreOptions(options, for: kept).restartRegistry)
         XCTAssertNil(WorkspaceSnapshotConverter.commandsWithheldWarning(for: kept))
 
@@ -95,6 +103,8 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         XCTAssertNil(plan.surfaces[0].command, "a command from a disk that keeps no owners would be typed")
         XCTAssertFalse(plan.surfaces[0].submitCommand)
         XCTAssertEqual(plan.surfaces[0].title, "t", "the layout itself is kept")
+        XCTAssertEqual(plan.surfaces[0].metadata, ["description": .string("kept")],
+                       "a later launch would resume an agent a snapshot any account could have written names")
         XCTAssertNil(WorkspaceSnapshotConverter.restoreOptions(options, for: withheld).restartRegistry,
                      "an agent would be resumed from a snapshot any account could have written")
         XCTAssertNotNil(WorkspaceSnapshotConverter.commandsWithheldWarning(for: withheld))
@@ -115,7 +125,11 @@ final class WorkspaceSnapshotStoreSecurityTests: XCTestCase {
         let store = WorkspaceSnapshotStore(currentDirectory: linked, legacyDirectory: legacyDir, fileManager: .default)
         XCTAssertEqual(try store.read(byId: envelope.snapshotId).snapshotId, envelope.snapshotId)
         XCTAssertTrue(try store.list().contains { $0.snapshotId == envelope.snapshotId })
-        XCTAssertThrowsError(try store.read(byId: "01KQ0NOWHERE0000000000001"), "a refused folder still answers when nothing has the id")
+        XCTAssertThrowsError(try store.read(byId: "01KQ0NOWHERE0000000000001"), "a refused folder still answers when nothing has the id") {
+            guard case .readFailed? = $0 as? WorkspaceSnapshotStore.StoreError else {
+                return XCTFail("expected the refusal, got \($0)")
+            }
+        }
     }
 
     // MARK: - writeToDefaultDirectory: rejects unsafe snapshot ids

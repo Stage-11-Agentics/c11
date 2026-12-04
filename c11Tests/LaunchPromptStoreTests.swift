@@ -23,6 +23,13 @@ final class LaunchPromptStoreTests: XCTestCase {
 
     private var root: URL { sandbox.appendingPathComponent("Application Support/launch-prompts", isDirectory: true) }
 
+    /// The path with every link resolved: what a prompt is staged under.
+    private func physical(_ url: URL) throws -> String {
+        let resolved = try XCTUnwrap(realpath(url.path, nil))
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     func testExactUTF8CopyIncludingWhitespaceAndShellCharacters() throws {
         let caller = sandbox.appendingPathComponent("caller original.txt")
         let body = " \n\t'quotes' `touch sentinel` $(echo injection) $HOME 🪨 café\n" + String(repeating: "長", count: 11_000) + "\n  "
@@ -136,7 +143,9 @@ final class LaunchPromptStoreTests: XCTestCase {
         let adoptedRoot = LaunchPromptStore.defaultRootDirectory(applicationSupport: support)
         let prompt = try LaunchPromptStore(rootDirectory: adoptedRoot).stage(prompt: "adopted fixture")
         XCTAssertEqual(try String(contentsOf: prompt.url, encoding: .utf8), "adopted fixture")
-        XCTAssertTrue(prompt.url.path.hasPrefix(adoptedRoot.path + "/"), "the staged path keeps the state root's own name")
+        // An agent reads its prompt by path, so the path given is the real
+        // folder's, every link resolved (C11-716).
+        XCTAssertTrue(prompt.url.path.hasPrefix(try physical(earlier.appendingPathComponent("runtime/launch-prompts")) + "/"), prompt.url.path)
         XCTAssertEqual(try permissions(earlier.appendingPathComponent("runtime/launch-prompts")), 0o700)
     }
 
@@ -233,7 +242,7 @@ final class LaunchPromptStoreTests: XCTestCase {
         let store = LaunchPromptStore(rootDirectory: prompts, ownerlessFallbackDirectory: fallback,
                                       volumeIgnoresOwnership: onUSB)
         let staged = try store.stage(prompt: "read me")
-        XCTAssertEqual(staged.url.deletingLastPathComponent().deletingLastPathComponent().path, fallback.path)
+        XCTAssertEqual(staged.url.deletingLastPathComponent().deletingLastPathComponent().path, try physical(fallback))
         XCTAssertEqual(try String(contentsOf: staged.url, encoding: .utf8), "read me")
         XCTAssertEqual(try permissions(fallback), 0o700)
         XCTAssertEqual(try permissions(staged.url), 0o600)
@@ -251,6 +260,30 @@ final class LaunchPromptStoreTests: XCTestCase {
                                               volumeIgnoresOwnership: { _ in true })
         XCTAssertThrowsError(try bothOwnerless.stage(prompt: "must not be written"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [])
+    }
+
+    /// The shim's rule: a prompt is staged only under a path no other account
+    /// can change. Under a folder others can rename things in, c11's own
+    /// per-user folder takes it; under a sticky one, it stays (C11-716).
+    func testAPromptIsStagedOnlyUnderAPathNoOtherAccountCanChange() throws {
+        let userTemp = sandbox.appendingPathComponent("user-temp", isDirectory: true)
+        XCTAssertEqual(mkdir(userTemp.path, mode_t(0o700)), 0)
+        let fallback = userTemp.appendingPathComponent("c11/launch-prompts", isDirectory: true)
+        func prompts(under name: String, mode: mode_t) throws -> URL {
+            let parent = sandbox.appendingPathComponent(name, isDirectory: true)
+            XCTAssertEqual(mkdir(parent.path, mode), 0)
+            XCTAssertEqual(chmod(parent.path, mode), 0)
+            return parent.appendingPathComponent("launch-prompts", isDirectory: true)
+        }
+        let open = try prompts(under: "open", mode: 0o777)
+        let moved = try LaunchPromptStore(rootDirectory: open, ownerlessFallbackDirectory: fallback).stage(prompt: "read me")
+        XCTAssertEqual(moved.url.deletingLastPathComponent().deletingLastPathComponent().path, try physical(fallback))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: open.path), [],
+                       "a prompt was staged where another account could rename its folder")
+
+        let sticky = try prompts(under: "sticky", mode: 0o1777)
+        let kept = try LaunchPromptStore(rootDirectory: sticky, ownerlessFallbackDirectory: fallback).stage(prompt: "read me")
+        XCTAssertEqual(kept.url.deletingLastPathComponent().deletingLastPathComponent().path, try physical(sticky))
     }
 
     /// A prompt whose mode changed after it was staged is not released.

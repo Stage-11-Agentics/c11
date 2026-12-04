@@ -87,8 +87,20 @@ enum WorkspaceSnapshotConverter {
         for index in plan.surfaces.indices {
             plan.surfaces[index].command = nil
             plan.surfaces[index].submitCommand = false
+            // Nor the keys a later launch resumes an agent from.
+            if let metadata = plan.surfaces[index].metadata {
+                let kept = metadata.filter { !Self.isAgentResumeKey($0.key) }
+                plan.surfaces[index].metadata = kept.isEmpty ? nil : kept
+            }
         }
         return .success(plan)
+    }
+
+    /// `terminal_type` and every agent's `*.session_id` and
+    /// `*.session_project_dir`: what a restore or a later launch reads to
+    /// resume an agent in a panel.
+    nonisolated static func isAgentResumeKey(_ key: String) -> Bool {
+        key == PanelMetadataKeyName.terminalType || key.hasSuffix(".session_id") || key.hasSuffix(".session_project_dir")
     }
 
     /// The options to restore `snapshot` with. One whose commands are

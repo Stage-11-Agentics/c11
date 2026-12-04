@@ -635,6 +635,21 @@ enum HCMachineSetup {
         "umask 077; cd \"\(dir)\" && tar -xf \(kitArchiveName) && /bin/sh \"\(dir)/c11-atlas-relay.sh\" install --session \(session) --cli \"\(dir)/\(kitCLIPath)\""
     }
 
+    /// The bytes of the regular file at `url`, opened without following a
+    /// link at its name and without waiting on a FIFO.
+    static func plainFileBytes(_ url: URL, maxBytes: Int) throws -> Data {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw HCRemoteArtifactError.cacheFailed(name: url.lastPathComponent, reason: "not a plain file (errno \(errno))")
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), Int(info.st_size) <= maxBytes else {
+            throw HCRemoteArtifactError.cacheFailed(name: url.lastPathComponent, reason: "not a plain file")
+        }
+        return try handle.readToEnd() ?? Data()
+    }
+
     /// C11H-392 (Astra 1 on #384): the relay kit's payload, laid out under
     /// `root` as the app the installer reads around `--cli` (`kit_plan`): the
     /// CLI for that machine, and from this app its Info.plist, its Claude
@@ -642,20 +657,25 @@ enum HCMachineSetup {
     /// alone a fresh kit has no `bin/claude`, so Claude there runs without
     /// c11's wrapper, its Stop mail drain and its launch note. A part this app
     /// lacks is left out, as before. Returns the payload's CLI. A CLI from
-    /// c11's cache comes by its path, so with `cliSHA256` the copy laid out
-    /// must hash to it, or nothing is sent (C11-716).
+    /// c11's cache comes by its path, so with `cliSHA256` it is read once as
+    /// a plain file, and only bytes that hash to it are laid out (C11-716).
     static func layOutKit(contents: URL?, cli: URL, cliSHA256: String? = nil, at root: URL) throws -> URL {
         let files = FileManager.default
         let kit = root.appendingPathComponent("kit/Contents", isDirectory: true)
         let bin = kit.appendingPathComponent("Resources/bin", isDirectory: true)
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
         let kitCLI = bin.appendingPathComponent("c11")
-        try files.copyItem(at: cli, to: kitCLI)
         if let cliSHA256 {
-            let found = HCRemoteArtifactStore.sha256(try Data(contentsOf: kitCLI))
+            // Read once, as a plain file and never through a link; those
+            // bytes are hashed and those bytes are sent.
+            let bytes = try plainFileBytes(cli, maxBytes: HCRemoteArtifactStore.maximumBytes)
+            let found = HCRemoteArtifactStore.sha256(bytes)
             guard found == cliSHA256.lowercased() else {
                 throw HCRemoteArtifactError.hashMismatch(name: "c11", found: found, expected: cliSHA256)
             }
+            try bytes.write(to: kitCLI)
+        } else {
+            try files.copyItem(at: cli, to: kitCLI)
         }
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: kitCLI.path)
         guard let contents else { return kitCLI }

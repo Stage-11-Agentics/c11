@@ -1154,7 +1154,7 @@ Other local artifacts added in 1.0, all owner-only:
   folders `0700`, files `0600`, created `O_EXCL | O_NOFOLLOW`, removed when
   the panel closes). Nothing sweeps them, so a prompt whose panel is still
   open when c11 quits or crashes stays on disk
-  (`Sources/LaunchPromptStore.swift:4-7`, `:160-171`).
+  (`Sources/LaunchPromptStore.swift:4-7`, `:172-183`).
 - The messages page (section 4).
 
 Private storage modes (2.0, C11H-364):
@@ -1336,8 +1336,8 @@ Sources/TerminalController.swift:2456-2483             (c11Only connection check
 Sources/HC/HCProcessAdmission.swift:447-490            (ownership walk against c11's own hc core)
 Sources/TerminalController.swift:2492                  (serveClientCommandLines; watch-stream login check :2530)
 Sources/TerminalController.swift:2627-2676             (serveCommandLines, newline framing)
-Sources/PrivateFileWriter.swift:59-102                 (store folders tightened to 0700 at launch)
-Sources/PrivateFileWriter.swift:382-400                (state save --out copy: 0600, non-empty folder refused)
+Sources/PrivateFileWriter.swift:63-85                  (store folders tightened to 0700 at launch)
+Sources/PrivateFileWriter.swift:963-975                (state save --out copy: 0600, non-empty folder refused)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/AppDelegate.swift:3907-3916                    (state save --out copy)
 Sources/Events/EventEmitter.swift:5-21                 (activity history policy keys and defaults)
@@ -1441,10 +1441,12 @@ migration's link at `Application Support/c11` is c11's, any other link
 must pass the checks above, and `launch-prompts` is a real folder. Under
 the operator's link c11 never sets its mode and uses it only when it is
 already `0700` with no allow ACL. An agent takes its prompt as its
-instructions and reads it by path, so when that folder is on a volume
-that keeps no owners, prompts are staged in a `0700` `launch-prompts`
-folder in c11's per-user folder (`$(getconf DARWIN_USER_TEMP_DIR)c11`)
-instead.
+instructions and reads it by path, so a prompt gets the Claude teams
+shim's rule below: it is staged under the folder's path with every link
+resolved, and only when no other account can change that path and no
+folder on it is on a volume that keeps no owners. Otherwise prompts are
+staged in a `0700` `launch-prompts` folder in c11's per-user folder
+(`$(getconf DARWIN_USER_TEMP_DIR)c11`) instead.
 
 On a volume that keeps no owners, owner, mode and ACL mean nothing. c11
 sets the mode of no folder there and takes a store file there as it is. A
@@ -1453,32 +1455,36 @@ a volume too, and c11 makes no folder past one that does not. Nothing c11
 would run as the operator is taken from such a volume:
 
 - The Claude teams `tmux` shim runs by its path, so c11 keeps it only in a
-  folder whose path no other account can change, on a volume that keeps
-  owners: `~/.cmuxterm`'s, else `~/.c11`'s. With neither, `claude-teams`
-  refuses with a message.
+  folder whose path no other account can change: every folder from `/`
+  down root's or the operator's, none open to other accounts unless sticky,
+  no allow ACL, and none on a volume that keeps no owners. That is
+  `~/.cmuxterm`'s, else `~/.c11`'s. With neither, `claude-teams` refuses
+  with a message.
 - tmux buffers, which c11 types into terminals, are kept in `~/.c11` when
   `~/.cmuxterm` is on such a volume, and refused when both are.
 - A snapshot read from such a volume restores its layout with no command
-  typed, run or resumed, and the restore says so.
+  typed, run or resumed, and the restore says so. Its panels also lose the
+  keys a later launch would resume an agent from (`terminal_type`,
+  `*.session_id`, `*.session_project_dir`).
 
 Evidence:
 
 ```
 Sources/PrivateFileWriter.swift:63-85                  (store roots; launch tightening follows only the migration's link)
 Sources/PrivateFileWriter.swift:195-249                (the store walk: start folder, held result)
-Sources/PrivateFileWriter.swift:394-580                (the held folder: openat, renameat, fdopendir, unlinkat)
-Sources/PrivateFileWriter.swift:476-500                (a path no other account can change)
-Sources/PrivateFileWriter.swift:586-880                (one name at a time; links opened as themselves, judged, then followed)
-Sources/PrivateFileWriter.swift:842-846                (nothing made or changed past a link on a volume that keeps no owners)
-Sources/PrivateFileWriter.swift:917-936                (volumes that keep no owners)
-Sources/PrivateFileWriter.swift:1099-1109              (a read by path: the full check on every volume)
+Sources/PrivateFileWriter.swift:394-585                (the held folder: openat, renameat, fdopendir, unlinkat)
+Sources/PrivateFileWriter.swift:477-505                (a path no other account can change)
+Sources/PrivateFileWriter.swift:591-885                (one name at a time; links opened as themselves, judged, then followed)
+Sources/PrivateFileWriter.swift:847-851                (nothing made or changed past a link on a volume that keeps no owners)
+Sources/PrivateFileWriter.swift:922-941                (volumes that keep no owners)
+Sources/PrivateFileWriter.swift:1104-1114              (a read by path: the full check on every volume)
 Sources/C11Identity.swift:446-505                      (the migration's own links)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/WorkspaceSnapshotStore.swift:232-240           (snapshot write in the folder checked)
 Sources/WorkspaceSnapshotStore.swift:252-377           (sets written, read and listed in the folder checked)
 Sources/WorkspaceSnapshotStore.swift:457-481           (read by id; a store on a volume that keeps no owners withholds commands)
 Sources/WorkspaceSnapshotStore.swift:522-538           (listing in the folder checked)
-Sources/WorkspaceSnapshotConverter.swift:76-102        (withheld commands left out; no restart registry)
+Sources/WorkspaceSnapshotConverter.swift:76-114        (withheld commands and agent resume keys left out; no restart registry)
 Sources/SocketHandlers/SnapshotHandlers.swift:311-314  (restore options and warning, single restore)
 Sources/SocketHandlers/SnapshotHandlers.swift:484-487  (restore options and warning, per set entry)
 CLI/CMUXCLI+Snapshot.swift:100-117                     (snapshot --out: read and removed in the folder checked)
@@ -1494,11 +1500,11 @@ Sources/AppDelegate.swift:3965-3975                    (no-resume marker, else t
 Sources/AppDelegate.swift:3991-4006                    (--c11-restart-no-resume)
 Sources/AppDelegate.swift:4139-4168                    (marker read only from an allowed folder)
 Sources/LaunchPromptStore.swift:76-79                  (launch prompts' per-user folder)
-Sources/LaunchPromptStore.swift:204-248                (launch prompts' walk; never on a volume that keeps no owners)
+Sources/LaunchPromptStore.swift:204-258                (launch prompts' walk; staged only under a path no other account can change)
 Sources/Messages/MessagesPageWriter.swift:394-407      (messages folder by the store rule, 0600 page)
 Sources/HC/HCRemoteArtifacts.swift:148-191             (cache read and cleared in the folder checked)
 Sources/HC/HCRemoteArtifacts.swift:194-213             (hash-checked copy written in the folder checked)
-Sources/HC/HCMachineSetup.swift:647-677                (the Linux CLI hashed again as it is packed)
+Sources/HC/HCMachineSetup.swift:638-697                (the Linux CLI read as a plain file and hashed again as it is packed)
 ```
 
 ---

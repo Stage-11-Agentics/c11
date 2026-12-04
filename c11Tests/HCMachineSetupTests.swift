@@ -1664,6 +1664,19 @@ final class HCRemoteArtifactTests: XCTestCase {
             XCTAssertEqual(name, "c11")
             XCTAssertEqual(expected, pin)
         }
+
+        // A link at the cached name, even to the right bytes, is never sent
+        // as a link, and a FIFO there never makes setup wait.
+        let right = tmp.appendingPathComponent("right-bytes")
+        try cliBytes.write(to: right)
+        try FileManager.default.removeItem(at: cli)
+        try FileManager.default.createSymbolicLink(at: cli, withDestinationURL: right)
+        XCTAssertThrowsError(try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                          at: tmp.appendingPathComponent("kit-link")))
+        try FileManager.default.removeItem(at: cli)
+        XCTAssertEqual(mkfifo(cli.path, 0o600), 0)
+        XCTAssertThrowsError(try HCMachineSetup.layOutKit(contents: nil, cli: cli, cliSHA256: pin,
+                                                          at: tmp.appendingPathComponent("kit-fifo")))
     }
 
     /// The setup flow names the folder when it holds no match.

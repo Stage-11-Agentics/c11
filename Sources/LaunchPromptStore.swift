@@ -51,9 +51,9 @@ final class LaunchPromptStore: @unchecked Sendable {
     private let storeID = UUID()
     private let rootDirectory: URL
     private let ownerlessFallbackDirectory: URL?
-    /// The folder prompts are staged in: `rootDirectory`, or the fallback
-    /// when that is on a volume that keeps no owners. Set once, with
-    /// `directoryFD`.
+    /// The path prompts are staged under, every link resolved: that of
+    /// `rootDirectory`, or of the fallback when an agent could not trust a
+    /// path there. Set with `directoryFD`.
     private var stagingDirectory: URL
     private let namespaceName: String
     private let nextFileID: () -> UUID
@@ -208,31 +208,18 @@ final class LaunchPromptStore: @unchecked Sendable {
         // the way must be the user's and lead only to folders others cannot
         // write to, and nothing past such a link is changed (C11-715, C11-716).
         var root = try openRoot(rootDirectory, storeRoot: rootDirectory)
-        if root.ignoresOwnership {
+        var path = try readyRoot(root)
+        if path == nil {
             // An agent takes its prompt as its instructions and reads it by
-            // path, so a prompt is never staged where any account could change
-            // it: on a volume that keeps no owners, c11's own per-user folder
-            // takes it instead (C11-716).
+            // path, so a prompt gets the Claude teams shim's rule: staged only
+            // under a path no other account can change, on a volume that keeps
+            // owners. Otherwise c11's own per-user folder takes it (C11-716).
             guard let fallback = ownerlessFallbackDirectory else { throw StoreError.unsafeDirectory }
             root = try openRoot(fallback, storeRoot: fallback.deletingLastPathComponent())
-            guard !root.ignoresOwnership else { throw StoreError.unsafeDirectory }
-            stagingDirectory = fallback
+            path = try readyRoot(root)
         }
-        // `root` itself is a real folder: an agent reads its prompt by path,
-        // which `verifyDirectoryPath` checks again without following a link.
-        guard !root.isReachedThroughLink else { throw StoreError.unsafeDirectory }
-        var info = stat()
-        guard fstat(root.descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o700 == 0o700 else {
-            throw StoreError.unsafeDirectory
-        }
-        if root.isC11s {
-            guard fchmod(root.descriptor, mode_t(0o700)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
-        } else {
-            // Reached through a link the user made: c11 leaves its mode alone
-            // and uses it only as it is already, 0700; the walk refused an
-            // allow ACL a prompt could inherit (C11-715).
-            guard info.st_mode & 0o777 == 0o700 else { throw StoreError.unsafeDirectory }
-        }
+        guard let path else { throw StoreError.unsafeDirectory }
+        stagingDirectory = URL(fileURLWithPath: path, isDirectory: true)
         guard mkdirat(root.descriptor, namespaceName, mode_t(0o700)) == 0 else {
             throw StoreError.io(operation: "directory creation", code: errno)
         }
@@ -245,6 +232,29 @@ final class LaunchPromptStore: @unchecked Sendable {
         }
         directoryFD = fd
         try verifyDirectoryPath()
+    }
+
+    /// Readies a launch-prompts folder the walk returned, and gives the path
+    /// an agent may read it by: nil when it is on a volume that keeps no
+    /// owners or another account could change where that path leads.
+    private func readyRoot(_ root: PrivateFileWriter.StoreFolder) throws -> String? {
+        // `root` itself is a real folder: an agent reads its prompt by path,
+        // which `verifyDirectoryPath` checks again without following a link.
+        guard !root.isReachedThroughLink else { throw StoreError.unsafeDirectory }
+        if root.ignoresOwnership { return nil }
+        var info = stat()
+        guard fstat(root.descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o700 == 0o700 else {
+            throw StoreError.unsafeDirectory
+        }
+        if root.isC11s {
+            guard fchmod(root.descriptor, mode_t(0o700)) == 0 else { throw StoreError.io(operation: "permissions", code: errno) }
+        } else {
+            // Reached through a link the user made: c11 leaves its mode alone
+            // and uses it only as it is already, 0700; the walk refused an
+            // allow ACL a prompt could inherit (C11-715).
+            guard info.st_mode & 0o777 == 0o700 else { throw StoreError.unsafeDirectory }
+        }
+        return root.pathNoOtherAccountCanChange(volumeIgnoresOwnership: volumeIgnoresOwnership)
     }
 
     private func openRoot(_ folder: URL, storeRoot: URL) throws -> PrivateFileWriter.StoreFolder {

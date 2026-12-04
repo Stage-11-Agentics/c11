@@ -471,9 +471,13 @@ enum PrivateFileWriter {
         /// the top of the disk down to this one must be root's or
         /// `expectedOwner`'s with no allow ACL; none may let another account
         /// add, rename or remove an entry, except a sticky folder above this
-        /// one, and the path must still lead here. Nil on a volume that keeps
-        /// no owners, where nothing says who may change a folder.
-        func pathNoOtherAccountCanChange(expectedOwner: uid_t = getuid()) -> String? {
+        /// one, and the path must still lead here. Nil when this folder or any
+        /// folder above it is on a volume that keeps no owners, where nothing
+        /// says who may change a folder.
+        func pathNoOtherAccountCanChange(
+            expectedOwner: uid_t = getuid(),
+            volumeIgnoresOwnership: (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership
+        ) -> String? {
             guard !ignoresOwnership, let path = PrivateFileWriter.currentPath(of: descriptor) else { return nil }
             var here = stat()
             guard fstat(descriptor, &here) == 0 else { return nil }
@@ -488,7 +492,8 @@ enum PrivateFileWriter {
                 guard opened >= 0 else { return nil }
                 defer { Darwin.close(opened) }
                 var info = stat()
-                guard fstat(opened, &info) == 0, info.st_uid == 0 || info.st_uid == expectedOwner else { return nil }
+                guard fstat(opened, &info) == 0, info.st_uid == 0 || info.st_uid == expectedOwner,
+                      !volumeIgnoresOwnership(opened) else { return nil }
                 let isLast = index == folders.count - 1
                 if info.st_mode & mode_t(0o022) != 0 {
                     guard !isLast, info.st_mode & mode_t(0o1000) != 0 else { return nil }

@@ -3962,16 +3962,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         isTerminatingApp = true
         let bundleId = Bundle.main.bundleIdentifier ?? C11Identity.releaseBundleIdentifier
 
-        if !resume, let url = Self.restartNoResumeSentinelURL(bundleId: bundleId) {
-            try? FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try? "1\n".write(to: url, atomically: true, encoding: .utf8)
+        var noResumeByArgument = false
+        if !resume {
+            // The sentinel folder's rule (C11-715), never written through a
+            // link. When that folder is refused, the relaunch carries the
+            // operator's intent itself.
+            let marked = Self.restartNoResumeSentinelURL(bundleId: bundleId).map { url in
+                (try? ShutdownSentinel.prepareDirectory(url.deletingLastPathComponent())) != nil
+                    && (try? PrivateFileWriter.write(Data("1\n".utf8), to: url)) != nil
+            } ?? false
+            noResumeByArgument = !marked
         }
 
         _ = persistCleanShutdownSnapshot(bundleId: bundleId)
 
-        scheduleSelfRelaunchAfterExit()
+        scheduleSelfRelaunchAfterExit(noResume: noResumeByArgument)
         stopSessionAutosaveTimer()
         // Terminate cleanly on the next runloop tick so the socket reply for
         // app.restart can flush before the process goes away.
@@ -3983,7 +3988,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Spawn a detached helper that waits for this process to exit, then
     /// relaunches the same bundle via LaunchServices (`open`). Detached from
     /// our process group so it survives our termination.
-    private func scheduleSelfRelaunchAfterExit() {
+    /// Passed to a relaunch whose no-resume marker could not be written.
+    static let restartNoResumeArgument = "--c11-restart-no-resume"
+
+    private func scheduleSelfRelaunchAfterExit(noResume: Bool = false) {
         let pid = ProcessInfo.processInfo.processIdentifier
         let bundlePath = Bundle.main.bundlePath
         let helper = Process()
@@ -3994,6 +4002,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         helper.arguments = [
             "-c",
             "while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n \(quoted)"
+                + (noResume ? " --args \(Self.restartNoResumeArgument)" : "")
         ]
         try? helper.run()
     }
@@ -4127,7 +4136,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         // Resolve the one-shot policy before any slow work. The shared
         // decision engine applies it to every panel whatever the audit does.
-        let noResumeURL = Self.restartNoResumeSentinelURL()
+        // A marker in a folder c11 would not write to (C11-715) decides nothing.
+        let noResumeURL = Self.restartNoResumeSentinelURL().flatMap {
+            ShutdownSentinel.directoryIsReadable($0.deletingLastPathComponent()) ? $0 : nil
+        }
         // C11H-38: resume is the default and nothing is asked. Option held
         // (or "On launch" = ask) offers the choice for ended conversations;
         // "Start fresh" (Option and Shift) restores nothing and sends running
@@ -4146,7 +4158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if case .ask = decision { LaunchResumeGate.shared.begin(asking: true) } else { LaunchResumeGate.shared.begin(asking: false) }
         var noResumeForLaunch = false
         if case .startFresh = decision { noResumeForLaunch = true }
-        let explicitNoResume = noResumeForLaunch || (noResumeURL.map {
+        let explicitNoResume = noResumeForLaunch
+            || CommandLine.arguments.contains(Self.restartNoResumeArgument)
+            || (noResumeURL.map {
             FileManager.default.fileExists(atPath: $0.path)
         } ?? false)
         if let noResumeURL, FileManager.default.fileExists(atPath: noResumeURL.path) {

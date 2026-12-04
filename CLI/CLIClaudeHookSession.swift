@@ -60,7 +60,8 @@ final class ClaudeHookSessionStore {
 
     private let statePath: String
     /// The default `~/.c11` folder is tightened to 0700; an operator's
-    /// `CMUX_CLAUDE_HOOK_STATE_PATH` folder only gets its missing parts.
+    /// `CMUX_CLAUDE_HOOK_STATE_PATH` folder only gets its missing parts, and
+    /// is used only if it is theirs and others cannot write to it.
     private let tightensStateFolder: Bool
     let fileManager: FileManager
     private let decoder = JSONDecoder()
@@ -104,8 +105,13 @@ final class ClaudeHookSessionStore {
     func lookupNonBlocking(sessionId: String) -> NonBlockingLookup {
         let normalized = normalizeSessionId(sessionId)
         guard !normalized.isEmpty else { return .missing }
-        let lockPath = statePath + ".lock"
-        let fd = open(lockPath, O_CREAT | O_RDWR, mode_t(S_IRUSR | S_IWUSR))
+        // A lookup makes nothing: with no state folder there is no state. The
+        // lock file is created in an existing folder only once it passes the
+        // same check a write makes (C11-715).
+        let folder = URL(fileURLWithPath: statePath).deletingLastPathComponent()
+        guard PrivateFileWriter.linkInfo(folder.path) != nil else { return .missing }
+        guard (try? ensureStateFolder()) != nil else { return .unavailable }
+        let fd = openLockFile()
         guard fd >= 0 else { return .unavailable }
         defer { Darwin.close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return .unavailable }
@@ -207,7 +213,7 @@ final class ClaudeHookSessionStore {
     private func withLockedState<T>(_ body: (inout ClaudeHookSessionStoreFile) throws -> T) throws -> T {
         try ensureStateFolder()
         let lockPath = statePath + ".lock"
-        let fd = open(lockPath, O_CREAT | O_RDWR, mode_t(S_IRUSR | S_IWUSR))
+        let fd = openLockFile()
         if fd < 0 {
             throw CLIError(message: "Failed to open Claude hook state lock: \(lockPath)")
         }
@@ -229,7 +235,9 @@ final class ClaudeHookSessionStore {
         guard fileManager.fileExists(atPath: statePath) else {
             return ClaudeHookSessionStoreFile()
         }
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: statePath)),
+        // Read as a private file: never through a link, never one another
+        // account could have written.
+        guard let data = try? PrivateFileWriter.readPrivateFile(at: URL(fileURLWithPath: statePath), maxBytes: 32 << 20),
               let decoded = try? decoder.decode(ClaudeHookSessionStoreFile.self, from: data) else {
             return ClaudeHookSessionStoreFile()
         }
@@ -246,10 +254,22 @@ final class ClaudeHookSessionStore {
     private func ensureStateFolder() throws {
         let folder = URL(fileURLWithPath: statePath).deletingLastPathComponent()
         if tightensStateFolder {
-            try PrivateFileWriter.ensurePrivateDirectory(at: folder, allowOwnSymlink: true)
+            try PrivateFileWriter.ensurePrivateStoreDirectory(at: folder, storeRoot: folder)
         } else {
+            // The operator's own path: c11 makes its missing parts and changes
+            // no folder's mode, but writes agent text only where no other
+            // account can add or swap a file (C11-715).
             try PrivateFileWriter.createMissingPrivateDirectories(at: folder)
+            let isLink = PrivateFileWriter.linkInfo(folder.path)
+                .map { $0.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) } ?? false
+            try PrivateFileWriter.verifyFolderOthersCannotWrite(at: folder, followLink: isLink)
         }
+    }
+
+    /// Opens (creating it 0600) the lock beside the state file, never through
+    /// a link at the lock's own name (C11-715).
+    private func openLockFile() -> Int32 {
+        open(statePath + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, mode_t(S_IRUSR | S_IWUSR))
     }
 
     private func pruneExpired(_ state: inout ClaudeHookSessionStoreFile) {

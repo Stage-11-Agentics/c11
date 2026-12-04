@@ -450,11 +450,21 @@ enum C11Identity {
         /// else gives nil: a real folder, another target (absolute, or any other
         /// name), another owner, or a sibling that is itself a link. The answer
         /// is the sibling beside `link`, never whatever the link points at.
-        static func adoptedFolder(behind link: URL, named sibling: String, uid: uid_t = getuid()) -> URL? {
+        /// `inspect` is `lstat`; a test passes its own to see a sibling another
+        /// account owns, which a test cannot make.
+        static func adoptedFolder(
+            behind link: URL,
+            named sibling: String,
+            uid: uid_t = getuid(),
+            inspect: (String) -> stat? = { path in
+                var info = stat()
+                return lstat(path, &info) == 0 ? info : nil
+            }
+        ) -> URL? {
             // `lstat` never follows the name it is given, so a link is seen as a link.
             func isOwn(_ url: URL, _ kind: mode_t) -> Bool {
-                var info = stat()
-                return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == kind && info.st_uid == uid
+                guard let info = inspect(url.path) else { return false }
+                return info.st_mode & S_IFMT == kind && info.st_uid == uid
             }
             let real = link.deletingLastPathComponent().appendingPathComponent(sibling, isDirectory: true)
             guard isOwn(link, S_IFLNK),

@@ -314,10 +314,11 @@ extension CMUXCLI {
             return false
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let url = home
-            .appendingPathComponent(C11Identity.snapshotDirectoryName + "/sets")
-            .appendingPathComponent("\(trimmed).json")
-        return FileManager.default.fileExists(atPath: url.path)
+        let root = home.appendingPathComponent(C11Identity.snapshotDirectoryName, isDirectory: true)
+        let sets = root.appendingPathComponent("sets", isDirectory: true)
+        // The app reads sets only from a folder this rule allows (C11-715).
+        guard PrivateFileWriter.storeFolderIsReadable(sets, storeRoot: root) else { return false }
+        return FileManager.default.fileExists(atPath: sets.appendingPathComponent("\(trimmed).json").path)
     }
 
     /// Read a snapshot file at `pathOnDisk`, extract `snapshot_id`, and
@@ -403,14 +404,13 @@ extension CMUXCLI {
         do {
             // The store and `sets/` are 0700 and the staged file 0600, whatever
             // the source's mode (C11H-364 L15). The rename replaces an existing
-            // file; the migration's own alias for the store is followed.
-            try PrivateFileWriter.ensurePrivateDirectory(
-                at: home.appendingPathComponent(C11Identity.snapshotDirectoryName, isDirectory: true),
-                allowOwnSymlink: true
+            // file. The migration's own link for the store is followed as the
+            // store; a link the user made is followed to a folder only they can
+            // write to, and its mode is left alone (C11-715).
+            try PrivateFileWriter.ensurePrivateStoreDirectory(
+                at: stagingDir,
+                storeRoot: home.appendingPathComponent(C11Identity.snapshotDirectoryName, isDirectory: true)
             )
-            if kind == .set {
-                try PrivateFileWriter.ensurePrivateDirectory(at: stagingDir, allowOwnSymlink: true)
-            }
             try PrivateFileWriter.write(data, to: destURL)
         } catch {
             throw CLIError(message: "restore: failed to stage '\(pathOnDisk)' into ~/\(stagingSubdir)/: \(error)")

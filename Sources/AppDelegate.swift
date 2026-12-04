@@ -3988,9 +3988,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Spawn a detached helper that waits for this process to exit, then
-    /// relaunches the same bundle via LaunchServices (`open`). Detached from
-    /// our process group so it survives our termination.
     /// Passed to a relaunch whose no-resume marker could not be written.
     static let restartNoResumeArgument = "--c11-restart-no-resume"
     /// Passed to a relaunch `app.restart` made while another app was in
@@ -4000,6 +3997,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// True from such a relaunch until c11 first becomes active.
     private(set) var staysBehindUntilActivated = ProcessInfo.processInfo.arguments.contains(AppDelegate.restartBehindArgument)
 
+    /// Spawn a detached helper that waits for this process to exit, then
+    /// relaunches the same bundle via LaunchServices (`open`). Detached from
+    /// our process group so it survives our termination.
     private func scheduleSelfRelaunchAfterExit(noResume: Bool = false, inBackground: Bool = false) {
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")

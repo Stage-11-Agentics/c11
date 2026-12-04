@@ -89,6 +89,7 @@ private final class OrderedAttachment: HCAttachment, @unchecked Sendable {
     init(generation: UInt64, writer: FakeWriter) { self.generation = generation; self.writer = writer }
 
     func hold() { lock.lock(); holding = true; lock.unlock() }
+    var heldCount: Int { lock.lock(); defer { lock.unlock() }; return held.count }
     func release() {
         lock.lock(); holding = false; let waiting = held; held.removeAll(); lock.unlock()
         for c in waiting { c.resume() }
@@ -122,12 +123,36 @@ final class HCPanelRenderingTests: XCTestCase {
             host: host, pinVersion: "0.1.16",
             probe: HCLatencyProbeState(enabled: false),
             hopToMain: { work in DispatchQueue.main.async { MainActor.assumeIsolated { work() } } },
-            observeTheme: false
+            observeTheme: false, screenTimeout: 10 // a backstop: no test here waits it out
         )
     }
 
     private func drainMain(_ seconds: TimeInterval = 0.15) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Runs main until `condition` holds; 10 s is only a backstop.
+    private func runMain(file: StaticString = #filePath, line: UInt = #line, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+        XCTAssertTrue(condition(), "condition did not become true", file: file, line: line)
+    }
+
+    /// Runs main until a marker queued `delay` from now has run, so every block
+    /// queued on main before it has run too.
+    private func flushMain(after delay: TimeInterval = 0) {
+        let flushed = expectation(description: "main queue flushed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            DispatchQueue.main.async { flushed.fulfill() }
+        }
+        wait(for: [flushed], timeout: 10)
+    }
+
+    /// Polls until `condition` holds; 10 s is only a backstop.
+    private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(condition(), "condition did not become true", file: file, line: line)
     }
 
     func testAttachStateCarriesGridAndThemeFacts() throws {
@@ -177,8 +202,9 @@ final class HCPanelRenderingTests: XCTestCase {
         host.background = NSColor(srgbRed: 0x09 / 255.0, green: 0x03 / 255.0, blue: 0, alpha: 1)
         rendering.themeChanged() // config reload
         rendering.themeChanged() // default background changed, same theme
-        try await Task.sleep(nanoseconds: 200_000_000)
-        let updates = Array(attachment.displays.dropFirst(before))
+        rendering.focusChanged(true) // a marker: updates land in order, so a second theme update lands before it
+        try await waitUntil { attachment.displays.contains { $0.focused } }
+        let updates = attachment.displays.dropFirst(before).filter { !$0.focused }
         XCTAssertEqual(updates.count, 1)
         XCTAssertEqual(updates.first?.facts.background, HCRGBColor(red: 9, green: 3, blue: 0))
     }
@@ -194,7 +220,7 @@ final class HCPanelRenderingTests: XCTestCase {
         rendering.themeChanged()
         host.background = .white
         rendering.themeChanged()
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await waitUntil { attachment.displays.count >= 2 }
         let generations = attachment.displays.map(\.revision.displayGeneration)
         XCTAssertEqual(generations, generations.sorted(), "an older display state must never land after a newer one")
         XCTAssertEqual(attachment.displays.last?.facts.background, HCRGBColor(red: 255, green: 255, blue: 255))
@@ -205,7 +231,8 @@ final class HCPanelRenderingTests: XCTestCase {
         let rendering = makeRendering(host)
         _ = rendering.displayStateForAttach(attachmentGeneration: 1, focused: false)
         rendering.didParse(HCOutputChunk(attachmentGeneration: 1, watermark: 0, bytes: HCPaintFixture.paint()))
-        drainMain()
+        runMain { !host.refreshes.isEmpty }
+        flushMain() // a second nudge would have been queued before this marker
         XCTAssertEqual(host.refreshes, ["c11.paint"])
         XCTAssertEqual(rendering.paintNudges, 1)
     }
@@ -216,10 +243,12 @@ final class HCPanelRenderingTests: XCTestCase {
         let rendering = makeRendering(host)
         _ = rendering.displayStateForAttach(attachmentGeneration: 1, focused: false)
         rendering.didParse(HCOutputChunk(attachmentGeneration: 1, watermark: 0, bytes: HCPaintFixture.paint()))
-        rendering.attached(FakeAttachment(generation: 1))
+        let attachment = FakeAttachment(generation: 1)
+        rendering.attached(attachment)
         host.grid = HCGridSize(columns: 60, rows: 20)
         rendering.surfaceSizeChanged()
-        drainMain()
+        runMain { attachment.displays.last?.grid == HCGridSize(columns: 60, rows: 20) } // the resize settled
+        flushMain() // every nudge it or the paint could have queued has run
         XCTAssertTrue(host.refreshes.isEmpty)
     }
 
@@ -229,12 +258,13 @@ final class HCPanelRenderingTests: XCTestCase {
         _ = rendering.displayStateForAttach(attachmentGeneration: 1, focused: false)
         let attachment = FakeAttachment(generation: 1)
         rendering.attached(attachment)
-        drainMain()
+        flushMain() // the attach-time nudge has run
         host.refreshes.removeAll()
         host.grid = HCGridSize(columns: 57, rows: 42)
         rendering.surfaceSizeChanged()
         rendering.surfaceSizeChanged()
-        drainMain(0.3)
+        runMain { attachment.displays.last?.grid == HCGridSize(columns: 57, rows: 42) }
+        flushMain(after: HCResizeCoordinator.debounceSeconds) // past both debounces and the nudges they queued
         XCTAssertEqual(host.refreshes, ["c11.resize"])
         XCTAssertEqual(attachment.displays.last?.grid, HCGridSize(columns: 57, rows: 42))
     }
@@ -271,8 +301,9 @@ final class HCPanelRenderingTests: XCTestCase {
         rendering.didParse(HCOutputChunk(attachmentGeneration: 5, watermark: 0, bytes: HCPaintFixture.paint()))
         let receipt = await rendering.screenCurrent(after: real.revision)
         XCTAssertEqual(receipt?.revision, real.revision, "hc already has this state: no update is needed for a receipt")
-        try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertTrue(attachment.displays.isEmpty)
+        rendering.focusChanged(true) // a marker: updates land in order, so any earlier update lands before it
+        try await waitUntil { attachment.displays.contains { $0.focused } }
+        XCTAssertTrue(attachment.displays.filter { !$0.focused }.isEmpty)
     }
 
     func testAChangeBetweenProvisionalAndRealIsSentOnAttach() async throws {
@@ -305,7 +336,7 @@ final class HCPanelRenderingTests: XCTestCase {
         rendering.focusChanged(true)
         rendering.focusChanged(true) // the same transition reported twice
         rendering.focusChanged(false)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await waitUntil { attachment.displays.dropFirst(before).last?.focused == false } // updates land in order
         let focusSends = attachment.displays.dropFirst(before).map(\.focused)
         XCTAssertEqual(focusSends, [true, false], "one FOCUS per real transition: hc reports every frame to the program")
     }
@@ -330,12 +361,12 @@ final class HCPanelRenderingTests: XCTestCase {
         let g1 = HCGridSize(columns: 57, rows: 42), g2 = HCGridSize(columns: 100, rows: 30)
         host.grid = g1
         rendering.surfaceSizeChanged()
-        try await Task.sleep(nanoseconds: 150_000_000) // debounce fired; the g1 update is held
+        try await waitUntil { attachment.heldCount == 1 } // debounce fired; the g1 update is held
         host.grid = g2
         attachment.inBandReport(g2) // the next reflow's report goes out first
         attachment.release()
         rendering.surfaceSizeChanged()
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await waitUntil { writer.all.filter { $0 == .facts }.count == 2 } // both updates reached the writer
         XCTAssertEqual(writer.resizes, [g2], "hc must end at the newest grid, with no stale RESIZE after it")
         XCTAssertEqual(writer.all.first, .resize(g2))
     }
@@ -349,10 +380,10 @@ final class HCPanelRenderingTests: XCTestCase {
         let g2 = HCGridSize(columns: 100, rows: 30)
         host.grid = g2
         rendering.surfaceSizeChanged()
-        try await Task.sleep(nanoseconds: 150_000_000) // the g2 update is scheduled, not yet written
+        try await waitUntil { attachment.heldCount == 1 } // the g2 update is scheduled, not yet written
         attachment.inBandReport(g2)
         attachment.release()
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await waitUntil { writer.all.contains(.facts) } // the held update reached the writer
         XCTAssertEqual(writer.all.prefix(2), [.resize(g2), .data("2048 30;100")],
                        "the report must have its RESIZE ahead of it in the writer")
         XCTAssertEqual(writer.resizes, [g2], "the later display update must not resend the grid")
@@ -370,7 +401,7 @@ final class HCPanelRenderingTests: XCTestCase {
         let g1 = HCGridSize(columns: 57, rows: 42), g2 = HCGridSize(columns: 100, rows: 30)
         host.grid = g1
         rendering.surfaceSizeChanged()
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await waitUntil { oldAttachment.heldCount == 1 }
         rendering.detached()
         host.grid = g2
         _ = rendering.displayStateForAttach(attachmentGeneration: 2, focused: false)
@@ -379,7 +410,7 @@ final class HCPanelRenderingTests: XCTestCase {
         newAttachment.rendering = rendering
         rendering.attached(newAttachment)
         oldAttachment.release()
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await waitUntil { oldWriter.all.contains(.facts) } // the old update's admission was decided
         XCTAssertTrue(oldWriter.resizes.isEmpty, "a retired attachment's update is not admitted")
         // The replacement reflows to 57x42: its report needs its own RESIZE.
         host.grid = g1
@@ -392,9 +423,10 @@ final class HCPanelRenderingTests: XCTestCase {
 
     func testReplacingTheAttachmentAnswersItsPendingRequestWithNil() async throws {
         let host = FakeRenderingHost()
+        let pending = expectation(description: "old request pending")
         let rendering = HCPanelRendering(
             host: host, pinVersion: "0.1.16", probe: HCLatencyProbeState(enabled: false),
-            observeTheme: false, screenTimeout: 30, screenSchedule: { _, _ in }
+            observeTheme: false, screenTimeout: 30, screenSchedule: { _, _ in pending.fulfill() }
         )
         let old = try XCTUnwrap(rendering.displayStateForAttach(attachmentGeneration: 1, focused: false))
         let box = HCReceiptBox()
@@ -403,9 +435,9 @@ final class HCPanelRenderingTests: XCTestCase {
             box.set(await rendering.screenCurrent(after: old.revision))
             done.fulfill()
         }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        await fulfillment(of: [pending], timeout: 10)
         _ = rendering.displayStateForAttach(attachmentGeneration: 2, focused: false)
-        await fulfillment(of: [done], timeout: 2)
+        await fulfillment(of: [done], timeout: 10)
         XCTAssertTrue(box.answered)
         XCTAssertNil(box.value)
     }

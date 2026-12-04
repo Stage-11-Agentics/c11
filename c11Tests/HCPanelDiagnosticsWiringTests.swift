@@ -220,7 +220,7 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
         let callsWhileHeld = await session.resolveCalls
         XCTAssertEqual(callsWhileHeld, 1, "ready updates join the current lookup")
         await session.releaseResolution()
-        for _ in 0..<100 { await Task.yield() }
+        await eventually { panel.identity.key == self.key } // two lookups, each a round trip to the session
         XCTAssertEqual(panel.identity.key, key, "the ready update must still get a lookup after the pending answer")
         let calls = await session.resolveCalls, maximum = await session.maximumActiveResolves
         XCTAssertEqual(calls, 2)
@@ -234,13 +234,13 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
 
     @MainActor
     func testKeylessRestoreReconcilesWhenInventoryBecomesReadyAfterFirstLookup() async throws {
-        try XCTSkipIf(true, "Flaky on the loaded CI runner; quarantined until made deterministic (C11H-431)")
         let identity = HCPanelIdentity(panelID: UUID(), creationID: UUID(), origin: .restored)
         let session = ScriptedSession()
         await session.script(resolved: .unresolved(identity, .inventoryPending))
         let panel = makePanel(identity: identity, session: session)
         panel.beginHiddenResolution()
-        for _ in 0..<100 { await Task.yield() }
+        // The first lookup has answered and logged before the inventory arrives.
+        await eventually { self.recorder.logText().contains("phase=resolve outcome=inventory_pending") }
         let initialCalls = await session.resolveCalls
         XCTAssertEqual(initialCalls, 1)
         XCTAssertNil(panel.identity.key)
@@ -252,7 +252,7 @@ final class HCPanelDiagnosticsWiringTests: XCTestCase {
         let revision = HCRevision(connectionGeneration: 1, sequence: 2)
         panel.receiveInventory(HCInventorySnapshot(readiness: .ready(revision),
             revision: revision, records: [key: record]))
-        for _ in 0..<100 { await Task.yield() }
+        await eventually { panel.identity.key == self.key }
         XCTAssertEqual(panel.identity.key, key, "a pending first lookup must not strand a keyless restore")
         guard case .live = panel.lifecycle else { return XCTFail("restore never reconciled") }
         let creations = await session.createCalls

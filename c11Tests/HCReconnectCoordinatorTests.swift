@@ -412,7 +412,7 @@ final class HCReconnectCoordinatorTests: XCTestCase {
 @MainActor
 func eventually(file: StaticString = #filePath, line: UInt = #line,
                 _ predicate: @MainActor () -> Bool) async {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10)) // a backstop, never the thing measured
     while !predicate(), ContinuousClock.now < deadline { await Task.yield() }
     XCTAssertTrue(predicate(), "condition did not become true", file: file, line: line)
 }

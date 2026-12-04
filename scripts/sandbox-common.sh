@@ -276,23 +276,33 @@ sandbox_extract_tar() {
     "mkdir -p \"\$HOME/${rel}\" && tar -xf - -C \"\$HOME/${rel}\""
 }
 
+# Print one shell command line that removes <dir>/<name>, an earlier copy of an app, and fails if
+# it is still there. An app can carry read-only folders (c11h's Helpers) that tar cannot extract
+# over, so the copy gets its permissions back first; a link at that name is removed without
+# touching its target. <dir> is used as written ("$HOME" expands where the line runs); <name> is
+# one plain name.
+sandbox_clear_command() {
+  local dir="$1" name="$2"
+  [[ -n "$name" && "$name" != */* && "$name" != "." && "$name" != ".." && "$name" != *[[:cntrl:]]* ]] \
+    || sandbox_die "refusing to clear '$name'"
+  local clear='p="$1/$2"; if [ -L "$p" ]; then rm -f "$p"; elif [ -e "$p" ]; then chmod -R u+rwX "$p" 2>/dev/null; rm -rf "$p"; fi; [ ! -e "$p" ] && [ ! -L "$p" ]'
+  printf '/bin/sh -c %q _ %s %q\n' "$clear" "$dir" "$name"
+}
+
 # Copy a tar stream holding one top-level <name> (an .app) into $HOME/<rel> on the Tart host, in
-# place of any earlier copy of <name> there. An app can carry read-only folders (c11h's Helpers)
-# that tar cannot extract over, so a run stopped after staging would break the next run with the
-# same id; the earlier copy gets its write bits back and is removed first.
+# place of any earlier copy of <name> there, so a run stopped after staging does not break the
+# next run with the same id.
 sandbox_stage_tar() {
   local rel="$1" name="$2"
   [[ "$rel" =~ ^\.c11-sandbox/[A-Za-z0-9._/-]+$ && "$rel" != *..* ]] || sandbox_die "refusing to stage outside .c11-sandbox ($rel)"
-  [[ "$name" =~ ^[A-Za-z0-9._\ -]+$ && "$name" != "." && "$name" != ".." ]] || sandbox_die "refusing to stage '$name'"
-  local clear='p="$HOME/$1/$2"; if [ -L "$p" ]; then rm -f "$p"; elif [ -e "$p" ]; then chmod -R u+w "$p" 2>/dev/null; rm -rf "$p"; fi; [ ! -e "$p" ] && [ ! -L "$p" ]'
-  local host
+  local clear host
+  clear="$(sandbox_clear_command "\"\$HOME\"/$rel" "$name")" || exit 1
   host="$(sandbox_host_name)" || exit 2
   if [[ "$host" == "local" ]]; then
-    /bin/sh -c "$clear" _ "$rel" "$name" || sandbox_die "could not clear an earlier $rel/$name"
+    eval "$clear" || sandbox_die "could not clear an earlier $rel/$name"
   else
     # -n: the tar stream on stdin is for the extract below, not this command.
-    ssh -n -o BatchMode=yes -o ConnectTimeout=25 -o LogLevel=ERROR "$host" \
-      "/bin/sh -c $(printf '%q' "$clear") _ $(printf '%q' "$rel") $(printf '%q' "$name")" \
+    ssh -n -o BatchMode=yes -o ConnectTimeout=25 -o LogLevel=ERROR "$host" "$clear" \
       || sandbox_die "could not clear an earlier $rel/$name on $host"
   fi
   sandbox_extract_tar "$rel"

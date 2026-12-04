@@ -518,7 +518,16 @@ enum PrivateFileWriter {
         #endif
     }
 
-    static func readPrivateFile(at url: URL, maxBytes: Int) throws -> Data {
+    /// Reads a regular file, never through a link at its own name, of at most
+    /// `maxBytes`. It must be the user's, with no group or other write bit and
+    /// no allow ACL, except on a volume that keeps no owners
+    /// (`volumeIgnoresOwnership`), where owner, mode and ACL mean nothing and
+    /// c11 reads what it wrote there as it is (C11-715).
+    static func readPrivateFile(
+        at url: URL,
+        maxBytes: Int,
+        volumeIgnoresOwnership: (Int32) -> Bool = PrivateFileWriter.volumeIgnoresOwnership
+    ) throws -> Data {
         guard maxBytes >= 0 else { throw ReadError.invalidSizeLimit }
 
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -530,12 +539,11 @@ enum PrivateFileWriter {
 
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw posixError() }
-        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-              info.st_uid == getuid(),
-              info.st_mode & mode_t(0o022) == 0 else {
-            throw ReadError.unsafeFile
+        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw ReadError.unsafeFile }
+        if !volumeIgnoresOwnership(descriptor) {
+            guard info.st_uid == getuid(), info.st_mode & mode_t(0o022) == 0 else { throw ReadError.unsafeFile }
+            if try hasExtendedAllowACL(descriptor) { throw ReadError.unsafeFile }
         }
-        if try hasExtendedAllowACL(descriptor) { throw ReadError.unsafeFile }
         guard info.st_size >= 0 else { throw ReadError.unsafeFile }
         guard info.st_size <= off_t(maxBytes) else { throw ReadError.tooLarge }
 

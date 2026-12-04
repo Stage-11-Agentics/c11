@@ -484,6 +484,25 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(try permissions(root), 0o755, "a read changed a mode")
     }
 
+    /// On a volume that keeps no owners, a file c11 wrote reads back whatever
+    /// mode the volume reports; a link at its name and a folder are still
+    /// refused, and so is a file over the limit.
+    func testOnAVolumeThatIgnoresOwnershipAPrivateReadTakesTheFileAsItIs() throws {
+        let file = sandbox.appendingPathComponent("marker")
+        try PrivateFileWriter.write(Data("1000\n".utf8), to: file)
+        XCTAssertEqual(chmod(file.path, mode_t(0o777)), 0)
+        let ownerless: (Int32) -> Bool = { _ in true }
+
+        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 4096))
+        XCTAssertEqual(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 4096, volumeIgnoresOwnership: ownerless),
+                       Data("1000\n".utf8))
+        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: file, maxBytes: 2, volumeIgnoresOwnership: ownerless))
+        let link = sandbox.appendingPathComponent("marker-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: link, maxBytes: 4096, volumeIgnoresOwnership: ownerless))
+        XCTAssertThrowsError(try PrivateFileWriter.readPrivateFile(at: sandbox, maxBytes: 4096, volumeIgnoresOwnership: ownerless))
+    }
+
     /// An executable c11 writes for itself (the Claude teams `tmux` helper).
     func testWriteWithAModeGivesTheFileExactlyThatMode() throws {
         let destination = sandbox.appendingPathComponent("tool")

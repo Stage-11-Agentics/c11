@@ -477,7 +477,8 @@ class CLIResolutionTestCase: XCTestCase {
                     }
                 }
                 let acceptError = errno
-                if clientFD >= 0 { acceptedConnections += 1 }
+                // An aborted accept is a client that connected and closed: it still counts.
+                if clientFD >= 0 || acceptError == ECONNABORTED { acceptedConnections += 1 }
                 lock.unlock()
                 if clientFD < 0 {
                     if Self.isTransient(acceptError) { continue }

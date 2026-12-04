@@ -643,7 +643,8 @@ class HostTransportConformanceSuite: XCTestCase {
             // stale write that arrives after the quiet tail is still seen.
             let deadline = Date().addingTimeInterval(Self.arrivalBackstop)
             while !h.isAcknowledged(older.id, by: "laptop"), Date() < deadline {
-                if case .envelope(let envelope)? = await lateInbox.next(timeout: 0.05) { late.append(envelope.id) }
+                // Each read may also have to subscribe the stream, so it gets a second, not a tick.
+                if case .envelope(let envelope)? = await lateInbox.next(timeout: 1) { late.append(envelope.id) }
             }
             XCTAssertTrue(h.isAcknowledged(older.id, by: "laptop"), "an applied-late stale write is acknowledged and dropped")
         }

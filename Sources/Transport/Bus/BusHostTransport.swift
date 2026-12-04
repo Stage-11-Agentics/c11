@@ -212,6 +212,14 @@ final class BusInbox: HostTransportInbox, @unchecked Sendable {
 
     deinit { channel.close() }
 
+    #if DEBUG
+    /// Test seam: the live connection carries this stream (the daemon's reply was taken, not only sent).
+    var isSubscribedForTesting: Bool {
+        let subscribed = lock.withLock { self.subscribed }
+        return subscribed != nil && channel.liveGeneration == subscribed
+    }
+    #endif
+
     func next(timeout: TimeInterval) async -> HostTransportIncoming? {
         let deadline = Date().addingTimeInterval(timeout)
         while true {

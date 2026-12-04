@@ -140,15 +140,16 @@ final class BusHostTransportTests: XCTestCase {
     }
 
     /// Opens `inbox`'s stream: `next` sends the `receive`, and is called again
-    /// until the daemon has served it (up to the backstop), so a frame injected
-    /// next has this stream as its subscriber. The daemon counts a `receive`
-    /// under the lock that records the subscription. Nothing is queued on
-    /// these streams, so `next` hands nothing over.
+    /// until the adapter holds the subscription (up to the backstop): the
+    /// daemon served it and the adapter took the reply, so a frame injected
+    /// next has this stream as its subscriber and a later `next` does not
+    /// subscribe again. Nothing is queued on these streams, so `next` hands
+    /// nothing over.
     private func open(_ inbox: any HostTransportInbox, on h: BusHostTransportHarness) async -> Bool {
-        let served = h.core.count("receive")
+        guard let bus = inbox as? BusInbox else { return false }
         let deadline = Date().addingTimeInterval(backstop)
-        repeat { _ = await inbox.next(timeout: 0.1) } while h.core.count("receive") == served && Date() < deadline
-        return h.core.count("receive") > served
+        repeat { _ = await inbox.next(timeout: 0.1) } while !bus.isSubscribedForTesting && Date() < deadline
+        return bus.isSubscribedForTesting && h.core.count("receive") > 0
     }
 
     // MARK: Failure results
@@ -280,9 +281,10 @@ final class BusHostTransportTests: XCTestCase {
         let second = h.endpoint("laptop").receive(from: "studio")
         let secondOpened = await open(second, on: h)
         XCTAssertTrue(secondOpened)
+        let subscribes = h.core.count("receive")
         _ = await first.next(timeout: 0.2) // reads its `closed replaced`
         _ = await first.next(timeout: 0.2)
-        XCTAssertEqual(h.core.count("receive"), 2, "the replaced stream does not subscribe again")
+        XCTAssertEqual(h.core.count("receive"), subscribes, "the replaced stream does not subscribe again")
         _ = await h.endpoint("studio").send(envelope("to the new one"), to: "laptop")
         guard case .envelope(let got)? = await second.next(timeout: backstop) else { return XCTFail("the new stream lost it") }
         XCTAssertEqual(got.body, Data("to the new one".utf8))
@@ -446,8 +448,8 @@ final class BusHostTransportTests: XCTestCase {
         let fromPrime = await drain(h.endpoint("laptop").receive(from: "prime"), expecting: 1).map(\.id)
         XCTAssertEqual(fromPrime, [wrongHost.id], "handed to the layer, which refuses it as layer_wrong_host")
         _ = await h.endpoint("studio").send(owners, to: "laptop")
-        let fromAtlas = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1).map(\.id)
-        XCTAssertEqual(fromAtlas, [owners.id], "the owner's own record is never shadowed by another sender's")
+        let fromStudio = await drain(h.endpoint("laptop").receive(from: "studio"), expecting: 1).map(\.id)
+        XCTAssertEqual(fromStudio, [owners.id], "the owner's own record is never shadowed by another sender's")
         h.restart("laptop")
         let wrongAgain = record(101), ownersNext = record(7)
         _ = await h.endpoint("prime").send(wrongAgain, to: "laptop")

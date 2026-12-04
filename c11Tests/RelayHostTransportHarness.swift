@@ -367,6 +367,35 @@ final class RelayTestNetwork: @unchecked Sendable {
     }
 }
 
+/// The relay client's clock for one send. Toward a silent peer it stands
+/// still until the pump has seen (parked) a new request, so the claim bound
+/// is measured from when the peer saw it: a pump descheduled past the bound
+/// on a loaded host would otherwise let the client withdraw a request the
+/// peer never saw. If nothing is parked within 10 s it runs anyway.
+private final class SilentClaimClock: @unchecked Sendable {
+    private let network: RelayTestNetwork
+    private let isSilent: Bool
+    private let lock = NSLock()
+    private let start = ProcessInfo.processInfo.systemUptime
+    private let parkedBefore: Int
+    private var seenAt: TimeInterval?
+
+    init(network: RelayTestNetwork, isSilent: Bool) {
+        self.network = network
+        self.isSilent = isSilent
+        parkedBefore = network.parkedCount
+    }
+
+    func now() -> TimeInterval {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard isSilent else { return now }
+        lock.lock(); defer { lock.unlock() }
+        if seenAt == nil, network.parkedCount > parkedBefore || now - start > 10 { seenAt = now }
+        guard let seenAt else { return start }
+        return start + (now - seenAt)
+    }
+}
+
 /// One host's endpoint: `send` and `hold` run the relay's own client.
 final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
     let host: String
@@ -382,9 +411,12 @@ final class RelayTestHostTransport: HostTransport, @unchecked Sendable {
     /// A send toward a silent peer waits the short claim bound; toward any
     /// other, the claim ends the wait long before the generous one.
     private func client(_ store: RelayMemoryDocStore, toward peer: String) -> C11RelayClient {
-        C11RelayClient(store: store, caller: caller,
-                       claimMilliseconds: network.isSilent(peer) ? network.claimMilliseconds : network.answeringClaimMilliseconds,
-                       sleep: { Thread.sleep(forTimeInterval: min($0, 0.0005)) })
+        let silent = network.isSilent(peer)
+        let clock = SilentClaimClock(network: network, isSilent: silent)
+        return C11RelayClient(store: store, caller: caller,
+                              claimMilliseconds: silent ? network.claimMilliseconds : network.answeringClaimMilliseconds,
+                              uptime: { clock.now() },
+                              sleep: { Thread.sleep(forTimeInterval: min($0, 0.0005)) })
     }
 
     private func blocking<T>(_ work: @escaping () -> T) async -> T {

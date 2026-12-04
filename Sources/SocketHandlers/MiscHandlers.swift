@@ -656,7 +656,6 @@ extension TerminalController {
 
     private func v2SettingsOpen(params: [String: Any]) -> V2CallResult {
         let targetRaw = v2String(params, "target")
-        let shouldActivate = v2Bool(params, "activate") ?? true
 
         let navigationTarget: SettingsNavigationTarget?
         switch targetRaw {
@@ -671,12 +670,11 @@ extension TerminalController {
             return .err(code: "invalid_params", message: "Unknown settings target", data: ["target": targetRaw ?? ""])
         }
 
+        // C11-724: a socket request opens Settings without activating c11 or
+        // taking the key window. `activate` is accepted and ignored, as
+        // `focus` is on every verb that is not a window-focus intent.
         DispatchQueue.main.async {
-            if shouldActivate {
-                AppDelegate.presentPreferencesWindow(navigationTarget: navigationTarget)
-            } else {
-                SettingsWindowController.shared.show(navigationTarget: navigationTarget)
-            }
+            SocketWindowPresenter.showSettings(navigationTarget)
         }
         return .ok([
             "opened": true,

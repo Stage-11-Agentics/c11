@@ -38,16 +38,11 @@ extension CMUXCLI {
         defer { client.close() }
 
         if emailOpt == nil && bodyOpt == nil && imagePaths.isEmpty {
-            var params: [String: Any] = [:]
-            let env = ProcessInfo.processInfo.environment
-            if let workspaceId = env["CMUX_WORKSPACE_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !workspaceId.isEmpty {
-                params["workspace_id"] = workspaceId
-                params["activate"] = false
-            } else {
-                params["activate"] = true
-            }
-            let response = try client.sendV2(method: "feedback.open", params: params)
+            // The composer opens in the window of the caller's own panel
+            // (attributed by `sendV2`, and followed wherever the panel moved),
+            // else c11's frontmost window; a socket request never brings c11
+            // forward (C11-724).
+            let response = try client.sendV2(method: "feedback.open", params: [:])
             if jsonOutput {
                 print(jsonString(response))
             } else {
@@ -92,7 +87,7 @@ extension CMUXCLI {
         switch verb {
         case nil:
             method = "settings.open"
-            params = ["target": "keyboardShortcuts", "activate": true]
+            params = ["target": "keyboardShortcuts"]
         case "list":
             if let extra = words.first(where: { $0 != "--customized" }) {
                 throw CLIError(message: "shortcuts list: unexpected argument '\(extra)'")

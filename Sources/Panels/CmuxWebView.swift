@@ -350,6 +350,9 @@ final class CmuxWebView: WKWebView {
     // MARK: - Mouse back/forward buttons
 
     override func otherMouseDown(with event: NSEvent) {
+        // C11-725: a middle click is the operator too; a link it opens in a
+        // new panel passes the page's new-panel gate.
+        onOperatorInput?()
         if event.buttonNumber == 2 {
             Self.recordMiddleClickIntent(for: self)
         }

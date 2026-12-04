@@ -128,6 +128,17 @@ enum BrowserPopupPolicy {
     }
 }
 
+/// C11-725: a new panel a page opens (a `target=_blank` link, a click the
+/// page reports with Cmd or the middle button, a form aimed at a new window)
+/// passes the popup rule. WebKit reports a page's own `click()` as a link
+/// activation, so only the operator's input on the page counts, never the
+/// navigation type. A refused one shows the pop-up notice.
+enum BrowserNewPanelPolicy {
+    static func allows(lastOperatorInput: Date?, onScreen: Bool, now: Date = Date()) -> Bool {
+        BrowserPopupPolicy.allows(lastOperatorInput: lastOperatorInput, onScreen: onScreen, now: now)
+    }
+}
+
 // MARK: - JS dialogs (N8)
 
 enum BrowserJSDialogDecision: Equatable {

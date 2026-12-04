@@ -557,6 +557,217 @@ final class BrowserPageGuardTests: XCTestCase {
         XCTAssertFalse(handler.hasFocusedField)
     }
 
+    // MARK: C11-725: a new panel a page opens
+
+    /// A page's own `click()` on a `target=_blank` link reaches WebKit as a
+    /// link activation. Without the operator's input on the page it opens no
+    /// panel and the page shows the pop-up notice; once AppKit has handed the
+    /// operator's press to the page, the same link opens.
+    @MainActor
+    func testAPagesOwnClickOnANewWindowLinkOpensNothingUntilTheOperatorClicks() throws {
+        let (panel, webView, opened, notices) = try newWindowLinkPage()
+        defer { panel.close() }
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { notices.items.count == 1 }, "the page's own click was not refused")
+        XCTAssertEqual(opened.items, [], "the page's own click opened a panel")
+        XCTAssertEqual(notices.items.first, BrowserPopupPolicy.notice(host: "c11-fixture.example"))
+
+        webView.mouseDown(with: try mouseEvent(.leftMouseDown))
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { opened.items.count == 1 }, "the operator's click opened nothing")
+        XCTAssertEqual(opened.items, [Self.newWindowTarget])
+        XCTAssertEqual(notices.items.count, 1)
+    }
+
+    /// A middle click is the operator's input too, so a link it opens in a
+    /// new panel still opens.
+    @MainActor
+    func testAMiddleClickCountsAsTheOperator() throws {
+        let (panel, webView, opened, _) = try newWindowLinkPage()
+        defer { panel.close() }
+        webView.otherMouseDown(with: try mouseEvent(.otherMouseDown))
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { opened.items.count == 1 }, "a link after a middle click opened nothing")
+        XCTAssertEqual(opened.items, [Self.newWindowTarget])
+    }
+
+    /// A page off screen opens nothing, even right after the operator's input.
+    @MainActor
+    func testAPageOffScreenOpensNoPanel() throws {
+        let (panel, webView, opened, notices) = try newWindowLinkPage()
+        defer { panel.close() }
+        panel.pageIsOnScreen = { _ in false }
+        webView.mouseDown(with: try mouseEvent(.leftMouseDown))
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { notices.items.count == 1 }, "an off-screen page's link was not refused")
+        XCTAssertEqual(opened.items, [])
+    }
+
+    /// The plain-HTTP prompt a page can raise: Return and Escape answer
+    /// Cancel, and neither other button holds a key.
+    @MainActor
+    func testThePlainHTTPPromptsReturnKeyCancels() throws {
+        _ = NSApplication.shared
+        let panel = BrowserPanel(workspaceId: UUID())
+        defer { panel.close() }
+        var made: NSAlert?
+        panel.configureInsecureHTTPAlertHooksForTesting(alertFactory: { let alert = NSAlert(); made = alert; return alert },
+                                                        windowProvider: { nil })
+        panel.presentInsecureHTTPAlertForTesting(url: URL(string: "http://plain.example/")!)
+        let alert = try XCTUnwrap(made)
+        let titles = alert.buttons.map(\.title)
+        XCTAssertEqual(titles.count, 3, "\(titles)")
+        let returns = alert.buttons.filter { $0.keyEquivalent == "\r" }
+        XCTAssertEqual(returns.map(\.title), [String(localized: "common.cancel", defaultValue: "Cancel")])
+        XCTAssertTrue(returns.first === alert.buttons.last)
+        XCTAssertEqual(alert.buttons.dropLast().map(\.keyEquivalent), ["", ""])
+        let escape = alert.accessoryView?.subviews.compactMap { $0 as? NSButton }.first { $0.keyEquivalent == "\u{1b}" }
+        XCTAssertTrue(escape?.target === alert.buttons.last, "Escape does not press Cancel")
+        XCTAssertEqual(escape?.action, #selector(NSButton.performClick(_:)))
+    }
+
+    /// A page the operator touched and then left opens its new panel without
+    /// taking focus, so keys typed elsewhere stay there (C11-725).
+    @MainActor
+    func testANewPanelTakesFocusOnlyWhileThePageHoldsIt() throws {
+        let (panel, webView, _, _) = try newWindowLinkPage()
+        defer { panel.close() }
+        var focusFlags: [Bool] = []
+        panel.newPanelOpenedForTesting = { _, focus in focusFlags.append(focus) }
+        var pageFocused = false
+        panel.pageHoldsOperatorFocus = { _ in pageFocused }
+        webView.mouseDown(with: try mouseEvent(.leftMouseDown))
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { focusFlags.count == 1 }, "the link did not open")
+        XCTAssertEqual(focusFlags, [false], "a page the operator left took focus")
+        pageFocused = true
+        webView.mouseDown(with: try mouseEvent(.leftMouseDown))
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { focusFlags.count == 2 }, "the link did not open")
+        XCTAssertEqual(focusFlags, [false, true])
+        panel.openLinkInNewPanel(url: Self.newWindowTarget, fromOperatorMenu: true)
+        pageFocused = false
+        panel.openLinkInNewPanel(url: Self.newWindowTarget, fromOperatorMenu: true)
+        XCTAssertEqual(focusFlags, [false, true, true, true], "the operator's menu choice did not take focus")
+    }
+
+    /// A mail link opens without asking only right after the operator's own
+    /// input on the page; a page that opens one on its own asks first.
+    @MainActor
+    func testAPagesOwnMailLinkAsksFirst() {
+        let suite = "c11.tests.page-mail.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var opened: [URL] = []
+        var prompts: [BrowserExternalOpenGate.Prompt] = []
+        var input = false
+        let gate = BrowserExternalOpenGate(appName: { _ in "Mail" }, open: { opened.append($0); return true },
+                                           now: { 100 }, defaults: defaults)
+        let host = BrowserExternalOpenHost(
+            isVisible: { true },
+            present: { prompt, _ in prompts.append(prompt); return nil },
+            notice: { _ in },
+            recentOperatorInput: { input }
+        )
+        let page = BrowserExternalOpenOrigin(scheme: "https", host: "c11-fixture.example", port: 443)
+        let mail = URL(string: "mailto:ops@c11-fixture.example")!
+        XCTAssertEqual(gate.request(mail, origin: page, userClick: true, host: host), .prompted)
+        XCTAssertEqual(opened, [], "a page opened Mail with no input from the operator")
+        XCTAssertEqual(prompts.map(\.url), [mail])
+
+        let fresh = BrowserExternalOpenGate(appName: { _ in "Mail" }, open: { opened.append($0); return true },
+                                            now: { 100 }, defaults: defaults)
+        input = true
+        XCTAssertEqual(fresh.request(mail, origin: page, userClick: false, host: host), .openedDirect)
+        XCTAssertEqual(opened, [mail])
+
+        // The operator's Open Link in New Panel is input of its own, though
+        // the page never sees it.
+        input = false
+        let menu = BrowserExternalOpenGate(appName: { _ in "Mail" }, open: { opened.append($0); return true },
+                                           now: { 100 }, defaults: defaults)
+        XCTAssertEqual(menu.request(mail, origin: page, userClick: true, operatorChose: true, host: host), .openedDirect)
+        XCTAssertEqual(opened, [mail, mail])
+    }
+
+    /// An app link an agent or a restored panel names opens behind the front
+    /// app; only one the operator typed opens in front.
+    @MainActor
+    func testAnAgentsAppLinkOpensBehindTheFrontApp() {
+        var inFront: [URL] = []
+        var behind: [URL] = []
+        let saved = BrowserExternalOpenGate.systemOpen
+        let savedBehind = BrowserExternalOpenGate.systemOpenInBackground
+        BrowserExternalOpenGate.systemOpen = { inFront.append($0); return true }
+        BrowserExternalOpenGate.systemOpenInBackground = { behind.append($0); return true }
+        defer {
+            BrowserExternalOpenGate.systemOpen = saved
+            BrowserExternalOpenGate.systemOpenInBackground = savedBehind
+        }
+        let panel = BrowserPanel(workspaceId: UUID())
+        defer { panel.close() }
+        let app = URL(string: "vnc://c11-fixture.invalid")!
+        XCTAssertEqual(panel.navigate(to: app), .proceeded)
+        XCTAssertEqual(behind, [app])
+        XCTAssertEqual(inFront, [])
+        // A socket caller's load never opens in front, typed or not.
+        let socket = SocketCommandContext(method: "browser.navigate", allowsFocus: false, callerPanelId: nil)
+        SocketCommandContext.withContext(socket) {
+            XCTAssertEqual(panel.navigate(to: app, recordTypedNavigation: true), .proceeded)
+        }
+        XCTAssertEqual(behind, [app, app])
+        XCTAssertEqual(inFront, [])
+        XCTAssertEqual(panel.navigate(to: app, recordTypedNavigation: true), .proceeded)
+        XCTAssertEqual(inFront, [app])
+    }
+
+    private static let newWindowTarget = URL(string: "https://c11-fixture.example/next")!
+
+    private final class Box<T> { var items: [T] = [] }
+
+    /// A panel on a page with one `target=_blank` link, "on screen", whose
+    /// new panels and notices are recorded instead of shown.
+    @MainActor
+    private func newWindowLinkPage() throws -> (BrowserPanel, CmuxWebView, Box<URL>, Box<String>) {
+        _ = NSApplication.shared
+        let panel = BrowserPanel(workspaceId: UUID())
+        let opened = Box<URL>(), notices = Box<String>()
+        panel.newPanelOpenedForTesting = { [weak opened] url, _ in opened?.items.append(url) }
+        panel.showPageGuardNotice = { [weak notices] text, _ in notices?.items.append(text) }
+        panel.pageIsOnScreen = { _ in true }
+        panel.pageHoldsOperatorFocus = { _ in true }
+        let webView = try XCTUnwrap(panel.webView as? CmuxWebView)
+        webView.loadHTMLString("<a id=\"l\" href=\"\(Self.newWindowTarget.absoluteString)\" target=\"_blank\">next</a>",
+                               baseURL: URL(string: "https://c11-fixture.example/"))
+        XCTAssertTrue(spin(15) { !webView.isLoading && webView.url != nil }, "the page did not load")
+        return (panel, webView, opened, notices)
+    }
+
+    @MainActor
+    private func clickTheLink(in webView: WKWebView) {
+        webView.evaluateJavaScript("document.getElementById('l').click(); 0", completionHandler: nil)
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+        if type == .otherMouseDown {
+            let cg = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseDown,
+                                           mouseCursorPosition: CGPoint(x: 5, y: 5), mouseButton: .center))
+            return try XCTUnwrap(NSEvent(cgEvent: cg))
+        }
+        return try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: 5, y: 5), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    @MainActor
+    private func spin(_ seconds: TimeInterval = 10, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
     @MainActor
     private func viewerSession(_ origin: ShowOrigin) -> ShowViewerSession {
         ShowViewerSession(caller: UUID(), source: .url("https://example.com/shown"), origin: origin, fetcher: nil, callerTitle: "A")

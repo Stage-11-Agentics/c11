@@ -1,5 +1,6 @@
 import XCTest
 import Darwin
+import AppKit
 
 #if canImport(c11_DEV)
 @testable import c11_DEV
@@ -1148,5 +1149,151 @@ final class SocketPasswordModeTests: XCTestCase {
         NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
             NSLocalizedDescriptionKey: "\(operation) failed: \(String(cString: strerror(errno)))"
         ])
+    }
+}
+
+/// C11-724: a socket caller never brings c11 forward or takes the key window,
+/// except through `focus_window` and `window.focus`. Settings and the
+/// feedback composer open without activating c11, whatever `activate` says,
+/// and an explicit window or workspace that names nothing opens nothing.
+@MainActor
+final class SocketWindowOpenTests: XCTestCase {
+    private final class Record {
+        var activations = 0
+        var settings: [SettingsNavigationTarget?] = []
+        var composers = 0
+    }
+
+    private var record = Record()
+    private var savedActivate: (@MainActor () -> Void)?
+    private var savedShowSettings: (@MainActor (SettingsNavigationTarget?) -> Void)?
+    private var composerObserver: NSObjectProtocol?
+
+    override func setUp() {
+        super.setUp()
+        let record = Record()
+        self.record = record
+        savedActivate = C11AppActivation.activateApp
+        savedShowSettings = SocketWindowPresenter.showSettings
+        C11AppActivation.activateApp = { [weak record] in record?.activations += 1 }
+        SocketWindowPresenter.showSettings = { [weak record] target in record?.settings.append(target) }
+        composerObserver = NotificationCenter.default.addObserver(
+            forName: .feedbackComposerRequested, object: nil, queue: nil
+        ) { [weak record] _ in record?.composers += 1 }
+    }
+
+    override func tearDown() {
+        if let savedActivate { C11AppActivation.activateApp = savedActivate }
+        if let savedShowSettings { SocketWindowPresenter.showSettings = savedShowSettings }
+        if let composerObserver { NotificationCenter.default.removeObserver(composerObserver) }
+        super.tearDown()
+    }
+
+    private func call(_ controller: TerminalController, _ method: String,
+                      _ params: [String: Any]) async throws -> [String: Any] {
+        let data = try JSONSerialization.data(withJSONObject: ["id": 724, "method": method, "params": params])
+        let command = String(decoding: data, as: UTF8.self)
+        let response = await Task.detached { controller.processCommandUsingSocketExecutionPolicy(command) }.value
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])
+    }
+
+    /// Lets the handlers' main-queue work run.
+    private func settle() async {
+        for _ in 0..<10 { try? await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    func testSettingsOpensWithoutActivatingC11WhateverActivateSays() async throws {
+        let controller = TerminalController.makeForTesting()
+        for params: [String: Any] in [["target": "keyboardShortcuts", "activate": true], [:], ["activate": false]] {
+            let response = try await call(controller, "settings.open", params)
+            XCTAssertEqual(response["ok"] as? Bool, true, "\(params): \(response)")
+        }
+        await settle()
+        XCTAssertEqual(record.settings, [.keyboardShortcuts, nil, nil], "Settings did not open once per request")
+        XCTAssertEqual(record.activations, 0, "a socket request brought c11 forward")
+    }
+
+    func testFeedbackComposerOpensWithoutActivatingC11() async throws {
+        let controller = TerminalController.makeForTesting()
+        let response = try await call(controller, "feedback.open", ["activate": true])
+        XCTAssertEqual(response["ok"] as? Bool, true, "\(response)")
+        await settle()
+        XCTAssertEqual(record.composers, 1, "the composer did not open")
+        XCTAssertEqual(record.activations, 0, "a socket request brought c11 forward")
+    }
+
+    func testFeedbackOpenRefusesAWindowOrWorkspaceThatNamesNothing() async throws {
+        let controller = TerminalController.makeForTesting()
+        for key in ["window_id", "workspace_id"] {
+            let response = try await call(controller, "feedback.open", [key: UUID().uuidString, "activate": true])
+            XCTAssertEqual(response["ok"] as? Bool, false, "\(key): \(response)")
+            XCTAssertEqual((response["error"] as? [String: Any])?["code"] as? String, "not_found", "\(key): \(response)")
+        }
+        await settle()
+        XCTAssertEqual(record.composers, 0, "the composer opened in another window for a target that names nothing")
+        XCTAssertEqual(record.activations, 0)
+    }
+
+    /// A restart asked for while another app is in front relaunches with
+    /// `open -g`; one asked for from c11 in front comes back in front.
+    func testARestartFromBehindAnotherAppComesBackBehindIt() {
+        let behind = AppDelegate.selfRelaunchScript(pid: 4242, bundlePath: "/Applications/c11.app",
+                                                    noResume: true, inBackground: true)
+        XCTAssertTrue(behind.hasSuffix("/usr/bin/open -n -g '/Applications/c11.app' --args "
+                                       + "\(AppDelegate.restartBehindArgument) \(AppDelegate.restartNoResumeArgument)"), behind)
+        XCTAssertTrue(behind.hasPrefix("while kill -0 4242 2>/dev/null; do sleep 0.1; done; "), behind)
+        let front = AppDelegate.selfRelaunchScript(pid: 4242, bundlePath: "/Applications/c11.app",
+                                                   noResume: false, inBackground: false)
+        XCTAssertTrue(front.hasSuffix("/usr/bin/open -n '/Applications/c11.app'"), front)
+    }
+
+    /// A socket caller reporting an activation (the `app.simulate_active`
+    /// test hook) raises no skills window; the operator's own activation and
+    /// an explicit window-focus request still may.
+    func testASocketReportedActivationRaisesNoSkillsWindow() {
+        XCTAssertTrue(AppDelegate.offersSkillsOnboardingOnActivation(underXCTest: false))
+        XCTAssertFalse(AppDelegate.offersSkillsOnboardingOnActivation(underXCTest: true))
+        for method in ["app.simulate_active", "simulate_app_active"] {
+            let context = SocketCommandContext(method: method, allowsFocus: false, callerPanelId: nil)
+            SocketCommandContext.withContext(context) {
+                XCTAssertFalse(AppDelegate.offersSkillsOnboardingOnActivation(underXCTest: false), method)
+            }
+        }
+        let focus = SocketCommandContext(method: "window.focus", allowsFocus: true, callerPanelId: nil)
+        SocketCommandContext.withContext(focus) {
+            XCTAssertTrue(AppDelegate.offersSkillsOnboardingOnActivation(underXCTest: false))
+        }
+    }
+
+    private final class SheetSpy: NSAlert {
+        var sheets = 0
+        override func beginSheetModal(for sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+            sheets += 1
+        }
+    }
+
+    /// The notifications-off prompt an agent's notification can raise:
+    /// Return and Escape answer Not Now, never Open Settings.
+    func testTheNotificationsPromptsReturnKeySaysNotNow() throws {
+        let store = TerminalNotificationStore.shared
+        defer { store.resetNotificationSettingsPromptHooksForTesting() }
+        let spy = SheetSpy()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        store.configureNotificationSettingsPromptHooksForTesting(
+            windowProvider: { window }, alertFactory: { spy },
+            scheduler: { _, block in block() }, urlOpener: { _ in XCTFail("opened settings") },
+            qaPolicyProvider: { .off }
+        )
+        store.promptToEnableNotificationsForTesting()
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
+        XCTAssertEqual(spy.sheets, 1)
+        XCTAssertEqual(spy.buttons.count, 2)
+        XCTAssertEqual(spy.buttons.map(\.keyEquivalent), ["", "\r"], "Return does not answer Not Now")
+        let escape = spy.accessoryView?.subviews.compactMap { $0 as? NSButton }.first { $0.keyEquivalent == "\u{1b}" }
+        XCTAssertTrue(escape?.target === spy.buttons.last, "Escape does not answer Not Now")
     }
 }

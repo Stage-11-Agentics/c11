@@ -232,6 +232,19 @@ final class BrowserExternalOpenGate {
     /// The single hand-off to macOS for browser app links. Host tests swap it
     /// to observe what would have opened.
     nonisolated(unsafe) static var systemOpen: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    /// C11-724: an app link an agent or a restored panel names opens behind
+    /// the operator's front app, never in front of it. Host tests swap it.
+    nonisolated(unsafe) static var systemOpenInBackground: (URL) -> Bool = { url in
+        guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else { return false }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        NSWorkspace.shared.open(url, configuration: configuration) { _, error in
+            if let error {
+                NSLog("background open failed for %@: %@", url.absoluteString, error.localizedDescription)
+            }
+        }
+        return true
+    }
     private static let logger = Logger(subsystem: "com.stage11.c11", category: "browser_external_open")
 
     private(set) var pending: Prompt?
@@ -265,16 +278,20 @@ final class BrowserExternalOpenGate {
     }
 
     /// A page asked to open `url`. `userClick` is true only for a link the
-    /// operator activated; scripted requests are false.
+    /// operator activated; scripted requests are false. `operatorChose` is
+    /// true only for c11's own menu item the operator picked (Open Link in New
+    /// Panel), an act that never reaches the page as an event.
     @discardableResult
     func request(
         _ url: URL,
         origin: BrowserExternalOpenOrigin,
         userClick: Bool,
+        operatorChose: Bool = false,
         host: BrowserExternalOpenHost
     ) -> Outcome {
-        let click = userClick && host.recentOperatorInput()
-        let outcome = admit(url, origin: origin, userClick: click, host: host)
+        let input = operatorChose || host.recentOperatorInput()
+        let click = userClick && input
+        let outcome = admit(url, origin: origin, userClick: click, operatorInput: input, host: host)
         Self.log(url: url, origin: origin, userClick: click, outcome: outcome.rawValue)
         recordDrop(outcome, scheme: url.scheme?.lowercased() ?? "", origin: origin, host: host)
         return outcome
@@ -284,13 +301,19 @@ final class BrowserExternalOpenGate {
         _ url: URL,
         origin: BrowserExternalOpenOrigin,
         userClick: Bool,
+        operatorInput: Bool,
         host: BrowserExternalOpenHost
     ) -> Outcome {
         switch browserExternalOpenKind(url) {
         case .web:
             return .notExternal
         case .direct:
-            return open(url) ? .openedDirect : .openFailed
+            // C11-725: a mail link opens without asking only right after the
+            // operator's own input on the page; a page that opens one on its
+            // own asks first, like any other app link.
+            if operatorInput {
+                return open(url) ? .openedDirect : .openFailed
+            }
         case .consent:
             break
         }
@@ -495,24 +518,11 @@ func browserExternalOpenAlert(for prompt: BrowserExternalOpenGate.Prompt) -> NSA
         defaultValue: "\(asker) wants to open a \(scheme): link in \(appName)."
     )
     alert.informativeText = message + "\n\n" + shownURL
-    let openButton = alert.addButton(withTitle: String(localized: "browser.externalOpen.open", defaultValue: "Open"))
+    alert.addButton(withTitle: String(localized: "browser.externalOpen.open", defaultValue: "Open"))
     // Return never consents: a page could time the prompt under a keystroke.
     // Cancel is the default (Return) and Escape cancels too.
-    openButton.keyEquivalent = ""
     let cancelButton = alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel"))
-    cancelButton.keyEquivalent = "\r"
-    // A button holds one key equivalent, so Escape gets a zero-size twin that
-    // presses Cancel. It is invisible and hidden from accessibility.
-    let escape = NSButton(frame: .zero)
-    escape.isBordered = false
-    escape.title = ""
-    escape.keyEquivalent = "\u{1b}"
-    escape.target = cancelButton
-    escape.action = #selector(NSButton.performClick(_:))
-    escape.setAccessibilityElement(false)
-    let accessory = NSView(frame: .zero)
-    accessory.addSubview(escape)
-    alert.accessoryView = accessory
+    browserMakeCancelTheDefaultButton(of: alert, cancel: cancelButton)
     if let host = prompt.origin.host {
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = String(

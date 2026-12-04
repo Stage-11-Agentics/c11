@@ -12113,6 +12113,14 @@ final class Workspace: Identifiable, ObservableObject {
         hcRemoteStatusBindings[panelId] != nil || (panels[panelId] as? TerminalPanel)?.hcRemoteTarget != nil
     }
 
+    /// C11-727: a terminal whose program runs on another machine: a linked
+    /// machine's terminal or a `c11 ssh` session. A c11 link it prints
+    /// follows only on Cmd-click.
+    func terminalRunsOnAnotherMachine(_ panelId: UUID) -> Bool {
+        isRemoteTerminalPanel(panelId) || activeRemoteTerminalSurfaceIds.contains(panelId)
+            || (panels[panelId] as? TerminalPanel)?.surface.hasRunOnAnotherMachine == true
+    }
+
     private func noteCurrentDirectorySource(panelId: UUID) {
         let remote = isRemoteTerminalPanel(panelId)
         if currentDirectoryIsRemoteReport != remote { currentDirectoryIsRemoteReport = remote }
@@ -13627,6 +13635,8 @@ final class Workspace: Identifiable, ObservableObject {
     }
 
     private func trackRemoteTerminalSurface(_ panelId: UUID) {
+        // C11-727: the mark travels with the terminal and never clears.
+        (panels[panelId] as? TerminalPanel)?.surface.hasRunOnAnotherMachine = true
         guard activeRemoteTerminalSurfaceIds.insert(panelId).inserted else { return }
         activeRemoteTerminalSessionCount = activeRemoteTerminalSurfaceIds.count
     }

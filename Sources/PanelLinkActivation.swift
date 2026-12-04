@@ -442,17 +442,25 @@ enum PanelLinkPress: Equatable {
     /// The closures run only once the cheaper checks before them pass, so a
     /// press that neither case could take never reads the cell. (The view
     /// reads the capture once per press for the click mirror and passes it in.)
+    ///
+    /// C11-727: `plainClickFollows` is false for a terminal whose program
+    /// runs on another machine. A c11 link printed there follows only on
+    /// Cmd-click, which shows the true destination on hover first; a plain
+    /// click goes to the program, or to Ghostty, like a click on text. It is
+    /// asked only for a plain press on a c11 link.
     static func begin(modifiers: NSEvent.ModifierFlags,
                       startsClickSequence: Bool,
                       at origin: CGPoint,
                       mouseCaptured: () -> Bool,
-                      hrefAtPointer: () -> String?) -> PanelLinkPress? {
+                      hrefAtPointer: () -> String?,
+                      plainClickFollows: () -> Bool) -> PanelLinkPress? {
         let mayHold = CapturedPanelLinkClick.takesModifiers(modifiers)
         let mayHoldPlain = holdsPlain(modifiers: modifiers, startsClickSequence: startsClickSequence)
         guard mayHold || mayHoldPlain else { return nil }
         let captured = mouseCaptured()
         guard captured ? mayHold : mayHoldPlain,
               let href = hrefAtPointer(), PanelLinkTarget.usesScheme(href) else { return nil }
+        if !modifiers.contains(.command), !plainClickFollows() { return nil }
         let click = CapturedPanelLinkClick(href: href, origin: origin)
         return captured ? .held(click) : .heldPlain(click)
     }

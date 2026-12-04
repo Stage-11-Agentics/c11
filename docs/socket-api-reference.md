@@ -309,7 +309,7 @@ Dotted v2 methods, grouped by domain. Method names are stable identifiers; argum
 
 ### Feedback (`feedback.*`) — 2
 
-- `feedback.open`
+- `feedback.open` (`window_id` or `workspace_id`, else the window of the caller's own panel (`caller_panel_id`, which the CLI sends), else c11's frontmost window; a named window or workspace that resolves to nothing is `not_found`; never activates c11, and `activate` is ignored)
 - `feedback.submit`
 
 ### Sidebar (`sidebar.*`) — 1
@@ -318,7 +318,7 @@ Dotted v2 methods, grouped by domain. Method names are stable identifiers; argum
 
 ### Settings (`settings.*`) — 4
 
-- `settings.open`
+- `settings.open` (`target`: `keyboardShortcuts` or `machines`; opens Settings without activating c11 or taking the key window, and `activate` is ignored)
 - `settings.shortcuts.list` (every action: `action`, `label`, `shortcut`, `display`, `default_shortcut`, `default_display`, `customized`)
 - `settings.shortcuts.set` (`action`, `shortcut` as a combo such as `ctrl+opt+cmd+x` or `none`; applies live through the Settings path and returns `previous` and `conflicts`)
 - `settings.shortcuts.reset` (`action`, or `all: true`)

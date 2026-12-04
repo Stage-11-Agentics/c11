@@ -3144,6 +3144,10 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// this Mac. Fixed at creation; its `cwd` is a remote path, never used for
     /// local cwd tracking or probes. Nil for local panels.
     let hcRemoteTarget: HCRemoteTarget?
+    /// C11-727: set once this terminal has run a `c11 ssh` session, and kept
+    /// when the panel moves to another workspace or the session ends, so a
+    /// plain click on a `c11:` link it printed never follows (fail closed).
+    var hasRunOnAnotherMachine = false
 
     /// The machine and live folder a split of this panel inherits.
     @MainActor var hcRemoteSource: HCRemoteSource? {
@@ -8458,12 +8462,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         // is held back from Ghostty the same way. Every other click goes to
         // Ghostty as before.
         capturedPanelLinkClick = nil
+        // C11-727: in a terminal on another machine only a Cmd-click
+        // follows a c11 link; a plain click there is a click on text.
         switch PanelLinkPress.begin(
             modifiers: event.modifierFlags,
             startsClickSequence: startsClickSequence,
             at: point,
             mouseCaptured: { mouseCaptured },
-            hrefAtPointer: { hyperlinkHref(at: point, surface: surface) }
+            hrefAtPointer: { hyperlinkHref(at: point, surface: surface) },
+            plainClickFollows: { [weak self] in self?.panelLinkPlainClickFollows() ?? false }
         ) {
         case .held(let click):
             capturedPanelLinkClick = click
@@ -8514,6 +8521,20 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             event.modifierFlags.contains(.command) && !isSynthesizingKey
         defer { dispatchingPanelLinkClick = false }
         _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, modsFromEvent(event))
+    }
+
+    /// C11-727: whether a plain click may follow a c11 link this terminal
+    /// prints: only when its program runs on this Mac. A terminal on a linked
+    /// machine or in a `c11 ssh` session does not, and neither does one c11
+    /// cannot place. Read only for a plain press on a c11 link.
+    private func panelLinkPlainClickFollows() -> Bool {
+        guard let terminalSurface, terminalSurface.hcRemoteTarget == nil,
+              !terminalSurface.hasRunOnAnotherMachine,
+              let workspace = AppDelegate.shared?.workspaceContainingPanel(
+                  panelId: terminalSurface.id, preferredWorkspaceId: terminalSurface.workspaceId)?.workspace else {
+            return false
+        }
+        return !workspace.terminalRunsOnAnotherMachine(terminalSurface.id)
     }
 
     /// Hand a held press to the program where and as it happened.

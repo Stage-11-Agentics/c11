@@ -3164,6 +3164,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 #endif
     }
 
+    /// C11-724: Settings opened for a socket request. It never activates c11
+    /// and never makes the window key, so the operator's app and typing stay
+    /// where they were: a closed window opens in front of c11's own windows,
+    /// and with c11 in the background it opens behind the operator's app. An
+    /// open or minimized window keeps its place and only changes page.
+    func showWithoutTakingFocus(navigationTarget: SettingsNavigationTarget? = nil) {
+        guard let window else { return }
+        SettingsAboutTitlebarDebugStore.shared.applyCurrentOptions(to: window, for: .settings)
+        if !window.isVisible, !window.isMiniaturized {
+            window.center()
+            window.orderFront(nil)
+        }
+        if let navigationTarget {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                SettingsNavigationRequest.post(navigationTarget)
+            }
+        }
+    }
+
     func preserveFocusAfterPreferenceMutation() {
         guard let window, window.isVisible else { return }
         cancelPendingFocusRestore()

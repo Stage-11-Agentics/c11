@@ -67,7 +67,7 @@ Evidence:
 
 ```
 Sources/SocketControlSettings.swift                   (mode definitions)
-Sources/TerminalController.swift:2456-2483            (c11Only gate: ancestry, then hc terminal ownership)
+Sources/TerminalController.swift:2478-2505            (c11Only gate: ancestry, then hc terminal ownership)
 Sources/HC/HCProcessAdmission.swift:279-304           (admission check against c11's own hc core)
 Sources/HC/HCProcessAdmission.swift:447-490           (the ownership walk)
 ```
@@ -213,7 +213,7 @@ nightly rebrand and, since 1.7.9 (C11-556), proof-signed QA apps
 (`scripts/sign_artifact.py`, purpose `proof`) also remove only `c11`. c11 does not set Launch Services
 preferences or appoint itself as the default handler. Each launch
 re-registers its own bundle (`LSRegisterURL`,
-`Sources/AppDelegate.swift:15223-15253`), which registers only the
+`Sources/AppDelegate.swift:15250-15280`), which registers only the
 schemes that bundle's Info.plist declares. The source Info.plist never
 declares `c11h`, and the same generator strips it from any c11 build in
 every configuration (`scripts/prepare-info-plist.py:14-33`).
@@ -241,7 +241,7 @@ Evidence:
 ```
 Resources/Info.plist                                   (CFBundleURLTypes)
 Sources/AppDelegate.swift:2790-2872                    (Get URL handler and its install, routeExternalGetURL, application(_:open:))
-Sources/AppDelegate.swift:15560-15580                  (exact live target resolution)
+Sources/AppDelegate.swift:15592-15612                  (exact live target resolution)
 Sources/PanelLinkFormat.swift:14-23                    (accepted schemes: c11, and the hidden c11h alias)
 Sources/PanelLinkActivation.swift                      (strict parser and outside confirmation)
 scripts/prepare-info-plist.py                         (production identity and Release configuration only)
@@ -322,7 +322,8 @@ selected workspace, so it is gated on native operator input:
   `operator_activation_required`.
 - Terminals act only on a native Cmd-click on a bare `c11://` URL (Ghostty's
   `link-url` matcher, pinned in the Ghostty fork) or an OSC 8 link, or the
-  plain click on an OSC 8 link below, in a key, visible window. The OSC 8 label is untrusted: the Cmd-hover preview shows
+  plain click on an OSC 8 link in a terminal on this Mac below, in a key,
+  visible window. The OSC 8 label is untrusted: the Cmd-hover preview shows
   the destination's live panel title and workspace, never the label. A
   malformed `c11:` string is consumed so it never reaches Ghostty's external
   opener. Since 1.7.9 (C11-533), a Cmd-click refused only because its window
@@ -330,12 +331,14 @@ selected workspace, so it is gated on native operator input:
   nothing about the target; it is still refused and logged.
 - While the program in a terminal holds the mouse (Claude Code fullscreen),
   Ghostty resolves no links, so c11 reads the cell's OSC 8 target itself: a
-  native plain or Cmd click on an OSC 8 `c11:` link navigates through the same
-  policy and log (`captured_click`) and never reaches the program (C11H-325).
+  native Cmd click on an OSC 8 `c11:` link, or a plain one in a terminal on
+  this Mac, navigates through the same policy and log (`captured_click`) and
+  never reaches the program (C11H-325).
   A drag, or a release off the link, hands the press to the program; other
   schemes are untouched.
 - Since 2.0.1 (C11H-427) a plain click on an OSC 8 `c11:` or `c11h:` link
-  also navigates with the mouse uncaptured, in a plain shell. The press is
+  printed by a terminal on this Mac also navigates with the mouse
+  uncaptured, in a plain shell. The press is
   held back from Ghostty as under capture, and the open is decided at the
   real mouse-up by the same policy (native event, key window, visible view)
   and logged (`plain_click`). It waits Ghostty's `click-repeat-interval`
@@ -352,10 +355,18 @@ selected workspace, so it is gated on native operator input:
 - **Posture moved in 2.0.1:** a plain click, captured or not, follows an
   OSC 8 link whose label the printing program chooses; the Cmd-hover
   preview still shows the true destination. Before 2.0.1 a plain click
-  opened one only while a program held the mouse. The click still grants
-  navigation only (next bullets): it selects an existing panel or
-  workspace that resolves in live inventory, nothing else, and every
-  activation is logged.
+  opened one only while a program held the mouse. Since C11-727 that holds
+  only for a terminal whose program runs on this Mac: in a linked machine's
+  terminal or a `c11 ssh` session a plain click on a `c11:` link is a click
+  on text, and only a Cmd-click, which previews the true destination first,
+  follows it. A terminal that has run a `c11 ssh` session keeps that mark
+  after the session ends and wherever its panel moves, and a terminal c11
+  cannot place counts as another machine's. c11 cannot see a plain `ssh`,
+  `docker exec` or similar started inside a local terminal; there a plain
+  click still follows, under the navigation-only grant below. The
+  click still grants navigation only (next bullets): it selects an existing
+  panel or workspace that resolves in live inventory, nothing else, and
+  every activation is logged.
 - The parser accepts only the exact canonical spelling (at most 128 bytes,
   a UUID path, no user, port, query or fragment). Unknown, stale or malformed
   targets resolve nothing and show a non-modal notice (a sidebar status
@@ -400,10 +411,11 @@ being dropped silently. Since 1.7.9 (C11-567) the gate and the editor both
 key an IPv6 origin in brackets (`http://[::1]:8080`). A line an earlier build
 saved unbracketed (`http://::1:8080 vnc`) no longer matches, so that site
 prompts again, and the editor marks the line invalid until it is removed; it is
-not migrated, because `::1:8080` also parses as an IPv6 address. Only `mailto:` opens without a prompt.
+not migrated, because `::1:8080` also parses as an IPv6 address. Only `mailto:` opens without a prompt, and only right after the operator's input on the page (C11-725).
 Socket and omnibar navigation (`browser open|goto`, typed URLs) still open app
 links directly: that is the socket caller's or operator's own choice, within the
-existing socket trust boundary.
+existing socket trust boundary. Only a typed one opens in front; a socket
+caller's, a layout's or a restored panel's opens behind the front app (C11-724).
 
 Local-file and profile isolation (1.6):
 
@@ -434,11 +446,14 @@ added to the allowlist. An unattended app therefore cannot be walked
 into an `http://` allowlist entry by a page that raises a prompt
 nobody can answer.
 
-Page guards (2.0, C11H-377). JavaScript dialogs, downloads and scripted
-pop-up windows are gated on the operator. Operator input means a real key or
-mouse event AppKit delivered to that page's web view; a page's own `click()`
-or `dispatchEvent` never reaches AppKit, so it never counts as input. One
-gate per panel, shared with its popups, decides:
+Page guards (2.0, C11H-377). JavaScript dialogs, downloads, pop-up windows
+and new panels are gated on the operator, so a page opens nothing that takes
+the operator's focus without the operator's own input; the plain-HTTP and
+app-link prompts a page can raise answer Cancel to Return and Escape.
+Operator input means a real key or mouse event AppKit delivered to that
+page's web view; a page's own `click()` or `dispatchEvent` never reaches
+AppKit, so it never counts as input. One gate per panel, shared with its
+popups, decides:
 
 - **JavaScript dialogs.** `alert`, `confirm` and `prompt` show at once only
   while the page is on screen and the operator is with it: the page holds
@@ -458,6 +473,20 @@ gate per panel, shared with its popups, decides:
 - **Popups.** A scripted `window.open` opens a window only within five
   seconds of the operator's input on that page while it is on screen. A
   refused popup does not fall back to a new panel.
+- **New panels (C11-725).** Every new panel or window a page opens passes
+  the same rule: a `target=_blank` link, a click the page reports with Cmd or
+  the middle button, a form aimed at a new window, any navigation with no
+  target frame, and a popup's link into its opener's workspace. WebKit
+  reports a page's own `click()` as a link activation, so the navigation type
+  never counts as input. A refused one opens nothing, shows the pop-up
+  notice, and raises no plain-HTTP prompt. The operator's own click,
+  Cmd-click or middle-click opens as before. A panel or popup window a page
+  opens takes focus only while that page holds the keyboard in the key
+  window (or the operator chose Open Link in New Panel); otherwise it opens
+  without taking keys the operator is typing elsewhere. A `mailto:` link opens without
+  a prompt only right after the operator's input on the page; otherwise it
+  asks like any other app link. The plain-HTTP prompt a page can raise
+  answers Cancel to Return and Escape; its other buttons need a click.
 - **Focus tracking.** Address-bar focus restore runs in the isolated
   `c11-focus` content world in every frame. Page scripts cannot see it or
   reach its `c11FocusState` handler, which accepts only messages from that
@@ -576,7 +605,7 @@ Evidence:
 Resources/Info.plist:206-220                           (NSAppTransportSecurity)
 Sources/Panels/BrowserPanel.swift                      (browser substrate; websiteDataStore(for:) per profile)
 Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
-Sources/Panels/BrowserPanel.swift:1758-1772            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
+Sources/Panels/BrowserPanel.swift:1780-1794            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
 Sources/PanelLinkActivation.swift:283                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
 Sources/PanelLinkActivation.swift                      (PanelLinkPress: held press, held plain click, click sequence)
@@ -584,14 +613,19 @@ Sources/GhosttyTerminalView.swift                      (terminal link press, hol
 Sources/Panels/BrowserPageGuards.swift:13-31           (operator activation windows)
 Sources/Panels/BrowserPageGuards.swift:43-112          (download policy; downloads cancelled and removed on close)
 Sources/Panels/BrowserPageGuards.swift:116-129         (popup policy)
-Sources/Panels/BrowserPageGuards.swift:133-314         (JS dialog policy, rate limit and gate)
-Sources/Panels/BrowserPageGuards.swift:323-458         (c11-focus world, c11FocusState handler)
-Sources/Panels/BrowserPageGuards.swift:471             (script message handler lease)
-Sources/Panels/BrowserPanel.swift:2823                 (a replaced web view's waiting dialog answers its safe default)
-Sources/Panels/BrowserPanel.swift:3367                 (focus tracking installed in every browser configuration)
-Sources/Panels/BrowserPanel.swift:7974                 (download decision)
-Sources/Panels/BrowserPanel.swift:8041                 (JS dialogs through the gate)
-Sources/Panels/BrowserPanel.swift:8113                 (scripted popups need operator input)
+Sources/Panels/BrowserPageGuards.swift:131-140         (new-panel policy: the popup rule for every panel a page opens)
+Sources/Panels/BrowserPageGuards.swift:144-325         (JS dialog policy, rate limit and gate)
+Sources/Panels/BrowserPageGuards.swift:334-469         (c11-focus world, c11FocusState handler)
+Sources/Panels/BrowserPageGuards.swift:482             (script message handler lease)
+Sources/Panels/BrowserPanel.swift:2845                 (a replaced web view's waiting dialog answers its safe default)
+Sources/Panels/BrowserPanel.swift:3389                 (focus tracking installed in every browser configuration)
+Sources/Panels/BrowserPanel.swift:8074                 (download decision)
+Sources/Panels/BrowserPanel.swift:8144                 (JS dialogs through the gate)
+Sources/Panels/BrowserPanel.swift:3493-3503            (one operator gate for popups and new panels; refusal shows the notice)
+Sources/Panels/BrowserPanel.swift:7923-7940            (no-target-frame and new-panel navigations through the gate)
+Sources/Panels/BrowserPanel.swift:8216-8227            (popups and the new-panel fallback need operator input)
+Sources/Panels/BrowserPanel.swift:1475                 (plain-HTTP and app-link prompts: Return and Escape cancel)
+Sources/Panels/BrowserPopupWindowController.swift:518,668 (a popup's own popups, opener-panel links and no-target navigations through the gate)
 Sources/Panels/BrowserPanel.swift:53-68                (c11 ssh broker credential)
 Sources/Panels/BrowserPanel.swift:81-190               (c11 ssh routing; favicon route and redirect guard)
 Sources/Panels/BrowserPanel.swift:197                  (load gate: waits for broker endpoint and loopback list)
@@ -904,9 +938,9 @@ Resources/Info.plist:106-150                           (NSAppleScriptEnabled, OS
 Resources/c11.sdef                                     (scripting dictionary; 1.0 renames tab terms to workspace, old names kept as hidden synonyms)
 Sources/AppleScriptSupport.swift:83-96                 (isAppleScriptEnabled, validateScript)
 Sources/GhosttyTerminalView.swift:1964-1970            (appleScriptAutomationEnabled reads macos-applescript)
-Sources/AppDelegate.swift:8262                         (openWindow service entry)
-Sources/AppDelegate.swift:8270                         (openTab service entry)
-Sources/AppDelegate.swift:8283                         (openFromServicePasteboard)
+Sources/AppDelegate.swift:8280                         (openWindow service entry)
+Sources/AppDelegate.swift:8288                         (openTab service entry)
+Sources/AppDelegate.swift:8301                         (openFromServicePasteboard)
 ```
 
 ---
@@ -931,8 +965,8 @@ Evidence:
 ```
 Resources/Info.plist:44-47                             (usage descriptions)
 c11.entitlements                                       (device.camera, device.audio-input)
-Sources/Panels/BrowserPanel.swift:8178-8187            (media capture: .prompt, a linked machine's viewer .deny)
-Sources/Panels/BrowserPopupWindowController.swift:625-633 (the same for popups)
+Sources/Panels/BrowserPanel.swift:8281-8290            (media capture: .prompt, a linked machine's viewer .deny)
+Sources/Panels/BrowserPopupWindowController.swift:646-654 (the same for popups)
 ```
 
 ---
@@ -1202,7 +1236,14 @@ Changes to what reaches the socket and agents in 1.0:
   `input-state` reports the prompt state and draft length, never draft
   text.
 - Socket callers can no longer change the operator's selected workspace
-  (`workspace_switch_blocked`), a close that names one window and a
+  (`workspace_switch_blocked`), only explicit window-focus requests
+  (`focus_window`, `window.focus`) activate c11 or raise a window (C11-724:
+  `settings.open` and `feedback.open` open their window without activating
+  c11 or taking the key window, and ignore `activate`; `app.restart` asked
+  for while another app is in front relaunches behind it; an app link a
+  socket caller names opens behind the front app; a socket-reported
+  activation raises no onboarding window), a close that names one window
+  and a
   workspace in another returns `not_found` instead of closing it, and
   near-miss routing keys (`surfaceId`) return
   `invalid_params` instead of falling back to the focused target.
@@ -1329,17 +1370,17 @@ Sources/C11UserRuntime.swift:5-14                      (per-user folder rules)
 Sources/C11UserRuntime.swift:52-64                     (folder location, 0700, owned, not a symlink)
 Sources/C11UserRuntime.swift:100-139                   (breadcrumb write and read)
 Sources/C11UserRuntime.swift:283-322                   (legacy /tmp alias install)
-Sources/TerminalController.swift:441                   (accessMode = .c11Only default)
-Sources/TerminalController.swift:1254-1282             (ancestry walk: isDescendant, parentPid(of:))
-Sources/TerminalController.swift:2136                  (authResponseIfNeeded, per-connection login)
-Sources/TerminalController.swift:2456-2483             (c11Only connection check and hc ownership admission)
+Sources/TerminalController.swift:461                   (accessMode = .c11Only default)
+Sources/TerminalController.swift:1276-1304             (ancestry walk: isDescendant, parentPid(of:))
+Sources/TerminalController.swift:2158                  (authResponseIfNeeded, per-connection login)
+Sources/TerminalController.swift:2478-2505             (c11Only connection check and hc ownership admission)
 Sources/HC/HCProcessAdmission.swift:447-490            (ownership walk against c11's own hc core)
-Sources/TerminalController.swift:2492                  (serveClientCommandLines; watch-stream login check :2530)
-Sources/TerminalController.swift:2627-2676             (serveCommandLines, newline framing)
+Sources/TerminalController.swift:2514                  (serveClientCommandLines; watch-stream login check :2552)
+Sources/TerminalController.swift:2649-2698             (serveCommandLines, newline framing)
 Sources/PrivateFileWriter.swift:63-85                  (store folders tightened to 0700 at launch)
 Sources/PrivateFileWriter.swift:963-975                (state save --out copy: 0600, non-empty folder refused)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
-Sources/AppDelegate.swift:3907-3916                    (state save --out copy)
+Sources/AppDelegate.swift:3908-3917                    (state save --out copy)
 Sources/Events/EventEmitter.swift:5-21                 (activity history policy keys and defaults)
 Sources/Events/EventEmitter.swift                      (panel.input_sent payload, 256 KiB text cap)
 Sources/Events/EventLog.swift                          (per-instance log, 0600/0700 modes, age and byte retention)
@@ -1350,7 +1391,7 @@ Sources/Events/EventLogLayout.swift:117-143            (per-launch file names, r
 Sources/SessionPersistence.swift:574-597               (session snapshot scrollback)
 Sources/SocketHandlers/                                (per-domain command dispatch, v0.58.0)
 Sources/Metadata/SocketPanelRefValidator.swift         (unresolvedTarget: routing-key classification, 1.7.9)
-Sources/TerminalController.swift:3722-3752             (v2RejectUnresolvableTargetHandles; stream entry :2556)
+Sources/TerminalController.swift:3750-3774             (v2RejectUnresolvableTargetHandles; stream entry :2578)
 Sources/SocketHandlers/SocketDispatch.swift:88         (worker v2 entry; main v2 entry :1188)
 Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store and c11.relaunch envelope)
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)
@@ -1496,9 +1537,9 @@ CLI/CMUXCLI+ClaudeTeams.swift:182-208                  (Claude teams tmux shim: 
 Sources/Conversation/ShutdownSentinel.swift:50-68      (marker folder, ~/.c11 as its store root)
 Sources/Conversation/ShutdownSentinel.swift:93-123     (refused folder reads as unclean)
 Sources/Relaunch/RelaunchNotice.swift:77-110           (relaunch record)
-Sources/AppDelegate.swift:3965-3975                    (no-resume marker, else the relaunch argument)
-Sources/AppDelegate.swift:3991-4006                    (--c11-restart-no-resume)
-Sources/AppDelegate.swift:4139-4168                    (marker read only from an allowed folder)
+Sources/AppDelegate.swift:3966-3976                    (no-resume marker, else the relaunch argument)
+Sources/AppDelegate.swift:3991-4025                    (--c11-restart-no-resume)
+Sources/AppDelegate.swift:4156-4185                    (marker read only from an allowed folder)
 Sources/LaunchPromptStore.swift:76-79                  (launch prompts' per-user folder)
 Sources/LaunchPromptStore.swift:204-258                (launch prompts' walk; staged only under a path no other account can change)
 Sources/Messages/MessagesPageWriter.swift:394-407      (messages folder by the store rule, 0600 page)
@@ -1731,7 +1772,7 @@ Evidence:
 
 ```
 Sources/Relay/C11RelayPolicy.swift:80-86               (show.open and show.close, forbidden placement keys)
-Sources/AppDelegate.swift:15753-15758                  (away shows open only on the operator's own open)
+Sources/AppDelegate.swift:15785-15790                  (away shows open only on the operator's own open)
 Sources/Show/ShowRecords.swift:168-203                 (away shows: opened from Feed or a jump)
 Sources/Show/ShowViewers.swift:76-117                  (embedded-content mark, non-persistent store, guard, scheme handler, no hand-off)
 Sources/Show/ShowViewers.swift:1295-1323               (c11ShowFrame probe in the c11-show world)
@@ -1746,17 +1787,17 @@ Sources/Show/ShowGuardProxy.swift:328-347              (SOCKS5 password check)
 Sources/Show/ShowPointAndSay.swift:5-26                (point and say: native Option-click only)
 Sources/Show/ShowPointAndSay.swift:55-90               (element read and embedded-content check scripts)
 Sources/Show/ShowPointAndSay.swift:348-349             (element read in .defaultClient world)
-Sources/Panels/BrowserPageGuards.swift:162-182         (a viewer shows no JS dialog)
+Sources/Panels/BrowserPageGuards.swift:173-193         (a viewer shows no JS dialog)
 Sources/Panels/BrowserPanel.swift:1280                 (viewer insecure-HTTP list excludes localtest.me)
-Sources/Panels/BrowserPanel.swift:3304                 (viewer never downloads)
-Sources/Panels/BrowserPanel.swift:3336-3355            (viewer store, scheme handler, probe, script off, peer connections off)
-Sources/Panels/BrowserPanel.swift:3688-3694            (no popup window in a viewer)
-Sources/Panels/BrowserPanel.swift:3809-3816            (guard proxy pinned on a fenced viewer's store)
-Sources/Panels/BrowserPanel.swift:3842-3867            (own-address list installed before load)
-Sources/Panels/BrowserPanel.swift:4612-4613            (no favicon fetch for a fenced viewer)
-Sources/Panels/BrowserPanel.swift:5137-5148            (c11-show addresses never searched)
-Sources/Panels/BrowserPanel.swift:7783-7799            (navigation and redirect rule; script per main-frame document)
-Sources/Panels/BrowserPanel.swift:8079-8086            (popup rule)
+Sources/Panels/BrowserPanel.swift:3326                 (viewer never downloads)
+Sources/Panels/BrowserPanel.swift:3358-3377            (viewer store, scheme handler, probe, script off, peer connections off)
+Sources/Panels/BrowserPanel.swift:3740-3747            (no popup window in a viewer)
+Sources/Panels/BrowserPanel.swift:3864-3871            (guard proxy pinned on a fenced viewer's store)
+Sources/Panels/BrowserPanel.swift:3897-3922            (own-address list installed before load)
+Sources/Panels/BrowserPanel.swift:4669-4670            (no favicon fetch for a fenced viewer)
+Sources/Panels/BrowserPanel.swift:5198-5209            (c11-show addresses never searched)
+Sources/Panels/BrowserPanel.swift:7864-7880            (navigation and redirect rule; script per main-frame document)
+Sources/Panels/BrowserPanel.swift:8160-8167            (popup rule)
 Sources/Show/ShowViewers.swift:996-1036                (operator link from a linked machine's markdown: rule, refusals, focus)
 Sources/Show/ShowViewers.swift:1061-1077               (menu items and drag sources a fence refuses)
 Sources/Show/ShowViewers.swift:451                     (a show whose record cannot be kept closes its viewer)
@@ -1772,18 +1813,18 @@ Sources/Panels/MarkdownWebRenderer.swift:97-99         (no Services in its menu)
 Sources/Panels/MarkdownWebRenderer.swift:1097-1100     (no panel links, no force-click preview)
 Sources/Panels/MarkdownPanel.swift:221                 (a linked machine's markdown navigates nowhere)
 Sources/Panels/MarkdownPanel.swift:649                 (a show address is never a local path)
-Sources/Panels/CmuxWebView.swift:1030                  (no force-click preview in a fenced viewer)
-Sources/Panels/CmuxWebView.swift:1035-1042             (menu fence, no Services)
-Sources/Panels/CmuxWebView.swift:1467-1470             (no drop across the fence)
-Sources/Panels/BrowserPanel.swift:5639                 (Open Link in New Panel passes the viewer's rule)
-Sources/Panels/BrowserPanel.swift:8165-8167            (the file chooser gets nothing)
-Sources/Panels/BrowserPanel.swift:8186                 (camera and microphone denied)
+Sources/Panels/CmuxWebView.swift:1033                  (no force-click preview in a fenced viewer)
+Sources/Panels/CmuxWebView.swift:1038-1045             (menu fence, no Services)
+Sources/Panels/CmuxWebView.swift:1470-1473             (no drop across the fence)
+Sources/Panels/BrowserPanel.swift:5709                 (Open Link in New Panel passes the viewer's rule)
+Sources/Panels/BrowserPanel.swift:8268-8270            (the file chooser gets nothing)
+Sources/Panels/BrowserPanel.swift:8289                 (camera and microphone denied)
 Sources/WorkspacePlanCapture.swift:177                 (plans drop the show record)
 Sources/WorkspacePlanCapture.swift:264-276             (plans drop a linked machine's page or file)
 Sources/SocketHandlers/ShowHandlers.swift:108-125      (show.open load reply)
 Sources/SocketHandlers/ShowHandlers.swift:201-245      (relayed-read filter)
 Sources/Relay/C11RelayHC.swift:130                     (every relayed v2 reply passes the filter)
-Sources/TerminalController.swift:8770-8774             (v1 browser verbs refuse a linked machine's viewer)
+Sources/TerminalController.swift:8792-8796             (v1 browser verbs refuse a linked machine's viewer)
 Sources/MarkdownAssetPolicy.swift:182                  (link scheme read from its text)
 ```
 

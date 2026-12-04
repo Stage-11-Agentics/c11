@@ -100,7 +100,8 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         windowFeatures: WKWindowFeatures,
         openerPanel openerPanel: BrowserPanel?,
         parentPopupController: BrowserPopupWindowController? = nil,
-        nestingDepth: Int = 0
+        nestingDepth: Int = 0,
+        takesKey: Bool = true
     ) {
         self.openerPanel = openerPanel
         self.parentPopupController = parentPopupController
@@ -233,7 +234,7 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         // Context menu "Open Link in New Tab" → open in opener's workspace,
         // not as a nested popup. Falls back to system browser if opener is gone.
         webView.onContextMenuOpenLinkInNewPanel = { [weak self] url in
-            self?.openInOpenerPanel(url)
+            self?.openInOpenerPanel(url, fromOperatorMenu: true)
         }
 
         // --- KVO for title and URL ---
@@ -260,7 +261,13 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         #endif
 
         if Self.presentsWindows {
-            panel.makeKeyAndOrderFront(self)
+            // C11-725: a popup takes the keyboard only when the page that
+            // opened it held it; otherwise it shows without taking keys.
+            if takesKey {
+                panel.makeKeyAndOrderFront(self)
+            } else {
+                panel.orderFront(self)
+            }
         }
     }
 
@@ -335,6 +342,17 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         pageGuardNoticePresenter.show(text: text, in: webView)
     }
 
+    /// C11H-377, C11-725: the panel's rule in this popup. A window, or a link
+    /// opened in the opener's workspace, only right after the operator's own
+    /// input on this popup while it is on screen; a refusal shows the notice.
+    func pageMayOpenWindow(sourceHost: String?) -> Bool {
+        if BrowserNewPanelPolicy.allows(lastOperatorInput: lastOperatorInputAt, onScreen: browserWebViewIsOnScreen(webView)) {
+            return true
+        }
+        showPageGuardNotice(BrowserPopupPolicy.notice(host: sourceHost ?? webView.url?.host))
+        return false
+    }
+
     // MARK: - Nested popup creation
 
     func createNestedPopup(
@@ -353,7 +371,8 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
             windowFeatures: windowFeatures,
             openerPanel: openerPanel,
             parentPopupController: self,
-            nestingDepth: nextDepth
+            nestingDepth: nextDepth,
+            takesKey: browserWebViewHasOperatorFocus(webView)
         )
         addChildPopup(child)
         return child.webView
@@ -364,10 +383,11 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
     /// popup itself to show a local page, since the opener may have moved
     /// on; only http(s) goes to NSWorkspace, which would otherwise launch a
     /// local file or another app's URL (C11-505).
-    func openInOpenerPanel(_ url: URL) {
+    func openInOpenerPanel(_ url: URL, fromOperatorMenu: Bool = false) {
         if url.isFileURL, webView.url?.isFileURL != true { return }
         if let openerPanel {
-            openerPanel.openLinkInNewPanel(url: url)
+            openerPanel.openLinkInNewPanel(url: url, fromOperatorMenu: fromOperatorMenu,
+                                           takesFocus: fromOperatorMenu || browserWebViewHasOperatorFocus(webView))
         } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             NSWorkspace.shared.open(url)
         }
@@ -414,7 +434,9 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         alert.informativeText = String(localized: "browser.error.insecure.message", defaultValue: "\(host) uses plain HTTP, so traffic can be read or modified on the network.\n\nOpen this URL in your default browser, or proceed in c11.")
         alert.addButton(withTitle: String(localized: "browser.openInDefaultBrowser", defaultValue: "Open in Default Browser"))
         alert.addButton(withTitle: String(localized: "browser.proceedInCmux", defaultValue: "Proceed in c11"))
-        alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel"))
+        let cancelButton = alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel"))
+        // C11-725: a page can raise this prompt; Return and Escape cancel.
+        browserMakeCancelTheDefaultButton(of: alert, cancel: cancelButton)
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = String(localized: "browser.alwaysAllowHost", defaultValue: "Always allow this host in c11")
 
@@ -493,16 +515,15 @@ private class PopupUIDelegate: NSObject, WKUIDelegate {
             hasRecentMiddleClickIntent: CmuxWebView.hasRecentMiddleClickIntent(for: webView)
         )
 
+        // C11H-377, C11-725: the same rule as a panel, for a nested popup and
+        // for a link opened in the opener's workspace alike: only right after
+        // the operator's own input on this popup while it is on screen.
+        let sourceHost = navigationAction.sourceFrame.securityOrigin.host
+        guard let controller, controller.pageMayOpenWindow(sourceHost: sourceHost.isEmpty ? nil : sourceHost) else {
+            return nil
+        }
+
         if isScriptedPopup {
-            // C11H-377: the same rule as a panel: only right after the
-            // operator's own input on this popup while it is on screen.
-            guard let controller,
-                  BrowserPopupPolicy.allows(lastOperatorInput: controller.lastOperatorInputAt,
-                                            onScreen: browserWebViewIsOnScreen(webView)) else {
-                let sourceHost = navigationAction.sourceFrame.securityOrigin.host
-                controller?.showPageGuardNotice(BrowserPopupPolicy.notice(host: sourceHost.isEmpty ? webView.url?.host : sourceHost))
-                return nil
-            }
             return controller.createNestedPopup(
                 configuration: configuration,
                 windowFeatures: windowFeatures
@@ -511,7 +532,7 @@ private class PopupUIDelegate: NSObject, WKUIDelegate {
 
         if let url = navigationAction.request.url,
            browserNewPanelRequestAllowed(url, initiatedBy: navigationAction) {
-            controller?.openInOpenerPanel(url)
+            controller.openInOpenerPanel(url)
         }
         return nil
     }
@@ -644,6 +665,18 @@ class PopupNavigationDelegate: NSObject, WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        // C11-725: a link aimed at a new window opens in the opener's
+        // workspace only after the operator's own input on this popup;
+        // checked before the insecure-HTTP prompt. App links and c11 links
+        // keep their own handling below.
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
+           !PanelLinkTarget.usesScheme(url), !browserShouldOpenURLExternally(url) {
+            let sourceHost = navigationAction.sourceFrame.securityOrigin.host
+            guard controller?.pageMayOpenWindow(sourceHost: sourceHost.isEmpty ? nil : sourceHost) == true else {
+                decisionHandler(.cancel)
+                return
+            }
+        }
         decidePolicy(
             for: navigationAction.request.url,
             isMainFrame: navigationAction.targetFrame?.isMainFrame != false,

@@ -610,6 +610,8 @@ final class SocketClient {
             "workspace.close", "workspace.move_to_window", "workspace.group.focus",
             "browser.focus_webview", "history.back", "history.forward", "feed.open",
             "snapshot.restore", "snapshot.restore_set", "config.launch", "window.create", "chaos.cast",
+            // The feedback composer opens in the caller's own window.
+            "feedback.open",
             // A cache report describes the caller's own panel unless it names one.
             "agent.prompt_cache.report"].contains(method) {
             if let caller = CMUXCLI.callerPanelEnv(), UUID(uuidString: caller) != nil {

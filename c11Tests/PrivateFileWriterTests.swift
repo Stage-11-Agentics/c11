@@ -226,21 +226,153 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(try permissions(target), 0o755)
     }
 
-    func testEnsurePrivateDirectoryFollowsOwnLinkOnlyWhenAllowed() throws {
-        // c11's migration leaves ~/.c11-snapshots as the user's own link to
-        // the folder it adopted; a home store may follow it.
-        let target = sandbox.appendingPathComponent("adopted", isDirectory: true)
-        XCTAssertEqual(mkdir(target.path, mode_t(0o755)), 0)
-        XCTAssertEqual(chmod(target.path, mode_t(0o755)), 0)
-        let link = sandbox.appendingPathComponent("alias", isDirectory: true)
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+    /// c11's migration leaves `~/.c11-snapshots` as its own link to the folder
+    /// it adopted. That folder is c11's, so a store write still tightens it.
+    func testTheMigrationsOwnStoreRootLinkIsFollowedAndItsFolderTightened() throws {
+        let home = try makeHome()
+        let adopted = try looseFolder(home.appendingPathComponent(C11Identity.Legacy.snapshotDirectoryName))
+        let link = C11Identity.snapshotDirectory(home: home)
+        try FileManager.default.createSymbolicLink(atPath: link.path,
+                                                   withDestinationPath: C11Identity.Legacy.snapshotDirectoryName)
 
-        try PrivateFileWriter.ensurePrivateDirectory(at: link, allowOwnSymlink: true)
+        try PrivateFileWriter.ensurePrivateStoreDirectory(at: link.appendingPathComponent("sets"), storeRoot: link)
 
-        XCTAssertEqual(try permissions(target), 0o700)
-        // A link another account owns is never followed.
-        XCTAssertThrowsError(try PrivateFileWriter.ensurePrivateDirectory(
-            at: link, expectedOwner: getuid() &+ 1, allowOwnSymlink: true))
+        XCTAssertEqual(try permissions(adopted), 0o700)
+        XCTAssertEqual(try permissions(adopted.appendingPathComponent("sets")), 0o700)
+        XCTAssertEqual(try fileType(link), mode_t(S_IFLNK), "the link stays a link")
+        // Judged for another account, the link is not that account's.
+        XCTAssertThrowsError(try PrivateFileWriter.ensurePrivateStoreDirectory(
+            at: link, storeRoot: link, expectedOwner: getuid() &+ 1))
+    }
+
+    // MARK: - C11-715: a store folder the user linked elsewhere
+
+    /// `~/.c11` linked to a folder of the user's: the hook state is written
+    /// there 0600, and the folder keeps the mode the user gave it.
+    func testAStoreRootTheUserLinkedIsWrittenThroughAndKeepsItsMode() throws {
+        let home = try makeHome()
+        let documents = try looseFolder(home.appendingPathComponent("Documents"))
+        let root = home.appendingPathComponent(C11Identity.runtimeDirectoryName, isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "Documents")
+        let store = C11Identity.claudeHookStateFile(home: home)
+
+        try PrivateFileWriter.writePrivateStore(Data("{}".utf8), to: store)
+
+        XCTAssertEqual(try Data(contentsOf: documents.appendingPathComponent(store.lastPathComponent)), Data("{}".utf8))
+        XCTAssertEqual(try permissions(documents.appendingPathComponent(store.lastPathComponent)), 0o600)
+        XCTAssertEqual(try permissions(documents), 0o755, "c11 changed the mode of a folder the user linked")
+        XCTAssertEqual(try fileType(root), mode_t(S_IFLNK))
+    }
+
+    /// Below a link of the user's, a folder already there is the user's too
+    /// (`~/Documents/sets`): it keeps its mode. One c11 makes there is 0700.
+    func testAFolderUnderTheUsersLinkKeepsItsModeAndOneC11MakesIs0700() throws {
+        let home = try makeHome()
+        let documents = try looseFolder(home.appendingPathComponent("Documents"))
+        let sets = try looseFolder(documents.appendingPathComponent("sets"))
+        let root = C11Identity.snapshotDirectory(home: home)
+        try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "Documents")
+
+        try PrivateFileWriter.ensurePrivateStoreDirectory(at: root.appendingPathComponent("sets/new"), storeRoot: root)
+
+        XCTAssertEqual(try permissions(sets), 0o755, "c11 changed the mode of a folder under the user's link")
+        XCTAssertEqual(try permissions(sets.appendingPathComponent("new")), 0o700)
+        XCTAssertEqual(try permissions(documents), 0o755)
+    }
+
+    /// A folder another account could put files in is refused, not fixed:
+    /// writable by everyone, by the group, or through an allow ACL.
+    func testAStoreRootLinkedToAFolderOthersCanWriteIsRefused() throws {
+        let home = try makeHome()
+        for (index, mode) in [mode_t(0o777), mode_t(0o775)].enumerated() {
+            let shared = try looseFolder(home.appendingPathComponent("shared-\(index)"), mode: mode)
+            try assertStoreRootRefused(linkedTo: shared, "mode \(String(mode, radix: 8))")
+            XCTAssertEqual(try permissions(shared), Int(mode), "c11 changed the mode of a folder it refused")
+        }
+    }
+
+    func testAStoreRootLinkedToAFolderWithAnAllowACLIsRefused() throws {
+        let home = try makeHome()
+        let shared = try looseFolder(home.appendingPathComponent("acl-shared"))
+        let acl = try makeACL("everyone allow add_file", on: shared)
+        acl_free(UnsafeMutableRawPointer(acl))
+        try assertStoreRootRefused(linkedTo: shared, "an allow ACL")
+        XCTAssertEqual(try permissions(shared), 0o755)
+    }
+
+    /// A folder another account owns (here root's `/usr`) is refused before
+    /// anything is attempted there.
+    func testAStoreRootLinkedToAnotherUsersFolderIsRefused() throws {
+        try XCTSkipIf(getuid() == 0, "root owns the folder used here")
+        let theirs = URL(fileURLWithPath: "/usr", isDirectory: true)
+        var info = stat()
+        XCTAssertEqual(stat(theirs.path, &info), 0)
+        XCTAssertNotEqual(info.st_uid, getuid())
+        XCTAssertEqual(info.st_mode & mode_t(0o022), 0, "the folder must be refused for its owner alone")
+        try assertStoreRootRefused(linkedTo: theirs, "another account's folder")
+    }
+
+    // MARK: - C11-711, C11-715: the migration's link is exactly its own
+
+    /// The link the migration makes for the state root, judged as it stands
+    /// and with one part changed at a time.
+    func testTheAdoptionLinkIsExactlyTheMigrationsLink() throws {
+        let (support, sibling) = try adoptedStateRootFixture(target: C11Identity.Legacy.stateDirectoryName)
+        XCTAssertEqual(C11Identity.Legacy.adoptedStateRoot(appSupport: support)?.path, sibling.path, "the migration's own link")
+    }
+
+    func testAnAdoptionLinkWhoseSiblingAnotherAccountOwnsIsRefused() throws {
+        let (support, sibling) = try adoptedStateRootFixture(target: C11Identity.Legacy.stateDirectoryName)
+        // A test cannot make a folder another account owns, so lstat reports one.
+        let inspect: (String) -> stat? = { path in
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            if path == sibling.path { info.st_uid = getuid() &+ 1 }
+            return info
+        }
+        let link = support.appendingPathComponent(C11Identity.stateDirectoryName)
+        XCTAssertNotNil(C11Identity.Legacy.adoptedFolder(behind: link, named: C11Identity.Legacy.stateDirectoryName))
+        XCTAssertNil(C11Identity.Legacy.adoptedFolder(behind: link, named: C11Identity.Legacy.stateDirectoryName, inspect: inspect))
+    }
+
+    func testAnAdoptionLinkWhoseSiblingIsAFileIsRefused() throws {
+        let support = sandbox.appendingPathComponent("Application Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try Data().write(to: support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName))
+        try FileManager.default.createSymbolicLink(atPath: support.appendingPathComponent(C11Identity.stateDirectoryName).path,
+                                                   withDestinationPath: C11Identity.Legacy.stateDirectoryName)
+        XCTAssertNil(C11Identity.Legacy.adoptedStateRoot(appSupport: support))
+    }
+
+    func testAnAdoptionLinkWithATrailingSlashIsRefused() throws {
+        let (support, _) = try adoptedStateRootFixture(target: C11Identity.Legacy.stateDirectoryName + "/")
+        XCTAssertNil(C11Identity.Legacy.adoptedStateRoot(appSupport: support))
+    }
+
+    func testAnAdoptionLinkThatClimbsBackIntoItsOwnFolderIsRefused() throws {
+        let (support, _) = try adoptedStateRootFixture(target: "../Application Support/" + C11Identity.Legacy.stateDirectoryName)
+        XCTAssertNil(C11Identity.Legacy.adoptedStateRoot(appSupport: support))
+    }
+
+    /// On a case-insensitive volume this link reaches the very same folder.
+    func testAnAdoptionLinkInAnotherCaseIsRefused() throws {
+        let (support, _) = try adoptedStateRootFixture(target: C11Identity.Legacy.stateDirectoryName.uppercased())
+        XCTAssertNil(C11Identity.Legacy.adoptedStateRoot(appSupport: support))
+    }
+
+    /// `~/.c11 -> .c11h`: the second home store root the migration links is
+    /// tightened at launch like the first.
+    func testTightenExistingStoreRootsFollowsTheRuntimeFoldersAdoptionLink() throws {
+        let home = try makeHome()
+        let adopted = try looseFolder(home.appendingPathComponent(C11Identity.Legacy.runtimeDirectoryName))
+        let link = home.appendingPathComponent(C11Identity.runtimeDirectoryName)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: C11Identity.Legacy.runtimeDirectoryName)
+
+        let changed = PrivateFileWriter.tightenExistingStoreRoots(PrivateFileWriter.storeRoots(home: home))
+
+        XCTAssertEqual(changed.map(\.lastPathComponent), [C11Identity.runtimeDirectoryName])
+        XCTAssertEqual(try permissions(adopted), 0o700)
+        XCTAssertEqual(try fileType(link), mode_t(S_IFLNK))
     }
 
     func testEnsurePrivateDirectoryRefusesFolderAnotherUserOwns() throws {
@@ -448,6 +580,54 @@ final class PrivateFileWriterTests: XCTestCase {
         XCTAssertEqual(PrivateFileWriter.tightenExistingStoreRoots(otherRoots), [])
         XCTAssertEqual(try permissions(other.appendingPathComponent("elsewhere")), 0o755)
         XCTAssertEqual(try permissions(other.appendingPathComponent(C11Identity.Legacy.snapshotDirectoryName)), 0o755)
+    }
+
+    /// A home folder of its own for each call.
+    private func makeHome() throws -> URL {
+        let home = sandbox.appendingPathComponent("home-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        return home
+    }
+
+    /// A folder with exactly `mode`, whatever the process umask.
+    private func looseFolder(_ url: URL, mode: mode_t = 0o755) throws -> URL {
+        XCTAssertEqual(mkdir(url.path, mode), 0)
+        XCTAssertEqual(chmod(url.path, mode), 0)
+        return url
+    }
+
+    /// `<Application Support>/c11` linked to `target`, beside a real earlier
+    /// state folder. Returns the support folder and that earlier folder.
+    private func adoptedStateRootFixture(target: String) throws -> (URL, URL) {
+        let support = sandbox.appendingPathComponent("support-\(UUID().uuidString)/Application Support", isDirectory: true)
+        let sibling = support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: support.appendingPathComponent(C11Identity.stateDirectoryName).path,
+                                                   withDestinationPath: target)
+        return (support, sibling)
+    }
+
+    /// Links a fresh home's `~/.c11` and `~/.c11-snapshots` to `target` and
+    /// checks that neither store writes there, and that each says why.
+    private func assertStoreRootRefused(linkedTo target: URL, _ label: String,
+                                        file: StaticString = #filePath, line: UInt = #line) throws {
+        let home = try makeHome()
+        let runtime = home.appendingPathComponent(C11Identity.runtimeDirectoryName, isDirectory: true)
+        let snapshots = C11Identity.snapshotDirectory(home: home)
+        for root in [runtime, snapshots] {
+            try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: target.path)
+        }
+        let store = C11Identity.claudeHookStateFile(home: home)
+        XCTAssertThrowsError(try PrivateFileWriter.writePrivateStore(Data("{}".utf8), to: store), label, file: file, line: line) {
+            XCTAssertEqual($0 as? PrivateFileWriter.DirectoryError, .unsafeLinkedFolder(runtime.path), label, file: file, line: line)
+        }
+        XCTAssertThrowsError(try PrivateFileWriter.ensurePrivateStoreDirectory(
+            at: snapshots.appendingPathComponent("sets"), storeRoot: snapshots), label, file: file, line: line) {
+            XCTAssertEqual($0 as? PrivateFileWriter.DirectoryError, .unsafeLinkedFolder(snapshots.path), label, file: file, line: line)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent(store.lastPathComponent).path),
+                       label, file: file, line: line)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("sets").path), label, file: file, line: line)
     }
 
     private func makeACL(_ text: String, on url: URL) throws -> acl_t {

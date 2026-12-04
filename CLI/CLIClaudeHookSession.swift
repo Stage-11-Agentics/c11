@@ -104,8 +104,10 @@ final class ClaudeHookSessionStore {
     func lookupNonBlocking(sessionId: String) -> NonBlockingLookup {
         let normalized = normalizeSessionId(sessionId)
         guard !normalized.isEmpty else { return .missing }
-        let lockPath = statePath + ".lock"
-        let fd = open(lockPath, O_CREAT | O_RDWR, mode_t(S_IRUSR | S_IWUSR))
+        // The lock file is created in the state folder, so that folder passes
+        // the same check a write makes before anything is created there.
+        guard (try? ensureStateFolder()) != nil else { return .unavailable }
+        let fd = openLockFile()
         guard fd >= 0 else { return .unavailable }
         defer { Darwin.close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return .unavailable }
@@ -207,7 +209,7 @@ final class ClaudeHookSessionStore {
     private func withLockedState<T>(_ body: (inout ClaudeHookSessionStoreFile) throws -> T) throws -> T {
         try ensureStateFolder()
         let lockPath = statePath + ".lock"
-        let fd = open(lockPath, O_CREAT | O_RDWR, mode_t(S_IRUSR | S_IWUSR))
+        let fd = openLockFile()
         if fd < 0 {
             throw CLIError(message: "Failed to open Claude hook state lock: \(lockPath)")
         }
@@ -246,10 +248,16 @@ final class ClaudeHookSessionStore {
     private func ensureStateFolder() throws {
         let folder = URL(fileURLWithPath: statePath).deletingLastPathComponent()
         if tightensStateFolder {
-            try PrivateFileWriter.ensurePrivateDirectory(at: folder, allowOwnSymlink: true)
+            try PrivateFileWriter.ensurePrivateStoreDirectory(at: folder, storeRoot: folder)
         } else {
             try PrivateFileWriter.createMissingPrivateDirectories(at: folder)
         }
+    }
+
+    /// Opens (creating it 0600) the lock beside the state file, never through
+    /// a link at the lock's own name (C11-715).
+    private func openLockFile() -> Int32 {
+        open(statePath + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, mode_t(S_IRUSR | S_IWUSR))
     }
 
     private func pruneExpired(_ state: inout ClaudeHookSessionStoreFile) {

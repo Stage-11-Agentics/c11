@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Fixed
+
+- **c11 no longer changes the permissions of a folder you linked one of its folders to.** If `~/.c11`, `~/.c11-snapshots` or `~/.cmuxterm` is a link you made, c11 set the folder it leads to owner-only the next time it wrote there, so a `~/.c11` linked to `~/Documents` left `~/Documents` closed to everyone else. c11 now writes through your link and leaves that folder, and every folder already in it, as you set them. It refuses, and writes nothing, when the folder belongs to another account or other accounts can write to it, and then lists and restores no snapshots from it either. The links c11's own move from c11h makes are still treated as c11's folders. (C11-715)
+
 ## [2.0.4] - 2026-12-02
 
 Headline: **c11 2.0.4. A mail ring c11 held back no longer leaves an agent deaf to its mail, and the lifecycle journal works on a Mac that moved to 2.0 from c11h.**

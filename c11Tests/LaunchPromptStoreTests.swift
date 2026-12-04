@@ -140,22 +140,64 @@ final class LaunchPromptStoreTests: XCTestCase {
         XCTAssertEqual(try permissions(earlier.appendingPathComponent("runtime/launch-prompts")), 0o700)
     }
 
-    /// Only that link: a state root linked anywhere else is still refused,
-    /// with the earlier line's folder sitting right beside it.
-    func testAStateRootLinkedElsewhereIsRefusedWhenItsRuntimeFolderIsMissing() throws {
+    // MARK: - C11-715: a state root the user linked elsewhere
+
+    /// The state root linked to a folder of the user's, with the earlier
+    /// line's folder sitting right beside it: prompts are staged there, and
+    /// the folder keeps the mode the user gave it.
+    func testAStateRootTheUserLinkedIsWrittenThroughAndKeepsItsMode() throws {
+        let (support, elsewhere) = try stateRootLinkedElsewhere(mode: 0o755)
+        let prompt = try LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
+            .stage(prompt: "through the user's link")
+        XCTAssertEqual(try String(contentsOf: prompt.url, encoding: .utf8), "through the user's link")
+        XCTAssertEqual(try permissions(elsewhere), 0o755, "c11 changed the mode of a folder the user linked")
+        XCTAssertEqual(try permissions(elsewhere.appendingPathComponent("runtime/launch-prompts")), 0o700)
+        XCTAssertEqual(try permissions(prompt.url), 0o600)
+    }
+
+    /// Linked to a folder anyone can write to, the state root is refused even
+    /// when the folders under it already exist, so the walk stops nowhere short.
+    func testAStateRootLinkedToAFolderOthersCanWriteIsRefusedWhenItsFoldersExist() throws {
+        let (support, elsewhere) = try stateRootLinkedElsewhere(mode: 0o777)
+        let prompts = elsewhere.appendingPathComponent("runtime/launch-prompts", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompts, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(prompts.path, mode_t(0o700)), 0)
+        let store = LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
+        XCTAssertThrowsError(try store.stage(prompt: "must not be written")) {
+            XCTAssertEqual($0 as? LaunchPromptStore.StoreError, .unsafeDirectory)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [])
+        XCTAssertEqual(try permissions(elsewhere), 0o777)
+    }
+
+    /// Under the user's link, a launch-prompts folder that is not already 0700
+    /// is refused, not set to 0700.
+    func testALaunchPromptsFolderUnderTheUsersLinkKeepsItsMode() throws {
+        let (support, elsewhere) = try stateRootLinkedElsewhere(mode: 0o755)
+        let prompts = elsewhere.appendingPathComponent("runtime/launch-prompts", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompts, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(prompts.path, mode_t(0o755)), 0)
+        let store = LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
+        XCTAssertThrowsError(try store.stage(prompt: "must not be written")) {
+            XCTAssertEqual($0 as? LaunchPromptStore.StoreError, .unsafeDirectory)
+        }
+        XCTAssertEqual(try permissions(prompts), 0o755, "c11 changed the mode of a folder under the user's link")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: prompts.path), [])
+    }
+
+    /// `<support>/c11` linked to `<support>/elsewhere` (made with `mode`),
+    /// beside the earlier line's real folder.
+    private func stateRootLinkedElsewhere(mode: mode_t) throws -> (support: URL, elsewhere: URL) {
         let support = sandbox.appendingPathComponent("Application Support", isDirectory: true)
         let elsewhere = support.appendingPathComponent("elsewhere", isDirectory: true)
         try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(elsewhere.path, mode), 0)
         try FileManager.default.createDirectory(
             at: support.appendingPathComponent(C11Identity.Legacy.stateDirectoryName, isDirectory: true),
             withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(
             atPath: support.appendingPathComponent(C11Identity.stateDirectoryName).path, withDestinationPath: "elsewhere")
-        let store = LaunchPromptStore(rootDirectory: LaunchPromptStore.defaultRootDirectory(applicationSupport: support))
-        XCTAssertThrowsError(try store.stage(prompt: "must not be written")) {
-            XCTAssertEqual($0 as? LaunchPromptStore.StoreError, .unsafeDirectory)
-        }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path), [])
+        return (support, elsewhere)
     }
 
     func testSymlinkFileIsRefusedWithoutReadingOrDeletingTarget() throws {

@@ -82,6 +82,41 @@ enum WorkspaceSnapshotConverter {
         if !supportedPlanVersions.contains(snapshot.plan.version) {
             return .failure(.planVersionUnsupported(snapshot.plan.version))
         }
-        return .success(snapshot.plan)
+        guard snapshot.commandsWithheld else { return .success(snapshot.plan) }
+        var plan = snapshot.plan
+        for index in plan.surfaces.indices {
+            plan.surfaces[index].command = nil
+            plan.surfaces[index].submitCommand = false
+            // Nor the keys a later launch resumes an agent from.
+            if let metadata = plan.surfaces[index].metadata {
+                let kept = metadata.filter { !Self.isAgentResumeKey($0.key) }
+                plan.surfaces[index].metadata = kept.isEmpty ? nil : kept
+            }
+        }
+        return .success(plan)
+    }
+
+    /// `terminal_type` and every agent's `*.session_id` and
+    /// `*.session_project_dir`: what a restore or a later launch reads to
+    /// resume an agent in a panel.
+    nonisolated static func isAgentResumeKey(_ key: String) -> Bool {
+        key == PanelMetadataKeyName.terminalType || key.hasSuffix(".session_id") || key.hasSuffix(".session_project_dir")
+    }
+
+    /// The options to restore `snapshot` with. One whose commands are
+    /// withheld (read from a disk that keeps no owners) gets no restart
+    /// registry, so no agent is resumed from it either (C11-716).
+    nonisolated static func restoreOptions(_ options: ApplyOptions, for snapshot: WorkspaceSnapshotFile) -> ApplyOptions {
+        guard snapshot.commandsWithheld else { return options }
+        var withheld = options
+        withheld.restartRegistry = nil
+        return withheld
+    }
+
+    /// The warning a restore reports when it left a snapshot's commands out.
+    nonisolated static func commandsWithheldWarning(for snapshot: WorkspaceSnapshotFile) -> String? {
+        guard snapshot.commandsWithheld else { return nil }
+        return "snapshot \(snapshot.snapshotId) was read from a disk that keeps no owners, so another account "
+            + "could have written it: its layout is restored with no command typed, run or resumed"
     }
 }

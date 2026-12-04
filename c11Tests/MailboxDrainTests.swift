@@ -2122,3 +2122,454 @@ final class MailboxDeliveryBoundaryTests: XCTestCase {
         XCTAssertTrue(context.hasSuffix("\n1 more waiting; c11 delivers them next."))
     }
 }
+
+// MARK: - C11-716: the CLI's stores use the folder they checked
+
+/// The bundled CLI against this test's home (`HOME` and `CFFIXED_USER_HOME`,
+/// so no store of the real home is reached) and, where it needs one, a fake app.
+extension MailboxAdmissionCLITests {
+    /// Claude hook state is checked, then waits for its lock, then is written,
+    /// so the gap has no bound. A folder put where the state folder was during
+    /// that wait never receives the state; the folder checked does.
+    func testClaudeHookStateIsWrittenToTheFolderCheckedAfterALockWait() throws {
+        let folder = home.appendingPathComponent("hook-state", isDirectory: true)
+        XCTAssertEqual(mkdir(folder.path, 0o700), 0)
+        let state = folder.appendingPathComponent("claude-hook-sessions.json")
+        let held = Darwin.open(state.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        XCTAssertGreaterThanOrEqual(held, 0)
+        defer { Darwin.close(held) }
+        XCTAssertEqual(flock(held, LOCK_EX), 0)
+        var lock = stat()
+        XCTAssertEqual(fstat(held, &lock), 0)
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let session = "c11-716-hook-session"
+        let cli = try launchCLI(
+            ["claude-hook", "session-start", "--workspace", workspace.uuidString, "--panel", caller.uuidString],
+            stdin: "{\"session_id\":\"\(session)\",\"hook_event_name\":\"SessionStart\"}",
+            environment: ["CMUX_CLAUDE_HOOK_STATE_PATH": state.path], socket: socket)
+        // The lock file is opened only after the walk checked the folder.
+        // Still open a moment later, the CLI is waiting on the lock.
+        let pid = cli.process.processIdentifier
+        XCTAssertTrue(Self.within(seconds: 10) { Self.process(pid, holdsOpen: lock) }, "the CLI never opened the lock")
+        usleep(150_000)
+        XCTAssertTrue(Self.process(pid, holdsOpen: lock), "the CLI did not wait on the lock")
+        let checked = home.appendingPathComponent("hook-state-checked", isDirectory: true)
+        XCTAssertEqual(rename(folder.path, checked.path), 0)
+        XCTAssertEqual(mkdir(folder.path, 0o700), 0)
+        XCTAssertEqual(flock(held, LOCK_UN), 0)
+        let result = try cli.finish()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [],
+                       "the state went into the folder put in place during the wait. stderr: \(result.stderr)")
+        let saved = try String(contentsOf: checked.appendingPathComponent(state.lastPathComponent), encoding: .utf8)
+        XCTAssertTrue(saved.contains(session), "stderr: \(result.stderr)")
+    }
+
+    /// `~/.cmuxterm` linked to a folder of the user's: the teams shim is
+    /// written there and the folder keeps its mode. Linked to a folder others
+    /// can write to: refused, nothing written.
+    func testTheTeamsShimGoesThroughTheUsersLinkAndNeverIntoAnOpenFolder() throws {
+        let bin = home.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let claude = bin.appendingPathComponent("claude")
+        try Data("#!/bin/sh\nprintf 'shim=%s\\n' \"$(command -v tmux)\"\n".utf8).write(to: claude)
+        XCTAssertEqual(chmod(claude.path, 0o755), 0)
+        let path = ["PATH": "\(bin.path):/usr/bin:/bin"]
+
+        let linked = try Self.home(in: home, "h1", linking: ".cmuxterm", to: "dotfiles", mode: 0o755)
+        let ran = try launchCLI(["claude-teams", "--version"], home: linked.home, environment: path, socket: nil).finish()
+        let shim = linked.target.appendingPathComponent("claude-teams-bin/tmux")
+        XCTAssertEqual(ran.status, 0, ran.stderr)
+        XCTAssertEqual(try Self.mode(shim), 0o700)
+        XCTAssertEqual(try Self.mode(linked.target), 0o755, "c11 changed a folder the user linked")
+
+        let open = try Self.home(in: home, "h2", linking: ".cmuxterm", to: "shared", mode: 0o777)
+        let refused = try launchCLI(["claude-teams", "--version"], home: open.home, environment: path, socket: nil).finish()
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: open.target.path), [])
+        XCTAssertEqual(try Self.mode(open.target), 0o777)
+    }
+
+    /// The tmux-compat store (buffers c11 types into terminals, hooks it
+    /// lists): saved through the user's link and read back; in a folder others
+    /// can write to, neither saved nor read, so nothing planted there is used.
+    func testTmuxCompatHooksAreSavedThroughTheUsersLinkAndNeverReadFromAnOpenFolder() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let linked = try Self.home(in: home, "h1", linking: ".cmuxterm", to: "dotfiles", mode: 0o755)
+        let saved = try launchCLI(["set-hook", "after-split-window", "echo c11-716-linked"],
+                                  home: linked.home, socket: socket).finish()
+        XCTAssertEqual(saved.status, 0, saved.stderr)
+        let store = linked.target.appendingPathComponent("tmux-compat-store.json")
+        XCTAssertEqual(try Self.mode(store), 0o600)
+        XCTAssertEqual(try Self.mode(linked.target), 0o755)
+        let listed = try launchCLI(["set-hook", "--list"], home: linked.home, socket: socket).finish()
+        XCTAssertTrue(listed.stdout.contains("echo c11-716-linked"), listed.stdout + listed.stderr)
+
+        let open = try Self.home(in: home, "h2", linking: ".cmuxterm", to: "shared", mode: 0o777)
+        // What another account would leave there: a store with a hook.
+        let plantedHook = try String(contentsOf: store, encoding: .utf8)
+            .replacingOccurrences(of: "c11-716-linked", with: "c11-716-planted")
+        try Data(plantedHook.utf8).write(to: open.target.appendingPathComponent("tmux-compat-store.json"))
+        let listedOpen = try launchCLI(["set-hook", "--list"], home: open.home, socket: socket).finish()
+        XCTAssertFalse(listedOpen.stdout.contains("c11-716-planted"), listedOpen.stdout)
+        let refused = try launchCLI(["set-hook", "after-split-window", "echo c11-716-open"],
+                                    home: open.home, socket: socket).finish()
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: open.target.path), ["tmux-compat-store.json"])
+        XCTAssertFalse(try String(contentsOf: open.target.appendingPathComponent("tmux-compat-store.json"),
+                                  encoding: .utf8).contains("c11-716-open"))
+    }
+
+    /// `c11 restore <file>` stages the file in `~/.c11-snapshots`: through the
+    /// user's link, keeping the folder's mode; never into a folder others can
+    /// write to.
+    func testRestoreStagesThroughTheUsersLinkAndNeverIntoAnOpenFolder() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let snapshotId = "01KQ0CLISTAGED000000000001"
+        let file = home.appendingPathComponent("export.json")
+        try Data("{\"snapshot_id\":\"\(snapshotId)\",\"plan\":{}}".utf8).write(to: file)
+
+        let linked = try Self.home(in: home, "h1", linking: ".c11-snapshots", to: "Saved", mode: 0o755)
+        let staged = try launchCLI(["restore", file.path], home: linked.home, socket: socket).finish()
+        let copy = linked.target.appendingPathComponent("\(snapshotId).json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), staged.stderr)
+        XCTAssertEqual(try Self.mode(copy), 0o600)
+        XCTAssertEqual(try Self.mode(linked.target), 0o755)
+
+        let open = try Self.home(in: home, "h2", linking: ".c11-snapshots", to: "shared", mode: 0o777)
+        let refused = try launchCLI(["restore", file.path], home: open.home, socket: socket).finish()
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertTrue(refused.stderr.contains("failed to stage"), refused.stderr)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: open.target.path), [])
+    }
+
+    /// The teams shim runs by its path. Its folder moved away right after
+    /// the check, with another folder holding another `tmux` put in its
+    /// place: the shim is written in the folder checked, and the `tmux`
+    /// Claude finds is that one, never the one put in its place.
+    func testTheTeamsShimFolderSwappedAfterItsCheckIsTheOneClaudeRuns() throws {
+        let path = try Self.fakeClaude(in: home)
+        let swapHome = home.appendingPathComponent("swap-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: swapHome, withIntermediateDirectories: true)
+        let shimFolder = swapHome.appendingPathComponent(".cmuxterm/claude-teams-bin", isDirectory: true)
+        let signals = home.appendingPathComponent("swap-signals", isDirectory: true)
+        try FileManager.default.createDirectory(at: signals, withIntermediateDirectories: true)
+        let cli = try launchCLI(["claude-teams", "--version"], home: swapHome,
+                                environment: path.merging(["C11_CLI_TEST_STORE_PAUSE": "\(shimFolder.path)|\(signals.path)"]) { _, new in new },
+                                socket: nil)
+        XCTAssertTrue(Self.within(seconds: 10) {
+            FileManager.default.fileExists(atPath: signals.appendingPathComponent("checked").path)
+        }, "the CLI never checked the shim folder")
+        let checked = swapHome.appendingPathComponent(".cmuxterm/claude-teams-bin-checked", isDirectory: true)
+        XCTAssertEqual(rename(shimFolder.path, checked.path), 0)
+        XCTAssertEqual(mkdir(shimFolder.path, 0o700), 0)
+        let planted = shimFolder.appendingPathComponent("tmux")
+        try Data("#!/bin/sh\necho planted\n".utf8).write(to: planted)
+        XCTAssertEqual(chmod(planted.path, 0o700), 0)
+        XCTAssertTrue(FileManager.default.createFile(atPath: signals.appendingPathComponent("go").path, contents: nil))
+
+        let ran = try cli.finish()
+        XCTAssertEqual(ran.status, 0, ran.stderr)
+        let found = try XCTUnwrap(ran.stdout.split(separator: "\n").first { $0.hasPrefix("shim=") }.map { String($0.dropFirst(5)) },
+                                  ran.stdout + ran.stderr)
+        XCTAssertTrue(try String(contentsOfFile: found, encoding: .utf8).contains("__tmux-compat"),
+                      "Claude would run \(found), not c11's shim")
+        XCTAssertEqual(try String(contentsOf: planted, encoding: .utf8), "#!/bin/sh\necho planted\n")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: checked.appendingPathComponent("tmux").path))
+    }
+
+    /// On a disk that keeps no owners anyone could replace the shim, so it is
+    /// never written or run from `~/.cmuxterm` there: c11 keeps it in its own
+    /// `~/.c11`, and refuses when that is on such a disk too.
+    func testTheTeamsShimNeverRunsFromADiskThatKeepsNoOwners() throws {
+        let path = try Self.fakeClaude(in: home)
+        let usb = try Self.home(in: home, "h1", linking: ".cmuxterm", to: "usb", mode: 0o755)
+        let ran = try launchCLI(["claude-teams", "--version"], home: usb.home,
+                                environment: path.merging(["C11_CLI_TEST_FOLDERS_KEEPING_NO_OWNERS": try Self.physical(usb.target)]) { _, new in new },
+                                socket: nil).finish()
+        XCTAssertEqual(ran.status, 0, ran.stderr)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: usb.target.path), [],
+                       "c11 wrote into a folder on a disk that keeps no owners")
+        XCTAssertTrue(ran.stdout.contains("/.c11/claude-teams-bin/tmux"), ran.stdout + ran.stderr)
+
+        // `~/.cmuxterm` itself is fine, but its `claude-teams-bin` is the
+        // user's link onto such a disk: c11's own folder again.
+        let innerHome = home.appendingPathComponent("h3", isDirectory: true)
+        let cmuxterm = innerHome.appendingPathComponent(".cmuxterm", isDirectory: true)
+        try FileManager.default.createDirectory(at: cmuxterm, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(cmuxterm.path, 0o700), 0)
+        let usb3 = innerHome.appendingPathComponent("usb3", isDirectory: true)
+        XCTAssertEqual(mkdir(usb3.path, 0o755), 0)
+        try FileManager.default.createSymbolicLink(atPath: cmuxterm.appendingPathComponent("claude-teams-bin").path,
+                                                   withDestinationPath: usb3.path)
+        let ranInner = try launchCLI(["claude-teams", "--version"], home: innerHome,
+                                     environment: path.merging(["C11_CLI_TEST_FOLDERS_KEEPING_NO_OWNERS": try Self.physical(usb3)]) { _, new in new },
+                                     socket: nil).finish()
+        XCTAssertEqual(ranInner.status, 0, ranInner.stderr)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: usb3.path), [],
+                       "the shim was written onto a disk that keeps no owners")
+        XCTAssertTrue(ranInner.stdout.contains("/.c11/claude-teams-bin/tmux"), ranInner.stdout + ranInner.stderr)
+
+        let both = try Self.home(in: home, "h2", linking: ".cmuxterm", to: "usb", mode: 0o755)
+        let other = both.home.appendingPathComponent("usb2", isDirectory: true)
+        XCTAssertEqual(mkdir(other.path, 0o755), 0)
+        try FileManager.default.createSymbolicLink(atPath: both.home.appendingPathComponent(".c11").path, withDestinationPath: "usb2")
+        let noOwners = try Self.physical(both.target) + "|" + Self.physical(other)
+        let refused = try launchCLI(["claude-teams", "--version"], home: both.home,
+                                    environment: path.merging(["C11_CLI_TEST_FOLDERS_KEEPING_NO_OWNERS": noOwners]) { _, new in new },
+                                    socket: nil).finish()
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertTrue(refused.stderr.contains("Claude teams tmux helper"), refused.stderr)
+        XCTAssertFalse(refused.stdout.contains("shim="), "Claude ran without a shim it can trust")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: both.target.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: other.path), [])
+    }
+
+    /// tmux buffers are typed into terminals. With `~/.cmuxterm` on a disk
+    /// that keeps no owners they are kept in c11's own `~/.c11`, and a store
+    /// another account left on that disk is never read.
+    func testTmuxBuffersOnADiskThatKeepsNoOwnersAreKeptInC11sOwnFolder() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let usb = try Self.home(in: home, "h1", linking: ".cmuxterm", to: "usb", mode: 0o755)
+        let planted = usb.target.appendingPathComponent("tmux-compat-store.json")
+        try Data(#"{"buffers":{"planted":"echo planted"},"hooks":{}}"#.utf8).write(to: planted)
+        let noOwners = ["C11_CLI_TEST_FOLDERS_KEEPING_NO_OWNERS": try Self.physical(usb.target)]
+        let saved = try launchCLI(["set-buffer", "--name", "mine", "echo c11-716"], home: usb.home,
+                                  environment: noOwners, socket: socket).finish()
+        XCTAssertEqual(saved.status, 0, saved.stderr)
+        let listed = try launchCLI(["list-buffers"], home: usb.home, environment: noOwners, socket: socket).finish()
+        XCTAssertTrue(listed.stdout.contains("mine"), listed.stdout + listed.stderr)
+        XCTAssertFalse(listed.stdout.contains("planted"), "a buffer from a disk that keeps no owners was read")
+        XCTAssertEqual(try Self.mode(usb.home.appendingPathComponent(".c11/tmux-compat-store.json")), 0o600)
+        XCTAssertFalse(try String(contentsOf: planted, encoding: .utf8).contains("c11-716"))
+    }
+
+    /// `snapshot --out` copies the app's snapshot out of the store and then
+    /// removes it there. The store folder moved away right after its check,
+    /// with another folder holding a file of that name put in its place: the
+    /// copy is the app's snapshot, and the file removed is the one in the
+    /// folder checked.
+    func testSnapshotOutCopiesAndRemovesInTheStoreFolderChecked() throws {
+        let snapshotId = "01KQ0CLIOUTSWAP0000000001"
+        let swapHome = home.appendingPathComponent("out-home", isDirectory: true)
+        let store = swapHome.appendingPathComponent(".c11-snapshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(store.path, 0o700), 0)
+        let saved = store.appendingPathComponent("\(snapshotId).json")
+        try PrivateFileWriter.write(Data("{\"from\":\"app\"}".utf8), to: saved)
+        let socket = try FakeAppSocket(answers: ["snapshot.create": .success([
+            "snapshot_id": snapshotId, "path": saved.path, "panel_count": 1, "workspace_ref": "workspace:1"])])
+        defer { socket.stop() }
+        let signals = home.appendingPathComponent("out-signals", isDirectory: true)
+        try FileManager.default.createDirectory(at: signals, withIntermediateDirectories: true)
+        let out = home.appendingPathComponent("exported/\(snapshotId).json")
+        let cli = try launchCLI(["snapshot", "--out", out.path], home: swapHome,
+                                environment: ["C11_CLI_TEST_STORE_PAUSE": "\(store.path)|\(signals.path)"], socket: socket)
+        XCTAssertTrue(Self.within(seconds: 10) {
+            FileManager.default.fileExists(atPath: signals.appendingPathComponent("checked").path)
+        }, "the CLI never checked the store folder")
+        let checked = swapHome.appendingPathComponent(".c11-snapshots-checked", isDirectory: true)
+        XCTAssertEqual(rename(store.path, checked.path), 0)
+        XCTAssertEqual(mkdir(store.path, 0o700), 0)
+        try PrivateFileWriter.write(Data("{\"from\":\"planted\"}".utf8), to: saved)
+        XCTAssertTrue(FileManager.default.createFile(atPath: signals.appendingPathComponent("go").path, contents: nil))
+
+        let ran = try cli.finish()
+        XCTAssertEqual(ran.status, 0, ran.stdout + ran.stderr)
+        XCTAssertEqual(try String(contentsOf: out, encoding: .utf8), "{\"from\":\"app\"}",
+                       "the copy came from the folder put in place of the store")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checked.appendingPathComponent("\(snapshotId).json").path))
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "{\"from\":\"planted\"}",
+                       "the file removed was one in the folder put in place of the store")
+    }
+
+    /// A tmux buffer is saved only into the folder checked: `~/.cmuxterm`
+    /// moved away right after the save's check, with another folder put in
+    /// its place, receives nothing.
+    func testATmuxBufferIsSavedOnlyInTheFolderChecked() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let swapHome = home.appendingPathComponent("tmux-home", isDirectory: true)
+        let store = swapHome.appendingPathComponent(".cmuxterm", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(store.path, 0o700), 0)
+        // `set-buffer` checks the folder to read the store, then to save it.
+        let checked = try swapAfterCheck(of: store, number: 2, home: swapHome, socket: socket,
+                                         ["set-buffer", "--name", "mine", "echo c11-716"]).checked
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.path), [],
+                       "the buffer was saved into the folder put in place of the store")
+        XCTAssertTrue(try String(contentsOf: checked.appendingPathComponent("tmux-compat-store.json"), encoding: .utf8)
+            .contains("c11-716"))
+    }
+
+    /// The tmux-compat store is read only from the folder checked: hooks
+    /// planted in a folder put in place of `~/.cmuxterm` right after the
+    /// check are never listed.
+    func testTheTmuxStoreIsReadOnlyFromTheFolderChecked() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let swapHome = home.appendingPathComponent("tmux-read-home", isDirectory: true)
+        let store = swapHome.appendingPathComponent(".cmuxterm", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(store.path, 0o700), 0)
+        let saved = try launchCLI(["set-hook", "after-split-window", "echo c11-716-own"], home: swapHome, socket: socket).finish()
+        XCTAssertEqual(saved.status, 0, saved.stderr)
+        let planted = try String(contentsOf: store.appendingPathComponent("tmux-compat-store.json"), encoding: .utf8)
+            .replacingOccurrences(of: "c11-716-own", with: "c11-716-planted")
+        let listed = try swapAfterCheck(of: store, number: 1, home: swapHome, socket: socket,
+                                        planting: ["tmux-compat-store.json": Data(planted.utf8)],
+                                        ["set-hook", "--list"]).ran
+        XCTAssertTrue(listed.stdout.contains("c11-716-own"), listed.stdout + listed.stderr)
+        XCTAssertFalse(listed.stdout.contains("c11-716-planted"), "a hook was read from the folder put in place of the store")
+    }
+
+    /// `c11 restore <file>` stages the file only into the store folder
+    /// checked, never into one put in its place right after the check.
+    func testRestoreStagesOnlyInTheFolderChecked() throws {
+        let socket = try FakeAppSocket(answers: [:])
+        defer { socket.stop() }
+        let snapshotId = "01KQ0CLISTAGESWAP00000001"
+        let file = home.appendingPathComponent("swap-export.json")
+        try Data("{\"snapshot_id\":\"\(snapshotId)\",\"plan\":{}}".utf8).write(to: file)
+        let swapHome = home.appendingPathComponent("stage-home", isDirectory: true)
+        let store = swapHome.appendingPathComponent(".c11-snapshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        XCTAssertEqual(chmod(store.path, 0o700), 0)
+        let checked = try swapAfterCheck(of: store, number: 1, home: swapHome, socket: socket, ["restore", file.path]).checked
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.path), [],
+                       "the snapshot was staged into the folder put in place of the store")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: checked.appendingPathComponent("\(snapshotId).json").path))
+    }
+
+    /// Runs the CLI, and once it has checked `folder` for the `number`th
+    /// time, moves that folder to `<folder>-checked` and makes a 0700 folder
+    /// in its place holding `planted`. Returns where the checked folder went,
+    /// and the run.
+    @discardableResult
+    private func swapAfterCheck(of folder: URL, number: Int, home swapHome: URL, socket: FakeAppSocket?,
+                                planting planted: [String: Data] = [:],
+                                _ args: [String]) throws -> (checked: URL, ran: (status: Int32, stdout: String, stderr: String)) {
+        let signals = home.appendingPathComponent("signals-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: signals, withIntermediateDirectories: true)
+        let cli = try launchCLI(args, home: swapHome,
+                                environment: ["C11_CLI_TEST_STORE_PAUSE": "\(folder.path)|\(signals.path)|\(number)"],
+                                socket: socket)
+        XCTAssertTrue(Self.within(seconds: 10) {
+            FileManager.default.fileExists(atPath: signals.appendingPathComponent("checked").path)
+        }, "the CLI never checked \(folder.path)")
+        let checked = URL(fileURLWithPath: folder.path + "-checked", isDirectory: true)
+        XCTAssertEqual(rename(folder.path, checked.path), 0)
+        XCTAssertEqual(mkdir(folder.path, 0o700), 0)
+        for (name, data) in planted { try PrivateFileWriter.write(data, to: folder.appendingPathComponent(name)) }
+        XCTAssertTrue(FileManager.default.createFile(atPath: signals.appendingPathComponent("go").path, contents: nil))
+        let ran = try cli.finish()
+        return (checked, (ran.status, ran.stdout, ran.stderr))
+    }
+
+    /// A `claude` that prints the `tmux` it would run.
+    private static func fakeClaude(in parent: URL) throws -> [String: String] {
+        let bin = parent.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let claude = bin.appendingPathComponent("claude")
+        try Data("#!/bin/sh\nprintf 'shim=%s\\n' \"$(command -v tmux)\"\n".utf8).write(to: claude)
+        XCTAssertEqual(chmod(claude.path, 0o755), 0)
+        return ["PATH": "\(bin.path):/usr/bin:/bin"]
+    }
+
+    /// `url` with every link resolved, `/private` kept, as a descriptor reports it.
+    private static func physical(_ url: URL) throws -> String {
+        guard let resolved = Darwin.realpath(url.path, nil) else { throw POSIXError(.ENOENT) }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    private struct LaunchedCLI {
+        let process: Process
+        let out: Pipe
+        let err: Pipe
+        let exited: DispatchSemaphore
+
+        func finish() throws -> (status: Int32, stdout: String, stderr: String) {
+            let stdout = out.fileHandleForReading.readDataToEndOfFile()
+            let stderr = err.fileHandleForReading.readDataToEndOfFile()
+            guard exited.wait(timeout: .now() + 15) == .success else {
+                process.terminate()
+                throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "c11 did not exit within 15 s"])
+            }
+            return (process.terminationStatus, String(decoding: stdout, as: UTF8.self), String(decoding: stderr, as: UTF8.self))
+        }
+    }
+
+    private func launchCLI(_ args: [String], stdin: String = "", home cliHome: URL? = nil,
+                           environment extra: [String: String] = [:], socket: FakeAppSocket?) throws -> LaunchedCLI {
+        let process = Process()
+        process.executableURL = try Self.bundledCLI()
+        process.arguments = ["--socket", socket?.path ?? "/tmp/c11-716-\(UUID().uuidString.prefix(8)).sock"] + args
+        var environment = ProcessInfo.processInfo.environment
+        for key in environment.keys where key.hasPrefix("C11_") || key.hasPrefix("CMUX_") || key.hasPrefix("CLAUDE") {
+            environment.removeValue(forKey: key)
+        }
+        let cliHome = cliHome ?? home!
+        environment["HOME"] = cliHome.path
+        environment["CFFIXED_USER_HOME"] = cliHome.path
+        environment["CMUX_SOCKET_PASSWORD"] = "c11-716-test-only"
+        environment.merge(extra) { _, new in new }
+        process.environment = environment
+        let out = Pipe(), err = Pipe(), input = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = input
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        try process.run()
+        input.fileHandleForWriting.write(Data(stdin.utf8))
+        try? input.fileHandleForWriting.close()
+        return LaunchedCLI(process: process, out: out, err: err, exited: exited)
+    }
+
+    /// A home folder inside `parent` whose `link` is the user's link to a
+    /// folder beside it with exactly `mode`.
+    private static func home(in parent: URL, _ name: String, linking link: String, to target: String,
+                             mode: mode_t) throws -> (home: URL, target: URL) {
+        let home = parent.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let folder = home.appendingPathComponent(target, isDirectory: true)
+        XCTAssertEqual(Darwin.mkdir(folder.path, mode), 0)
+        XCTAssertEqual(chmod(folder.path, mode), 0)
+        try FileManager.default.createSymbolicLink(atPath: home.appendingPathComponent(link).path, withDestinationPath: target)
+        return (home, folder)
+    }
+
+    private static func mode(_ url: URL) throws -> Int {
+        try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber).intValue
+    }
+
+    private static func within(seconds: Double, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            usleep(2_000)
+        }
+        return condition()
+    }
+
+    /// Whether `pid` has `file` open, by its device and inode.
+    private static func process(_ pid: pid_t, holdsOpen file: stat) -> Bool {
+        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard size > 0 else { return false }
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 8)
+        let filled = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        guard filled > 0 else { return false }
+        for fd in fds.prefix(Int(filled) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+            var info = vnode_fdinfowithpath()
+            let wanted = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, wanted) == wanted else { continue }
+            let found = info.pvip.vip_vi.vi_stat
+            if found.vst_dev == UInt32(bitPattern: file.st_dev), found.vst_ino == file.st_ino { return true }
+        }
+        return false
+    }
+}

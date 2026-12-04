@@ -1188,14 +1188,15 @@ Other local artifacts added in 1.0, all owner-only:
   folders `0700`, files `0600`, created `O_EXCL | O_NOFOLLOW`, removed when
   the panel closes). Nothing sweeps them, so a prompt whose panel is still
   open when c11 quits or crashes stays on disk
-  (`Sources/LaunchPromptStore.swift:4-7`, `:160-171`).
+  (`Sources/LaunchPromptStore.swift:4-7`, `:172-183`).
 - The messages page (section 4).
 
 Private storage modes (2.0, C11H-364):
 
 - c11's per-user folder (`$(getconf DARWIN_USER_TEMP_DIR)c11`, `0700`) holds
   non-release sockets, dev and debug logs, breadcrumbs and `wait-for`
-  channels. c11 writes shared `/tmp` names only through helpers that never
+  channels, and staged launch prompts when c11's Application Support folder
+  is on a volume that keeps no owners (see "Linked store folders"). c11 writes shared `/tmp` names only through helpers that never
   write through an entry another account owns.
 - At launch, c11 sets its store folders `~/.c11-snapshots`, `~/.cmuxterm` and
   `~/.c11` to `0700` when each exists and is a folder the operator owns. A
@@ -1376,8 +1377,8 @@ Sources/TerminalController.swift:2456-2483             (c11Only connection check
 Sources/HC/HCProcessAdmission.swift:447-490            (ownership walk against c11's own hc core)
 Sources/TerminalController.swift:2492                  (serveClientCommandLines; watch-stream login check :2530)
 Sources/TerminalController.swift:2627-2676             (serveCommandLines, newline framing)
-Sources/PrivateFileWriter.swift:59-102                 (store folders tightened to 0700 at launch)
-Sources/PrivateFileWriter.swift:382-400                (state save --out copy: 0600, non-empty folder refused)
+Sources/PrivateFileWriter.swift:63-85                  (store folders tightened to 0700 at launch)
+Sources/PrivateFileWriter.swift:963-975                (state save --out copy: 0600, non-empty folder refused)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/AppDelegate.swift:3907-3916                    (state save --out copy)
 Sources/Events/EventEmitter.swift:5-21                 (activity history policy keys and defaults)
@@ -1410,7 +1411,7 @@ c11Tests/SocketControlSafetyTests.swift                (SocketPasswordModeTests,
 
 ---
 
-## Linked store folders (C11-715)
+## Linked store folders (C11-715, C11-716)
 
 c11 keeps private stores in folders of its own: `~/.c11` (Claude hook
 state, and the shutdown markers, relaunch record and no-resume marker in
@@ -1418,11 +1419,25 @@ its `runtime` folder), `~/.c11-snapshots` (snapshots, snapshot sets and
 the CLI's restore staging), `~/.cmuxterm` (the tmux-compat store and the
 Claude teams `tmux` shim), and the `messages` and `remote-artifacts`
 folders in `Application Support/c11`. The operator may make any of them,
-or a folder inside one, a symlink. One rule decides every folder and link
-from a store's root down (`PrivateFileWriter.ensurePrivateStoreDirectory`):
+a folder inside one, or a folder above one, a symlink. One walk decides
+every folder and link from the home folder (the top of the disk, for a
+store outside it) down to the store (`PrivateFileWriter.openStoreFolder`):
 
-- Until the walk passes a link of the operator's, a real folder is c11's:
-  it must be the operator's, and a write sets it `0700`.
+- The walk holds each folder open and opens the next name in it with
+  `O_NOFOLLOW`, one name at a time. A link is opened as itself and
+  followed only after its owner is checked. Every write, read, listing and
+  removal that follows happens in the folder the walk holds (`openat`,
+  `renameat`, `unlinkat`, `fdopendir`), never by its path again, so a
+  folder moved or replaced after its check receives nothing and is never
+  read.
+- Above the store root, a link of root's (`/var`, `/tmp`, or one an
+  administrator made) is the system's layout and is followed, unless it
+  leads on through a link of the operator's. A link of the operator's
+  above the root, such as a linked `~/Library` or a moved Application
+  Support folder, is judged as a linked store folder is, below.
+- Until the walk passes a link of the operator's, a real folder from the
+  store root down is c11's: it must be the operator's, and a write sets it
+  `0700`.
 - The link c11's first-launch move from c11h makes at `~/.c11` or
   `~/.c11-snapshots` (`C11Identity.Legacy.adoptedStoreRoot`) is c11's
   too. The link must be the operator's and name exactly its sibling,
@@ -1439,69 +1454,98 @@ from a store's root down (`PrivateFileWriter.ensurePrivateStoreDirectory`):
   a link that other accounts can write to, a link that leads nowhere, and
   a file where a folder belongs.
 
-Store files are written `0600` through a temporary file opened
-`O_EXCL | O_NOFOLLOW` with an empty ACL and renamed into place, so a link
-at a file's name is replaced, never followed. The `tmux` shim is written
-the same way at `0700`, and the hook-state lock opens with `O_NOFOLLOW`
-after the same folder check. The artifact cache writes each hash-checked
-copy under a new name, sets it `0600` and renames it into place.
+Store files are written `0600` in the held folder through a temporary file
+opened `O_EXCL | O_NOFOLLOW` with an empty ACL and renamed into place there,
+so a link at a file's name is replaced, never followed. The `tmux` shim is
+written the same way at `0700`, and the hook-state lock opens with
+`O_NOFOLLOW` in the held folder. The artifact cache writes each
+hash-checked copy the same way, and the c11 CLI it holds for a Linux
+machine is hashed again as it is packed for that machine.
 
-Reads walk the same rule without creating or changing anything
-(`storeFolderIsReadable`). Store files are read as private files: regular
-files, never through a link at their name, the operator's, with no group
-or other write bit and no allow ACL. Cached artifacts must match their
-pinned hash instead. Under a refused folder c11 lists and restores no
-snapshot or set, treats the last shutdown as unclean, and neither reads
-nor clears the relaunch record, the no-resume marker, the tmux-compat
-store or a cached artifact. Claude hook state is read only after the
-folder check a write makes. When the no-resume marker cannot be written,
-a restart without resume passes `--c11-restart-no-resume` to the
-relaunched app instead.
+Reads walk the same rule without creating or changing anything. Store
+files are read in the held folder as private files: regular files, never
+through a link at their name, the operator's, with no group or other write
+bit and no allow ACL. Cached artifacts must match their pinned hash
+instead. Under a refused folder c11 lists and restores no snapshot or set,
+treats the last shutdown as unclean, and neither reads nor clears the
+relaunch record, the no-resume marker, the tmux-compat store or a cached
+artifact. Claude hook state is read only after the folder check a write
+makes. When the no-resume marker cannot be written, a restart without
+resume passes `--c11-restart-no-resume` to the relaunched app instead. A
+file c11 reads by path outside these stores
+(`PrivateFileWriter.readPrivateFile`) gets the full owner, mode and ACL
+check on every volume.
 
 Staged launch prompts (`Application Support/c11/runtime/launch-prompts`)
 follow the same rule through their own walk from the state root: the
 migration's link at `Application Support/c11` is c11's, any other link
 must pass the checks above, and `launch-prompts` is a real folder. Under
 the operator's link c11 never sets its mode and uses it only when it is
-already `0700` with no allow ACL.
+already `0700` with no allow ACL. An agent takes its prompt as its
+instructions and reads it by path, so a prompt gets the Claude teams
+shim's rule below: it is staged under the folder's path with every link
+resolved, and only when no other account can change that path and no
+folder on it is on a volume that keeps no owners. Otherwise prompts are
+staged in a `0700` `launch-prompts` folder in c11's per-user folder
+(`$(getconf DARWIN_USER_TEMP_DIR)c11`) instead.
 
-On a volume that keeps no owners, owner, mode and ACL mean nothing, and
-c11 sets the mode of no folder it reaches there through the operator's
-link.
+On a volume that keeps no owners, owner, mode and ACL mean nothing. c11
+sets the mode of no folder there and takes a store file there as it is. A
+link that sits on such a volume is trusted only when the walk ends on such
+a volume too, and c11 makes no folder past one that does not. Nothing c11
+would run as the operator is taken from such a volume:
+
+- The Claude teams `tmux` shim runs by its path, so c11 keeps it only in a
+  folder whose path no other account can change: every folder from `/`
+  down root's or the operator's, none open to other accounts unless sticky,
+  no allow ACL, and none on a volume that keeps no owners. That is
+  `~/.cmuxterm`'s, else `~/.c11`'s. With neither, `claude-teams` refuses
+  with a message.
+- tmux buffers, which c11 types into terminals, are kept in `~/.c11` when
+  `~/.cmuxterm` is on such a volume, and refused when both are.
+- A snapshot read from such a volume restores its layout with no command
+  typed, run or resumed, and the restore says so. Its panels also lose the
+  keys a later launch would resume an agent from (`terminal_type`,
+  `*.session_id`, `*.session_project_dir`).
 
 Evidence:
 
 ```
-Sources/PrivateFileWriter.swift:59-102                 (store roots; launch tightening follows only the migration's link)
-Sources/PrivateFileWriter.swift:129-197                (store walk: writes and reads)
-Sources/PrivateFileWriter.swift:199-248                (one step: c11's folder, migration link, user's link, refusal)
-Sources/PrivateFileWriter.swift:250-295                (linked folder: owner, no group/other write, no allow ACL)
-Sources/PrivateFileWriter.swift:297-334                (links on the way: operator's or root's)
-Sources/PrivateFileWriter.swift:352-366                (volumes that keep no owners)
-Sources/PrivateFileWriter.swift:439-519                (0600 file: O_EXCL | O_NOFOLLOW temporary file, rename)
-Sources/PrivateFileWriter.swift:521-567                (private file read)
-Sources/C11Identity.swift:444-490                      (the migration's own links)
+Sources/PrivateFileWriter.swift:63-85                  (store roots; launch tightening follows only the migration's link)
+Sources/PrivateFileWriter.swift:195-249                (the store walk: start folder, held result)
+Sources/PrivateFileWriter.swift:394-585                (the held folder: openat, renameat, fdopendir, unlinkat)
+Sources/PrivateFileWriter.swift:477-505                (a path no other account can change)
+Sources/PrivateFileWriter.swift:591-885                (one name at a time; links opened as themselves, judged, then followed)
+Sources/PrivateFileWriter.swift:847-851                (nothing made or changed past a link on a volume that keeps no owners)
+Sources/PrivateFileWriter.swift:922-941                (volumes that keep no owners)
+Sources/PrivateFileWriter.swift:1104-1114              (a read by path: the full check on every volume)
+Sources/C11Identity.swift:446-505                      (the migration's own links)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
-Sources/WorkspaceSnapshotStore.swift:69-84             (snapshot store: write and read walks)
-Sources/WorkspaceSnapshotStore.swift:275-332           (sets read, probed and listed behind the read walk)
-Sources/WorkspaceSnapshotStore.swift:430-465           (read by id behind the read walk, as a private file)
-Sources/WorkspaceSnapshotStore.swift:536-540           (listing behind the read walk)
-CLI/CMUXCLI+Snapshot.swift:316-321                     (CLI set probe)
-CLI/CMUXCLI+Snapshot.swift:404-414                     (CLI restore staging)
-CLI/CLIClaudeHookSession.swift:213-273                 (hook state: folder check, private read, O_NOFOLLOW lock)
-CLI/CMUXCLI+TmuxCompat.swift:576-595                   (tmux-compat store)
-CLI/CMUXCLI+ClaudeTeams.swift:182-209                  (Claude teams tmux shim, 0700)
-Sources/Conversation/ShutdownSentinel.swift:44-66      (marker folder, ~/.c11 as its store root)
-Sources/Conversation/ShutdownSentinel.swift:102-104    (refused folder reads as unclean)
-Sources/Relaunch/RelaunchNotice.swift:74-104           (relaunch record)
+Sources/WorkspaceSnapshotStore.swift:232-240           (snapshot write in the folder checked)
+Sources/WorkspaceSnapshotStore.swift:252-377           (sets written, read and listed in the folder checked)
+Sources/WorkspaceSnapshotStore.swift:457-481           (read by id; a store on a volume that keeps no owners withholds commands)
+Sources/WorkspaceSnapshotStore.swift:522-538           (listing in the folder checked)
+Sources/WorkspaceSnapshotConverter.swift:76-114        (withheld commands and agent resume keys left out; no restart registry)
+Sources/SocketHandlers/SnapshotHandlers.swift:311-314  (restore options and warning, single restore)
+Sources/SocketHandlers/SnapshotHandlers.swift:484-487  (restore options and warning, per set entry)
+CLI/CMUXCLI+Snapshot.swift:100-117                     (snapshot --out: read and removed in the folder checked)
+CLI/CMUXCLI+Snapshot.swift:326                         (CLI set probe)
+CLI/CMUXCLI+Snapshot.swift:404-423                     (CLI restore staging)
+CLI/CLIClaudeHookSession.swift:216-269                 (hook state: folder checked, lock and file in it)
+CLI/CMUXCLI+TmuxCompat.swift:577-611                   (tmux-compat store: never on a volume that keeps no owners)
+CLI/CMUXCLI+ClaudeTeams.swift:182-208                  (Claude teams tmux shim: a folder whose path no other account can change)
+Sources/Conversation/ShutdownSentinel.swift:50-68      (marker folder, ~/.c11 as its store root)
+Sources/Conversation/ShutdownSentinel.swift:93-123     (refused folder reads as unclean)
+Sources/Relaunch/RelaunchNotice.swift:77-110           (relaunch record)
 Sources/AppDelegate.swift:3965-3975                    (no-resume marker, else the relaunch argument)
 Sources/AppDelegate.swift:3991-4006                    (--c11-restart-no-resume)
 Sources/AppDelegate.swift:4139-4168                    (marker read only from an allowed folder)
-Sources/LaunchPromptStore.swift:192-228                (launch-prompts folder under a link: 0700 required, never set)
-Sources/LaunchPromptStore.swift:265-325                (launch prompts' walk from the state root)
-Sources/Messages/MessagesPageWriter.swift:394-403      (messages folder by the store rule, 0600 page)
-Sources/HC/HCRemoteArtifacts.swift:147-154             (refused cache neither read nor cleared)
-Sources/HC/HCRemoteArtifacts.swift:187-213             (cache folder by the store rule, 0600 copy, rename)
+Sources/LaunchPromptStore.swift:76-79                  (launch prompts' per-user folder)
+Sources/LaunchPromptStore.swift:204-258                (launch prompts' walk; staged only under a path no other account can change)
+Sources/Messages/MessagesPageWriter.swift:394-407      (messages folder by the store rule, 0600 page)
+Sources/HC/HCRemoteArtifacts.swift:148-191             (cache read and cleared in the folder checked)
+Sources/HC/HCRemoteArtifacts.swift:194-213             (hash-checked copy written in the folder checked)
+Sources/HC/HCMachineSetup.swift:638-697                (the Linux CLI read as a plain file and hashed again as it is packed)
 ```
 
 ---

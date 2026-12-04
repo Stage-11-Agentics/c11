@@ -41,12 +41,20 @@ enum ShutdownSentinel {
             .appendingPathComponent("runtime", isDirectory: true)
     }
 
-    /// Makes the sentinel folder (`~/.c11/runtime`) by the store rule, with
+    /// Opens the sentinel folder (`~/.c11/runtime`) by the store rule, with
     /// its parent (`~/.c11`) as the store root (C11-715): through the user's
     /// link only to a folder only they can write to, whose mode c11 leaves
-    /// alone, and 0700 wherever c11 owns it.
-    static func prepareDirectory(_ directory: URL) throws {
-        try PrivateFileWriter.ensurePrivateStoreDirectory(at: directory, storeRoot: storeRoot(for: directory))
+    /// alone, and 0700 wherever c11 owns it. Markers are written and removed
+    /// through the folder it returns, never by path (C11-716).
+    @discardableResult
+    static func prepareDirectory(_ directory: URL) throws -> PrivateFileWriter.StoreFolder {
+        try PrivateFileWriter.storeFolderForWriting(directory, storeRoot: storeRoot(for: directory))
+    }
+
+    /// The sentinel folder for reading markers, by the same rule: nil when it
+    /// does not exist, and a refusal when it is a folder c11 would not write to.
+    static func openDirectoryForReading(_ directory: URL) throws -> PrivateFileWriter.StoreFolder? {
+        try PrivateFileWriter.openStoreFolder(directory, storeRoot: storeRoot(for: directory), access: .read)
     }
 
     /// `~/.c11` for a `.c11/runtime` folder, so a link at `~/.c11` is judged;
@@ -57,12 +65,6 @@ enum ShutdownSentinel {
         guard directory.lastPathComponent == "runtime",
               parent.lastPathComponent == C11Identity.runtimeDirectoryName else { return directory }
         return parent
-    }
-
-    /// Whether markers in `directory` may be trusted: by the same rule, so a
-    /// marker in a folder another account can write never decides a restore.
-    static func directoryIsReadable(_ directory: URL) -> Bool {
-        PrivateFileWriter.storeFolderIsReadable(directory, storeRoot: storeRoot(for: directory))
     }
 
     /// Resolve the dirty sentinel URL for a given bundle id.
@@ -92,7 +94,7 @@ enum ShutdownSentinel {
         bundleId: String,
         directory: URL? = nil,
         fileManager: FileManager = .default,
-        readData: (URL) throws -> Data = { try PrivateFileWriter.readPrivateFile(at: $0, maxBytes: 4096) }
+        readData: ((URL) throws -> Data)? = nil
     ) -> PriorShutdown {
         guard let dir = directory ?? defaultDirectory(),
               let cleanURL = cleanURL(bundleId: bundleId, directory: dir),
@@ -100,10 +102,14 @@ enum ShutdownSentinel {
             return .missing
         }
         // Fails closed (a dirty restore) rather than trust a marker another
-        // account could have put there (C11-715).
-        guard directoryIsReadable(dir) else { return .unreadable }
-        let clean = readMarker(cleanURL, fileManager: fileManager, readData: readData)
-        let dirty = readMarker(dirtyURL, fileManager: fileManager, readData: readData)
+        // account could have put there (C11-715). Markers are read from the
+        // folder checked (C11-716).
+        let opened: PrivateFileWriter.StoreFolder?
+        do { opened = try openDirectoryForReading(dir) } catch { return .unreadable }
+        guard let folder = opened else { return .missing }
+        let read = readData ?? { try folder.read(named: $0.lastPathComponent, maxBytes: 4096) }
+        let clean = readMarker(cleanURL, in: folder, readData: read)
+        let dirty = readMarker(dirtyURL, in: folder, readData: read)
 
         // A valid clean marker wins the intentional two-marker promotion
         // window. Invalid or unreadable clean data cannot mask dirty.
@@ -143,16 +149,15 @@ enum ShutdownSentinel {
             return false
         }
         do {
-            try prepareDirectory(dir)
+            let folder = try prepareDirectory(dir)
             // Remove any stale clean sentinel from a prior session so the
             // next-launch read distinguishes "this run is in flight" from
             // "this run terminated cleanly."
-            if let cleanURL = cleanURL(bundleId: bundleId, directory: dir),
-               fileManager.fileExists(atPath: cleanURL.path) {
-                try? fileManager.removeItem(at: cleanURL)
+            if let cleanURL = cleanURL(bundleId: bundleId, directory: dir) {
+                folder.remove(named: cleanURL.lastPathComponent)
             }
             let payload = "\(at.timeIntervalSince1970)\n"
-            try PrivateFileWriter.write(Data(payload.utf8), to: url)
+            try folder.write(Data(payload.utf8), named: url.lastPathComponent)
             return true
         } catch {
             return false
@@ -175,16 +180,15 @@ enum ShutdownSentinel {
             return false
         }
         do {
-            try prepareDirectory(dir)
+            let folder = try prepareDirectory(dir)
             let payload = "\(at.timeIntervalSince1970)\n"
-            try PrivateFileWriter.write(Data(payload.utf8), to: cleanURL)
+            try folder.write(Data(payload.utf8), named: cleanURL.lastPathComponent)
             // Remove the dirty marker last so a partially-completed
             // promote (interrupted between writeClean and removeDirty)
             // still classifies as a clean shutdown on next launch (the
             // read prefers `.clean` when present).
-            if let dirtyURL = dirtyURL(bundleId: bundleId, directory: dir),
-               fileManager.fileExists(atPath: dirtyURL.path) {
-                try? fileManager.removeItem(at: dirtyURL)
+            if let dirtyURL = dirtyURL(bundleId: bundleId, directory: dir) {
+                folder.remove(named: dirtyURL.lastPathComponent)
             }
             return true
         } catch {
@@ -214,10 +218,10 @@ enum ShutdownSentinel {
 
     private static func readMarker(
         _ url: URL,
-        fileManager: FileManager,
+        in folder: PrivateFileWriter.StoreFolder,
         readData: (URL) throws -> Data
     ) -> MarkerState {
-        guard fileManager.fileExists(atPath: url.path) else { return .missing }
+        guard folder.contains(url.lastPathComponent) else { return .missing }
         let data: Data
         do {
             data = try readData(url)

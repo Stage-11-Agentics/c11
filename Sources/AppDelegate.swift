@@ -3969,8 +3969,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // link. When that folder is refused, the relaunch carries the
             // operator's intent itself.
             let marked = Self.restartNoResumeSentinelURL(bundleId: bundleId).map { url in
-                (try? ShutdownSentinel.prepareDirectory(url.deletingLastPathComponent())) != nil
-                    && (try? PrivateFileWriter.write(Data("1\n".utf8), to: url)) != nil
+                (try? ShutdownSentinel.prepareDirectory(url.deletingLastPathComponent())
+                    .write(Data("1\n".utf8), named: url.lastPathComponent)) != nil
             } ?? false
             noResumeByArgument = !marked
         }
@@ -4153,10 +4153,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         // Resolve the one-shot policy before any slow work. The shared
         // decision engine applies it to every panel whatever the audit does.
-        // A marker in a folder c11 would not write to (C11-715) decides nothing.
-        let noResumeURL = Self.restartNoResumeSentinelURL().flatMap {
-            ShutdownSentinel.directoryIsReadable($0.deletingLastPathComponent()) ? $0 : nil
+        // A marker in a folder c11 would not write to (C11-715) decides
+        // nothing; it is looked for and removed in the folder checked (C11-716).
+        let noResumeName = Self.restartNoResumeSentinelURL()?.lastPathComponent
+        let noResumeFolder = Self.restartNoResumeSentinelURL().flatMap {
+            try? ShutdownSentinel.openDirectoryForReading($0.deletingLastPathComponent())
         }
+        let noResumeMarked = noResumeName.map { noResumeFolder?.contains($0) == true } ?? false
         // C11H-38: resume is the default and nothing is asked. Option held
         // (or "On launch" = ask) offers the choice for ended conversations;
         // "Start fresh" (Option and Shift) restores nothing and sends running
@@ -4177,11 +4180,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if case .startFresh = decision { noResumeForLaunch = true }
         let explicitNoResume = noResumeForLaunch
             || CommandLine.arguments.contains(Self.restartNoResumeArgument)
-            || (noResumeURL.map {
-            FileManager.default.fileExists(atPath: $0.path)
-        } ?? false)
-        if let noResumeURL, FileManager.default.fileExists(atPath: noResumeURL.path) {
-            try? FileManager.default.removeItem(at: noResumeURL)
+            || noResumeMarked
+        if noResumeMarked, let noResumeName {
+            noResumeFolder?.remove(named: noResumeName)
         }
         let mode = ShutdownSentinel.resolveRecoveryMode(
             explicitNoResume: explicitNoResume,

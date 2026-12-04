@@ -56035,6 +56035,53 @@
         }
       }
     },
+    "cli.claudeTeams.shimFolderUntrusted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refusing to run the Claude teams tmux helper from ~/.cmuxterm or %@: another account could change those folders, or their disk keeps no owners."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude teams の tmux ヘルパーは、~/.cmuxterm または %@ からは実行しません。別のアカウントがこれらのフォルダを変更できるか、ディスクが所有者を保持していないためです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude teams tmux 도우미를 ~/.cmuxterm 또는 %@에서 실행하지 않습니다. 다른 계정이 이 폴더를 변경할 수 있거나 해당 디스크가 소유자를 저장하지 않기 때문입니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отказ от запуска вспомогательной программы tmux для Claude teams из ~/.cmuxterm или %@: другая учётная запись может изменить эти папки, либо их диск не хранит владельцев."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відмовляюся запускати допоміжну програму tmux для Claude teams із ~/.cmuxterm або %@: інший обліковий запис може змінити ці теки, або їхній диск не зберігає власників."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝从 ~/.cmuxterm 或 %@ 运行 Claude teams 的 tmux 辅助程序：其他账户可能会更改这些文件夹，或者它们所在的磁盘不记录所有者。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒絕從 ~/.cmuxterm 或 %@ 執行 Claude teams 的 tmux 輔助程式：其他帳號可能會變更這些資料夾，或者它們所在的磁碟不記錄擁有者。"
+          }
+        }
+      }
+    },
     "cli.close.panel.expectTitleMismatch": {
       "extractionState": "manual",
       "localizations": {
@@ -56360,6 +56407,53 @@
           "stringUnit": {
             "state": "translated",
             "value": "close-window --window self:c11 未回報呼叫端所在工作區的視窗。"
+          }
+        }
+      }
+    },
+    "cli.tmuxCompat.storeFolderUntrusted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refusing to keep tmux buffers in ~/.cmuxterm or ~/.c11: their disk keeps no owners, so another account could change what c11 types into a terminal."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux バッファは ~/.cmuxterm にも ~/.c11 にも保存しません。これらのディスクは所有者を保持しないため、別のアカウントが c11 がターミナルに入力する内容を変更できてしまいます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux 버퍼를 ~/.cmuxterm 또는 ~/.c11에 보관하지 않습니다. 해당 디스크는 소유자를 저장하지 않으므로 다른 계정이 c11이 터미널에 입력하는 내용을 변경할 수 있습니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отказ от хранения буферов tmux в ~/.cmuxterm или ~/.c11: их диск не хранит владельцев, поэтому другая учётная запись могла бы изменить то, что c11 вводит в терминал."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відмовляюся зберігати буфери tmux у ~/.cmuxterm або ~/.c11: їхній диск не зберігає власників, тож інший обліковий запис міг би змінити те, що c11 вводить у термінал."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝将 tmux 缓冲区保存在 ~/.cmuxterm 或 ~/.c11 中：它们所在的磁盘不记录所有者，其他账户可能会更改 c11 向终端输入的内容。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒絕將 tmux 緩衝區保存在 ~/.cmuxterm 或 ~/.c11 中：它們所在的磁碟不記錄擁有者，其他帳號可能會變更 c11 向終端機輸入的內容。"
           }
         }
       }

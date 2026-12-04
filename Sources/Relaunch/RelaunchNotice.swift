@@ -76,13 +76,13 @@ enum RelaunchRecordStore {
     @discardableResult
     static func write(_ record: RelaunchRecord, to url: URL, fileManager: FileManager = .default) -> Bool {
         do {
-            // The sentinel folder's rule (C11-715); the record is 0600 and
-            // never written through a link.
-            try ShutdownSentinel.prepareDirectory(url.deletingLastPathComponent())
+            // The sentinel folder's rule (C11-715); the record is 0600, never
+            // written through a link, and lands in the folder checked (C11-716).
+            let folder = try ShutdownSentinel.prepareDirectory(url.deletingLastPathComponent())
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(record)
-            try PrivateFileWriter.write(data, to: url)
+            try folder.write(data, named: url.lastPathComponent)
             return true
         } catch {
             return false
@@ -97,10 +97,11 @@ enum RelaunchRecordStore {
         priorShutdown: ShutdownSentinel.PriorShutdown,
         fileManager: FileManager = .default
     ) -> RelaunchRecord? {
-        guard ShutdownSentinel.directoryIsReadable(url.deletingLastPathComponent()),
-              fileManager.fileExists(atPath: url.path) else { return nil }
-        let data = try? PrivateFileWriter.readPrivateFile(at: url, maxBytes: 1 << 20)
-        try? fileManager.removeItem(at: url)
+        let name = url.lastPathComponent
+        guard let folder = try? ShutdownSentinel.openDirectoryForReading(url.deletingLastPathComponent()),
+              folder.contains(name) else { return nil }
+        let data = try? folder.read(named: name, maxBytes: 1 << 20)
+        folder.remove(named: name)
         guard let data,
               let record = try? JSONDecoder().decode(RelaunchRecord.self, from: data) else {
             return nil

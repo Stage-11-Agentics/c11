@@ -147,15 +147,21 @@ struct HCRemoteArtifactStore: Sendable {
     /// when it was missing or did not hash to the pin.
     func resolve(_ artifact: HCRemoteArtifact, importDirectory: URL? = nil) -> Result<URL, HCRemoteArtifactError> {
         let cached = cachedURL(artifact)
-        // A cache c11 would not write to (C11-715) is neither read nor cleared.
-        guard PrivateFileWriter.storeFolderIsReadable(cached.deletingLastPathComponent(), storeRoot: cacheRoot) else {
+        // A cache c11 would not write to (C11-715) is neither read nor
+        // cleared; one it would is read and cleared through the folder it
+        // checked (C11-716).
+        let folder: PrivateFileWriter.StoreFolder?
+        do {
+            folder = try PrivateFileWriter.openStoreFolder(cached.deletingLastPathComponent(), storeRoot: cacheRoot, access: .read)
+        } catch {
             return .failure(.cacheFailed(name: artifact.name,
                                          reason: PrivateFileWriter.DirectoryError.unsafeLinkedFolder(cacheRoot.path).description))
         }
-        if let bytes = Self.regularFile(cached), Self.sha256(bytes) == artifact.sha256 { return .success(cached) }
-        if FileManager.default.fileExists(atPath: cached.path) || Self.isSymlink(cached) {
+        if let folder {
+            if let bytes = try? folder.read(named: artifact.name, maxBytes: Self.maximumBytes),
+               Self.sha256(bytes) == artifact.sha256 { return .success(cached) }
             // Partial, tampered or not a plain file: never used, replaced.
-            try? FileManager.default.removeItem(at: cached)
+            if folder.contains(artifact.name) { folder.remove(named: artifact.name) }
         }
         if let importDirectory {
             // A folder the operator named is the only source: no match is a
@@ -187,27 +193,20 @@ struct HCRemoteArtifactStore: Sendable {
     /// Writes bytes already checked against the pin, then reads them back.
     private func store(_ bytes: Data, for artifact: HCRemoteArtifact) -> Result<URL, HCRemoteArtifactError> {
         let cached = cachedURL(artifact)
-        let folder = cached.deletingLastPathComponent()
-        let manager = FileManager.default
+        let folder: PrivateFileWriter.StoreFolder
         do {
             // The store rule (C11-715): 0700 where the cache is c11's folder;
             // through the user's link only to a folder only they can write
-            // to, whose mode c11 leaves alone.
-            try PrivateFileWriter.ensurePrivateStoreDirectory(at: folder, storeRoot: cacheRoot)
-            let partial = folder.appendingPathComponent(".\(artifact.name).\(UUID().uuidString)")
-            try bytes.write(to: partial, options: [.withoutOverwriting])
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partial.path)
-            // One rename(2) replaces the target atomically, so a concurrent
-            // resolve of the same artifact never finds it missing or in the way.
-            if rename(partial.path, cached.path) != 0 {
-                let reason = String(cString: strerror(errno))
-                try? manager.removeItem(at: partial)
-                return .failure(.cacheFailed(name: artifact.name, reason: reason))
-            }
+            // to, whose mode c11 leaves alone. The file is 0600 and lands in
+            // the folder checked by one renameat(2), so a concurrent resolve
+            // of the same artifact never finds it missing or in the way (C11-716).
+            folder = try PrivateFileWriter.storeFolderForWriting(cached.deletingLastPathComponent(), storeRoot: cacheRoot)
+            try folder.write(bytes, named: artifact.name)
         } catch {
             return .failure(.cacheFailed(name: artifact.name, reason: error.localizedDescription))
         }
-        guard let back = Self.regularFile(cached), Self.sha256(back) == artifact.sha256 else {
+        guard let back = try? folder.read(named: artifact.name, maxBytes: Self.maximumBytes),
+              Self.sha256(back) == artifact.sha256 else {
             return .failure(.cacheFailed(name: artifact.name, reason: "the cached copy did not read back"))
         }
         return .success(cached)

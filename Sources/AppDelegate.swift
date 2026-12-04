@@ -3608,6 +3608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             crumbData["seconds_since_background"] = Int(Date().timeIntervalSince(backgroundedAt))
         }
         lastBackgroundedAt = nil
+        staysBehindUntilActivated = false
         sentryBreadcrumb("app.didBecomeActive", category: "lifecycle", data: crumbData)
         if TelemetrySettings.enabledForCurrentLaunch && !isRunningUnderXCTestCached {
             PostHogAnalytics.shared.trackActive(reason: "didBecomeActive")
@@ -3992,6 +3993,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// our process group so it survives our termination.
     /// Passed to a relaunch whose no-resume marker could not be written.
     static let restartNoResumeArgument = "--c11-restart-no-resume"
+    /// Passed to a relaunch `app.restart` made while another app was in
+    /// front (C11-724): windows c11 makes before the operator next brings it
+    /// forward come up behind that app.
+    static let restartBehindArgument = "--c11-restart-behind"
+    /// True from such a relaunch until c11 first becomes active.
+    private(set) var staysBehindUntilActivated = ProcessInfo.processInfo.arguments.contains(AppDelegate.restartBehindArgument)
 
     private func scheduleSelfRelaunchAfterExit(noResume: Bool = false, inBackground: Bool = false) {
         let helper = Process()
@@ -4011,9 +4018,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Single-quote the bundle path for the shell; bundle paths never
         // contain single quotes in practice, but quote defensively.
         let quoted = "'" + bundlePath.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let arguments = (inBackground ? [restartBehindArgument] : []) + (noResume ? [restartNoResumeArgument] : [])
         return "while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n"
             + (inBackground ? " -g" : "") + " \(quoted)"
-            + (noResume ? " --args \(restartNoResumeArgument)" : "")
+            + (arguments.isEmpty ? "" : " --args " + arguments.joined(separator: " "))
     }
 
     func configure(workspaceManager: WorkspaceManager, notificationStore: TerminalNotificationStore, sidebarState: SidebarState) {
@@ -8877,6 +8885,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if TerminalController.socketCommandAllowsInAppFocusMutations() {
                 setActiveMainWindow(window)
             }
+        } else if staysBehindUntilActivated {
+            // C11-724: restored by a restart asked for from behind another app.
+            window.orderFront(nil)
+            setActiveMainWindow(window)
         } else {
             window.makeKeyAndOrderFront(nil)
             setActiveMainWindow(window)
@@ -15547,6 +15559,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 )
             )
         }
+    }
+
+    /// c11's frontmost visible main window, whether or not c11 is active.
+    func frontmostMainWindow() -> NSWindow? {
+        NSApp.orderedWindows.first { $0.isVisible && isMainTerminalWindow($0) }
     }
 
     private func isMainTerminalWindow(_ window: NSWindow) -> Bool {

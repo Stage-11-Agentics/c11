@@ -1239,7 +1239,8 @@ final class SocketWindowOpenTests: XCTestCase {
     func testARestartFromBehindAnotherAppComesBackBehindIt() {
         let behind = AppDelegate.selfRelaunchScript(pid: 4242, bundlePath: "/Applications/c11.app",
                                                     noResume: true, inBackground: true)
-        XCTAssertTrue(behind.hasSuffix("/usr/bin/open -n -g '/Applications/c11.app' --args \(AppDelegate.restartNoResumeArgument)"), behind)
+        XCTAssertTrue(behind.hasSuffix("/usr/bin/open -n -g '/Applications/c11.app' --args "
+                                       + "\(AppDelegate.restartBehindArgument) \(AppDelegate.restartNoResumeArgument)"), behind)
         XCTAssertTrue(behind.hasPrefix("while kill -0 4242 2>/dev/null; do sleep 0.1; done; "), behind)
         let front = AppDelegate.selfRelaunchScript(pid: 4242, bundlePath: "/Applications/c11.app",
                                                    noResume: false, inBackground: false)

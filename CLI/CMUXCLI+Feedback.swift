@@ -38,16 +38,11 @@ extension CMUXCLI {
         defer { client.close() }
 
         if emailOpt == nil && bodyOpt == nil && imagePaths.isEmpty {
-            // The composer opens in the caller's workspace window, or the key
-            // window; a socket request never brings c11 forward (C11-724).
-            var params: [String: Any] = [:]
-            let env = ProcessInfo.processInfo.environment
-            if let workspaceId = (env["C11_WORKSPACE_ID"] ?? env["CMUX_WORKSPACE_ID"])?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-               !workspaceId.isEmpty {
-                params["workspace_id"] = workspaceId
-            }
-            let response = try client.sendV2(method: "feedback.open", params: params)
+            // The composer opens in the window of the caller's own panel
+            // (attributed by `sendV2`, and followed wherever the panel moved),
+            // else c11's frontmost window; a socket request never brings c11
+            // forward (C11-724).
+            let response = try client.sendV2(method: "feedback.open", params: [:])
             if jsonOutput {
                 print(jsonString(response))
             } else {

@@ -3421,7 +3421,7 @@ final class BrowserPanel: Panel, ObservableObject {
             }
         }
         webView.onContextMenuOpenLinkInNewPanel = { [weak self] url in
-            self?.openLinkInNewPanel(url: url)
+            self?.openLinkInNewPanel(url: url, fromOperatorMenu: true)
         }
         webView.onShowSurfaceManifest = { [weak self] in
             guard let self else { return }
@@ -3478,9 +3478,14 @@ final class BrowserPanel: Panel, ObservableObject {
     }
     /// Whether the page is on screen. A seam: tests have no screen.
     var pageIsOnScreen: @MainActor (NSView) -> Bool = { browserWebViewIsOnScreen($0) }
+    /// C11-725: whether the page holds keyboard focus in the key window now.
+    /// A panel or window the page opens takes focus only then, so a page
+    /// cannot take keys the operator is typing elsewhere. A seam for tests.
+    var pageHoldsOperatorFocus: @MainActor (NSView) -> Bool = { browserWebViewHasOperatorFocus($0) }
 #if DEBUG
-    /// Test seam: takes each new panel this panel would open, in its place.
-    var newPanelOpenedForTesting: ((URL) -> Void)?
+    /// Test seam: takes each new panel this panel would open (and whether it
+    /// would take focus), in its place.
+    var newPanelOpenedForTesting: ((URL, Bool) -> Void)?
 #endif
 
     func noteLocalBrowserCommand() { lastLocalBrowserCommandAt = Date() }
@@ -3737,7 +3742,8 @@ final class BrowserPanel: Panel, ObservableObject {
             // instead, like its new-panel links, through the guard.
             // C11H-377: no show viewer opens a window, local or linked.
             guard let self, self.showViewer == nil else { return nil }
-            return self.createFloatingPopup(configuration: configuration, windowFeatures: windowFeatures)
+            return self.createFloatingPopup(configuration: configuration, windowFeatures: windowFeatures,
+                                            takesKey: self.pageHoldsOperatorFocus(self.webView))
         }
         browserUIDelegate.requestExternalOpen = { [weak self] url, origin, userClick, requestingWebView in
             self?.requestExternalOpen(url, origin: origin, userClick: userClick, from: requestingWebView)
@@ -4637,12 +4643,14 @@ final class BrowserPanel: Panel, ObservableObject {
 
     func createFloatingPopup(
         configuration: WKWebViewConfiguration,
-        windowFeatures: WKWindowFeatures
+        windowFeatures: WKWindowFeatures,
+        takesKey: Bool = true
     ) -> WKWebView? {
         let controller = BrowserPopupWindowController(
             configuration: configuration,
             windowFeatures: windowFeatures,
-            openerPanel: self
+            openerPanel: self,
+            takesKey: takesKey
         )
         popupControllers.append(controller)
         return controller.webView
@@ -4962,7 +4970,7 @@ final class BrowserPanel: Panel, ObservableObject {
         // one the operator typed opens in front; an agent's, a layout's or a
         // restored panel's opens behind the front app.
         if browserShouldOpenURLExternally(url) {
-            let opened = recordTypedNavigation
+            let opened = recordTypedNavigation && !TerminalController.shouldSuppressSocketCommandActivation()
                 ? BrowserExternalOpenGate.systemOpen(url)
                 : BrowserExternalOpenGate.systemOpenInBackground(url)
             if !opened {
@@ -5645,12 +5653,14 @@ extension BrowserPanel {
         _ url: URL,
         origin: BrowserExternalOpenOrigin,
         userClick: Bool,
+        operatorChose: Bool = false,
         from requestingWebView: WKWebView
     ) -> BrowserExternalOpenGate.Outcome {
         externalOpenGate.request(
             url,
             origin: origin,
             userClick: userClick,
+            operatorChose: operatorChose,
             host: .webView(
                 requestingWebView,
                 noticePresenter: externalOpenNoticePresenter,
@@ -5675,7 +5685,12 @@ extension BrowserPanel {
     }
 
     /// Open a link in a new browser surface in the same pane
-    func openLinkInNewPanel(url: URL, bypassInsecureHTTPHostOnce: String? = nil) {
+    /// `fromOperatorMenu` is true only for the operator's Open Link in New
+    /// Panel; a page's own links reach the app-link gate before this.
+    /// `takesFocus` nil means: only when the operator chose it from the menu
+    /// or this panel's page holds keyboard focus now (C11-725).
+    func openLinkInNewPanel(url: URL, bypassInsecureHTTPHostOnce: String? = nil, fromOperatorMenu: Bool = false,
+                            takesFocus: Bool? = nil) {
 #if DEBUG
         dlog(
             "browser.newTab.open.begin panel=\(id.uuidString.prefix(5)) " +
@@ -5697,7 +5712,8 @@ extension BrowserPanel {
         }
         // A page's app link never becomes a new panel's trusted initial load.
         if browserShouldOpenURLExternally(url) {
-            requestExternalOpen(url, origin: BrowserExternalOpenOrigin(pageURL: webView.url), userClick: true, from: webView)
+            requestExternalOpen(url, origin: BrowserExternalOpenOrigin(pageURL: webView.url), userClick: true,
+                                operatorChose: fromOperatorMenu, from: webView)
             return
         }
         // C11H-228: a link a viewer opens "in a new panel" (target=_blank,
@@ -5713,9 +5729,10 @@ extension BrowserPanel {
             _ = navigate(to: url)
             return
         }
+        let focusNewPanel = takesFocus ?? (fromOperatorMenu || pageHoldsOperatorFocus(webView))
 #if DEBUG
         if let newPanelOpenedForTesting {
-            newPanelOpenedForTesting(url)
+            newPanelOpenedForTesting(url, focusNewPanel)
             return
         }
 #endif
@@ -5743,7 +5760,7 @@ extension BrowserPanel {
         workspace.newBrowserSurface(
             inPane: paneId,
             url: url,
-            focus: true,
+            focus: focusNewPanel,
             preferredProfileID: profileID,
             bypassInsecureHTTPHostOnce: bypassInsecureHTTPHostOnce
         )

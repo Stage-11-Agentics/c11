@@ -309,7 +309,7 @@ Dotted v2 methods, grouped by domain. Method names are stable identifiers; argum
 
 ### Feedback (`feedback.*`) — 2
 
-- `feedback.open` (`window_id` or `workspace_id`, else the key window; a named one that resolves to nothing is `not_found`; never activates c11, and `activate` is ignored)
+- `feedback.open` (`window_id` or `workspace_id`, else the window of the caller's own panel (`caller_panel_id`, which the CLI sends), else c11's frontmost window; a named window or workspace that resolves to nothing is `not_found`; never activates c11, and `activate` is ignored)
 - `feedback.submit`
 
 ### Sidebar (`sidebar.*`) — 1

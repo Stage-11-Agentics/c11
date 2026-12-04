@@ -359,7 +359,11 @@ selected workspace, so it is gated on native operator input:
   only for a terminal whose program runs on this Mac: in a linked machine's
   terminal or a `c11 ssh` session a plain click on a `c11:` link is a click
   on text, and only a Cmd-click, which previews the true destination first,
-  follows it. A terminal c11 cannot place counts as another machine's. The
+  follows it. A terminal that has run a `c11 ssh` session keeps that mark
+  after the session ends and wherever its panel moves, and a terminal c11
+  cannot place counts as another machine's. c11 cannot see a plain `ssh`,
+  `docker exec` or similar started inside a local terminal; there a plain
+  click still follows, under the navigation-only grant below. The
   click still grants navigation only (next bullets): it selects an existing
   panel or workspace that resolves in live inventory, nothing else, and
   every activation is logged.
@@ -476,7 +480,10 @@ popups, decides:
   reports a page's own `click()` as a link activation, so the navigation type
   never counts as input. A refused one opens nothing, shows the pop-up
   notice, and raises no plain-HTTP prompt. The operator's own click,
-  Cmd-click or middle-click opens as before. A `mailto:` link opens without
+  Cmd-click or middle-click opens as before. A panel or popup window a page
+  opens takes focus only while that page holds the keyboard in the key
+  window (or the operator chose Open Link in New Panel); otherwise it opens
+  without taking keys the operator is typing elsewhere. A `mailto:` link opens without
   a prompt only right after the operator's input on the page; otherwise it
   asks like any other app link. The plain-HTTP prompt a page can raise
   answers Cancel to Return and Escape; its other buttons need a click.

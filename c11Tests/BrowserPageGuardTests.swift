@@ -626,6 +626,31 @@ final class BrowserPageGuardTests: XCTestCase {
         XCTAssertEqual(escape?.action, #selector(NSButton.performClick(_:)))
     }
 
+    /// A page the operator touched and then left opens its new panel without
+    /// taking focus, so keys typed elsewhere stay there (C11-725).
+    @MainActor
+    func testANewPanelTakesFocusOnlyWhileThePageHoldsIt() throws {
+        let (panel, webView, _, _) = try newWindowLinkPage()
+        defer { panel.close() }
+        var focusFlags: [Bool] = []
+        panel.newPanelOpenedForTesting = { _, focus in focusFlags.append(focus) }
+        var pageFocused = false
+        panel.pageHoldsOperatorFocus = { _ in pageFocused }
+        webView.mouseDown(with: try mouseEvent(.leftMouseDown))
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { focusFlags.count == 1 }, "the link did not open")
+        XCTAssertEqual(focusFlags, [false], "a page the operator left took focus")
+        pageFocused = true
+        webView.mouseDown(with: try mouseEvent(.leftMouseDown))
+        clickTheLink(in: webView)
+        XCTAssertTrue(spin { focusFlags.count == 2 }, "the link did not open")
+        XCTAssertEqual(focusFlags, [false, true])
+        panel.openLinkInNewPanel(url: Self.newWindowTarget, fromOperatorMenu: true)
+        pageFocused = false
+        panel.openLinkInNewPanel(url: Self.newWindowTarget, fromOperatorMenu: true)
+        XCTAssertEqual(focusFlags, [false, true, true, true], "the operator's menu choice did not take focus")
+    }
+
     /// A mail link opens without asking only right after the operator's own
     /// input on the page; a page that opens one on its own asks first.
     @MainActor
@@ -655,6 +680,14 @@ final class BrowserPageGuardTests: XCTestCase {
         input = true
         XCTAssertEqual(fresh.request(mail, origin: page, userClick: false, host: host), .openedDirect)
         XCTAssertEqual(opened, [mail])
+
+        // The operator's Open Link in New Panel is input of its own, though
+        // the page never sees it.
+        input = false
+        let menu = BrowserExternalOpenGate(appName: { _ in "Mail" }, open: { opened.append($0); return true },
+                                           now: { 100 }, defaults: defaults)
+        XCTAssertEqual(menu.request(mail, origin: page, userClick: true, operatorChose: true, host: host), .openedDirect)
+        XCTAssertEqual(opened, [mail, mail])
     }
 
     /// An app link an agent or a restored panel names opens behind the front
@@ -677,6 +710,13 @@ final class BrowserPageGuardTests: XCTestCase {
         XCTAssertEqual(panel.navigate(to: app), .proceeded)
         XCTAssertEqual(behind, [app])
         XCTAssertEqual(inFront, [])
+        // A socket caller's load never opens in front, typed or not.
+        let socket = SocketCommandContext(method: "browser.navigate", allowsFocus: false, callerPanelId: nil)
+        SocketCommandContext.withContext(socket) {
+            XCTAssertEqual(panel.navigate(to: app, recordTypedNavigation: true), .proceeded)
+        }
+        XCTAssertEqual(behind, [app, app])
+        XCTAssertEqual(inFront, [])
         XCTAssertEqual(panel.navigate(to: app, recordTypedNavigation: true), .proceeded)
         XCTAssertEqual(inFront, [app])
     }
@@ -692,9 +732,10 @@ final class BrowserPageGuardTests: XCTestCase {
         _ = NSApplication.shared
         let panel = BrowserPanel(workspaceId: UUID())
         let opened = Box<URL>(), notices = Box<String>()
-        panel.newPanelOpenedForTesting = { [weak opened] url in opened?.items.append(url) }
+        panel.newPanelOpenedForTesting = { [weak opened] url, _ in opened?.items.append(url) }
         panel.showPageGuardNotice = { [weak notices] text, _ in notices?.items.append(text) }
         panel.pageIsOnScreen = { _ in true }
+        panel.pageHoldsOperatorFocus = { _ in true }
         let webView = try XCTUnwrap(panel.webView as? CmuxWebView)
         webView.loadHTMLString("<a id=\"l\" href=\"\(Self.newWindowTarget.absoluteString)\" target=\"_blank\">next</a>",
                                baseURL: URL(string: "https://c11-fixture.example/"))

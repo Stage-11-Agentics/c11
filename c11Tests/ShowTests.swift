@@ -2385,9 +2385,10 @@ final class ShowMarkdownLinkFenceTests: XCTestCase {
             XCTAssertTrue(notice(in: viewer.webView)?.hasPrefix(refusedPrefix) == true,
                           "\(link) was refused without a word: \(notice(in: viewer.webView) ?? "nothing shown")")
         }
-        // A page on this Mac's own panel still composes mail as before.
+        // A page on this Mac's own panel still composes mail as before, from
+        // the operator's Open Link in New Panel.
         let ordinary = try ordinaryBrowser()
-        ordinary.openLinkInNewPanel(url: try XCTUnwrap(URL(string: "mailto:someone@example.com")))
+        ordinary.openLinkInNewPanel(url: try XCTUnwrap(URL(string: "mailto:someone@example.com")), fromOperatorMenu: true)
         XCTAssertEqual(handedOut.map(\.absoluteString), ["mailto:someone@example.com"])
     }
 

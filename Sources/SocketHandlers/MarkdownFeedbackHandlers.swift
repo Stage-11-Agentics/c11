@@ -1010,10 +1010,20 @@ extension TerminalController {
         }
         // C11-724: the composer opens in its window without activating c11.
         // `activate` is accepted and ignored, as `focus` is on every verb that
-        // is not a window-focus intent.
+        // is not a window-focus intent. Named nothing, it opens in the window
+        // of the caller's own panel (caller attribution, never a target, so a
+        // panel that is gone is no error), else c11's frontmost window: an
+        // inactive c11 has no key or main window to fall back to.
+        let callerPanel = ["caller_surface_id", "caller_panel_id", "caller_tab_id"].lazy
+            .compactMap { v2UUID(params, $0) }.first
         let window = targetWindow
         DispatchQueue.main.async {
-            FeedbackComposerBridge.openComposer(in: window)
+            var composerWindow = window
+            if composerWindow == nil, let callerPanel,
+               let owner = AppDelegate.shared?.workspaceContainingPanel(panelId: callerPanel) {
+                composerWindow = AppDelegate.shared?.mainWindowContainingWorkspace(owner.workspace.id)
+            }
+            FeedbackComposerBridge.openComposer(in: composerWindow ?? AppDelegate.shared?.frontmostMainWindow())
         }
         return .ok(["opened": true])
     }

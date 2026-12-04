@@ -1158,6 +1158,22 @@ final class HCRemoteDoorbellTests: XCTestCase {
         XCTAssertFalse(local.terminalRunsOnAnotherMachine(try XCTUnwrap(local.focusedPanelId)))
         let (workspace, panel, _) = try remotePanel(record(zsh))
         XCTAssertTrue(workspace.terminalRunsOnAnotherMachine(panel))
+
+        // A `c11 ssh` session marks its terminal for good: it still counts
+        // once the session ends, and the mark rides on the terminal itself,
+        // so it holds wherever the panel moves.
+        let ssh = Workspace()
+        let sshTerminal = try XCTUnwrap(ssh.focusedPanelId)
+        ssh.configureRemoteConnection(WorkspaceRemoteConfiguration(
+            destination: "c11-fixture.invalid", port: nil, identityFile: nil, sshOptions: [],
+            localProxyPort: nil, relayPort: 64000, relayID: "relay-c11-727",
+            relayToken: String(repeating: "a", count: 64), localSocketPath: "/tmp/c11-727-test.sock",
+            terminalStartupCommand: "ssh c11-fixture.invalid"
+        ), autoConnect: false)
+        XCTAssertTrue(ssh.terminalRunsOnAnotherMachine(sshTerminal))
+        ssh.markRemoteTerminalSessionEnded(surfaceId: sshTerminal, relayPort: 64000)
+        XCTAssertTrue(ssh.terminalRunsOnAnotherMachine(sshTerminal), "an ended c11 ssh session's terminal counts as local again")
+        XCTAssertEqual((ssh.panels[sshTerminal] as? TerminalPanel)?.surface.hasRunOnAnotherMachine, true)
     }
 
     private func gate(_ workspace: Workspace, _ panel: UUID,

@@ -453,7 +453,7 @@ enum PanelLinkPress: Equatable {
                       at origin: CGPoint,
                       mouseCaptured: () -> Bool,
                       hrefAtPointer: () -> String?,
-                      plainClickFollows: () -> Bool = { true }) -> PanelLinkPress? {
+                      plainClickFollows: () -> Bool) -> PanelLinkPress? {
         let mayHold = CapturedPanelLinkClick.takesModifiers(modifiers)
         let mayHoldPlain = holdsPlain(modifiers: modifiers, startsClickSequence: startsClickSequence)
         guard mayHold || mayHoldPlain else { return nil }

@@ -12118,6 +12118,7 @@ final class Workspace: Identifiable, ObservableObject {
     /// follows only on Cmd-click.
     func terminalRunsOnAnotherMachine(_ panelId: UUID) -> Bool {
         isRemoteTerminalPanel(panelId) || activeRemoteTerminalSurfaceIds.contains(panelId)
+            || (panels[panelId] as? TerminalPanel)?.surface.hasRunOnAnotherMachine == true
     }
 
     private func noteCurrentDirectorySource(panelId: UUID) {
@@ -13634,6 +13635,8 @@ final class Workspace: Identifiable, ObservableObject {
     }
 
     private func trackRemoteTerminalSurface(_ panelId: UUID) {
+        // C11-727: the mark travels with the terminal and never clears.
+        (panels[panelId] as? TerminalPanel)?.surface.hasRunOnAnotherMachine = true
         guard activeRemoteTerminalSurfaceIds.insert(panelId).inserted else { return }
         activeRemoteTerminalSessionCount = activeRemoteTerminalSurfaceIds.count
     }

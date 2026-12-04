@@ -100,7 +100,8 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         windowFeatures: WKWindowFeatures,
         openerPanel openerPanel: BrowserPanel?,
         parentPopupController: BrowserPopupWindowController? = nil,
-        nestingDepth: Int = 0
+        nestingDepth: Int = 0,
+        takesKey: Bool = true
     ) {
         self.openerPanel = openerPanel
         self.parentPopupController = parentPopupController
@@ -233,7 +234,7 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         // Context menu "Open Link in New Tab" → open in opener's workspace,
         // not as a nested popup. Falls back to system browser if opener is gone.
         webView.onContextMenuOpenLinkInNewPanel = { [weak self] url in
-            self?.openInOpenerPanel(url)
+            self?.openInOpenerPanel(url, fromOperatorMenu: true)
         }
 
         // --- KVO for title and URL ---
@@ -260,7 +261,13 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         #endif
 
         if Self.presentsWindows {
-            panel.makeKeyAndOrderFront(self)
+            // C11-725: a popup takes the keyboard only when the page that
+            // opened it held it; otherwise it shows without taking keys.
+            if takesKey {
+                panel.makeKeyAndOrderFront(self)
+            } else {
+                panel.orderFront(self)
+            }
         }
     }
 
@@ -364,7 +371,8 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
             windowFeatures: windowFeatures,
             openerPanel: openerPanel,
             parentPopupController: self,
-            nestingDepth: nextDepth
+            nestingDepth: nextDepth,
+            takesKey: browserWebViewHasOperatorFocus(webView)
         )
         addChildPopup(child)
         return child.webView
@@ -375,10 +383,11 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
     /// popup itself to show a local page, since the opener may have moved
     /// on; only http(s) goes to NSWorkspace, which would otherwise launch a
     /// local file or another app's URL (C11-505).
-    func openInOpenerPanel(_ url: URL) {
+    func openInOpenerPanel(_ url: URL, fromOperatorMenu: Bool = false) {
         if url.isFileURL, webView.url?.isFileURL != true { return }
         if let openerPanel {
-            openerPanel.openLinkInNewPanel(url: url)
+            openerPanel.openLinkInNewPanel(url: url, fromOperatorMenu: fromOperatorMenu,
+                                           takesFocus: fromOperatorMenu || browserWebViewHasOperatorFocus(webView))
         } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             NSWorkspace.shared.open(url)
         }

@@ -103,7 +103,7 @@ final class PanelLinkPolicyTests: XCTestCase {
             for modifiers: NSEvent.ModifierFlags in [[], .command, .capsLock, [.command, .capsLock]] {
                 for startsClickSequence in [true, false] {
                     let press = PanelLinkPress.begin(modifiers: modifiers, startsClickSequence: startsClickSequence, at: origin,
-                                                     mouseCaptured: { true }, hrefAtPointer: { href })
+                                                     mouseCaptured: { true }, hrefAtPointer: { href }, plainClickFollows: { true })
                     XCTAssertEqual(press, .held(CapturedPanelLinkClick(href: href, origin: origin)),
                                    "\(href) \(modifiers) \(startsClickSequence)")
                 }
@@ -113,7 +113,7 @@ final class PanelLinkPolicyTests: XCTestCase {
         // notice instead of the program.
         let malformed = "c11:" + String(repeating: "x", count: 508)
         XCTAssertEqual(PanelLinkPress.begin(modifiers: [], startsClickSequence: true, at: origin,
-                                            mouseCaptured: { true }, hrefAtPointer: { malformed }),
+                                            mouseCaptured: { true }, hrefAtPointer: { malformed }, plainClickFollows: { true }),
                        .held(CapturedPanelLinkClick(href: malformed, origin: origin)))
     }
 
@@ -126,14 +126,14 @@ final class PanelLinkPolicyTests: XCTestCase {
                                                  [.command, .option], [.command, .control]] {
             XCTAssertNil(PanelLinkPress.begin(
                 modifiers: modifiers, startsClickSequence: true, at: .zero,
-                mouseCaptured: { reads += 1; return true }, hrefAtPointer: { reads += 1; return link }),
+                mouseCaptured: { reads += 1; return true }, hrefAtPointer: { reads += 1; return link }, plainClickFollows: { true }),
                 "\(modifiers)")
         }
         XCTAssertEqual(reads, 0)
         // Another scheme, a bare cell or a lookalike scheme stays the program's.
         for href in ["https://example.com", "file:///tmp/x", "c110://panel/\(id)", "", nil] as [String?] {
             XCTAssertNil(PanelLinkPress.begin(modifiers: [], startsClickSequence: true, at: .zero,
-                                              mouseCaptured: { true }, hrefAtPointer: { href }),
+                                              mouseCaptured: { true }, hrefAtPointer: { href }, plainClickFollows: { true }),
                          "\(String(describing: href))")
         }
     }
@@ -147,7 +147,7 @@ final class PanelLinkPolicyTests: XCTestCase {
         for href in ["c11://panel/\(id)", "c11h://workspace/\(id)", malformed] { // c11-2.0:keep (hidden alias)
             for modifiers: NSEvent.ModifierFlags in [[], .capsLock, .function] {
                 let press = PanelLinkPress.begin(modifiers: modifiers, startsClickSequence: true, at: origin,
-                                                 mouseCaptured: { false }, hrefAtPointer: { href })
+                                                 mouseCaptured: { false }, hrefAtPointer: { href }, plainClickFollows: { true })
                 XCTAssertEqual(press, .heldPlain(CapturedPanelLinkClick(href: href, origin: origin)),
                                "\(href) \(modifiers)")
             }
@@ -162,27 +162,27 @@ final class PanelLinkPolicyTests: XCTestCase {
         // Cmd-click would be held), the cell never is.
         XCTAssertNil(PanelLinkPress.begin(modifiers: .command, startsClickSequence: true, at: .zero,
                                           mouseCaptured: { captureReads += 1; return false },
-                                          hrefAtPointer: { cellReads += 1; return link }))
+                                          hrefAtPointer: { cellReads += 1; return link }, plainClickFollows: { true }))
         XCTAssertEqual(captureReads, 1)
         XCTAssertEqual(cellReads, 0)
         // Shift extends a selection; Option and Control are Ghostty's.
         for modifiers: NSEvent.ModifierFlags in [.shift, .option, .control, [.shift, .capsLock]] {
             XCTAssertNil(PanelLinkPress.begin(modifiers: modifiers, startsClickSequence: true, at: .zero,
                                               mouseCaptured: { captureReads += 1; return false },
-                                              hrefAtPointer: { cellReads += 1; return link }),
+                                              hrefAtPointer: { cellReads += 1; return link }, plainClickFollows: { true }),
                          "\(modifiers)")
         }
         // A press that continues Ghostty's click sequence (the second or
         // third press of a double or triple click) selects.
         XCTAssertNil(PanelLinkPress.begin(modifiers: [], startsClickSequence: false, at: .zero,
                                           mouseCaptured: { false },
-                                          hrefAtPointer: { cellReads += 1; return link }))
+                                          hrefAtPointer: { cellReads += 1; return link }, plainClickFollows: { true }))
         XCTAssertEqual(cellReads, 0)
         XCTAssertEqual(captureReads, 1, "Shift, Option and Control never read the capture")
         // https and every other scheme keep Cmd-click; bare text has no target.
         for href in ["https://example.com", "http://c11.app", "file:///tmp/x", "c110://panel/\(id)", "", nil] as [String?] {
             XCTAssertNil(PanelLinkPress.begin(modifiers: [], startsClickSequence: true, at: .zero,
-                                              mouseCaptured: { false }, hrefAtPointer: { href }),
+                                              mouseCaptured: { false }, hrefAtPointer: { href }, plainClickFollows: { true }),
                          "\(String(describing: href))")
         }
     }
@@ -211,7 +211,7 @@ final class PanelLinkPolicyTests: XCTestCase {
         let held = press(.command, captured: true, follows: elsewhere)
         XCTAssertEqual(held, .held(CapturedPanelLinkClick(href: link, origin: origin)))
         if case .held(let click) = held {
-            XCTAssertEqual(click.finish(hrefAtPointer: { link }), link)
+            XCTAssertEqual(click.finish(hrefAtPointer: { link }, plainClickFollows: { true }), link)
         }
         // Without capture a Cmd-click is Ghostty's own link path, which follows
         // a native click as before.
@@ -373,10 +373,10 @@ final class PanelLinkPolicyTests: XCTestCase {
     func testCapturedClickNavigatesOnlyWhenReleasedOnItsLink() {
         let link = "c11://panel/\(id)"
         let click = CapturedPanelLinkClick(href: link, origin: .zero)
-        XCTAssertEqual(click.finish(hrefAtPointer: { link }), link)
-        XCTAssertNil(click.finish(hrefAtPointer: { nil }), "released off any link")
-        XCTAssertNil(click.finish(hrefAtPointer: { "c11://workspace/\(self.id)" }), "released on another link")
-        XCTAssertNil(click.finish(hrefAtPointer: { "https://example.com" }))
+        XCTAssertEqual(click.finish(hrefAtPointer: { link }, plainClickFollows: { true }), link)
+        XCTAssertNil(click.finish(hrefAtPointer: { nil }, plainClickFollows: { true }), "released off any link")
+        XCTAssertNil(click.finish(hrefAtPointer: { "c11://workspace/\(self.id)" }, plainClickFollows: { true }), "released on another link")
+        XCTAssertNil(click.finish(hrefAtPointer: { "https://example.com" }, plainClickFollows: { true }))
     }
 
     func testCapturedPreviewNeedsCommandAlone() {

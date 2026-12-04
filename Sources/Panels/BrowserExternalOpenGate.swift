@@ -278,15 +278,18 @@ final class BrowserExternalOpenGate {
     }
 
     /// A page asked to open `url`. `userClick` is true only for a link the
-    /// operator activated; scripted requests are false.
+    /// operator activated; scripted requests are false. `operatorChose` is
+    /// true only for c11's own menu item the operator picked (Open Link in New
+    /// Panel), an act that never reaches the page as an event.
     @discardableResult
     func request(
         _ url: URL,
         origin: BrowserExternalOpenOrigin,
         userClick: Bool,
+        operatorChose: Bool = false,
         host: BrowserExternalOpenHost
     ) -> Outcome {
-        let input = host.recentOperatorInput()
+        let input = operatorChose || host.recentOperatorInput()
         let click = userClick && input
         let outcome = admit(url, origin: origin, userClick: click, operatorInput: input, host: host)
         Self.log(url: url, origin: origin, userClick: click, outcome: outcome.rawValue)

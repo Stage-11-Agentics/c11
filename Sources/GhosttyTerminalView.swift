@@ -3144,6 +3144,10 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// this Mac. Fixed at creation; its `cwd` is a remote path, never used for
     /// local cwd tracking or probes. Nil for local panels.
     let hcRemoteTarget: HCRemoteTarget?
+    /// C11-727: set once this terminal has run a `c11 ssh` session, and kept
+    /// when the panel moves to another workspace or the session ends, so a
+    /// plain click on a `c11:` link it printed never follows (fail closed).
+    var hasRunOnAnotherMachine = false
 
     /// The machine and live folder a split of this panel inherits.
     @MainActor var hcRemoteSource: HCRemoteSource? {
@@ -8525,6 +8529,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     /// cannot place. Read only for a plain press on a c11 link.
     private func panelLinkPlainClickFollows() -> Bool {
         guard let terminalSurface, terminalSurface.hcRemoteTarget == nil,
+              !terminalSurface.hasRunOnAnotherMachine,
               let workspace = AppDelegate.shared?.workspaceContainingPanel(
                   panelId: terminalSurface.id, preferredWorkspaceId: terminalSurface.workspaceId)?.workspace else {
             return false

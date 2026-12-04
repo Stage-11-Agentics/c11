@@ -18,6 +18,7 @@ beside this file). Prints one summary between the markers below.
 """
 import json
 import os
+import uuid
 import shutil
 import sys
 import time
@@ -34,7 +35,7 @@ BEGIN, END = "===C11-586-SUMMARY-BEGIN===", "===C11-586-SUMMARY-END==="
 # `claude` on PATH with its hooks settings and, for a fresh start, --session-id.
 STUB = r'''#!/usr/bin/python3 -u
 # c11-586 stand-in claude (scripts/sandbox-lost-session-e2e)
-import json, os, re, subprocess, sys, time, uuid
+import glob, json, os, re, subprocess, sys, time, uuid
 LEDGER = "/tmp/c11h196-ledger.jsonl"
 PANEL = os.environ.get("C11_PANEL_ID") or os.environ.get("CMUX_SURFACE_ID")
 CLI = os.environ.get("C11_BUNDLED_CLI_PATH") or "c11"
@@ -60,7 +61,13 @@ sid = (resume or after("--session-id") or str(uuid.uuid4())).lower()
 def transcript(folder):
     # Claude names the transcript from the folder it is in when it reports.
     return os.path.join(CONFIG, "projects", re.sub(r"[^A-Za-z0-9]", "-", folder), sid + ".jsonl")
+# Claude runs only the hooks its settings name: a launch the wrapper gave no
+# --settings (a run under a Claude agent re-enters the wrapper) reports nothing.
+hooks_on = after("--settings") is not None
 def hook(sub, **extra):
+    if not hooks_on:
+        log({"event": "no-hooks", "sub": sub, "sid": sid})
+        return
     payload = {"session_id": sid, "cwd": os.getcwd(), "transcript_path": transcript(os.getcwd())}
     payload.update(extra)
     r = subprocess.run([CLI, "claude-hook", sub], input=json.dumps(payload), capture_output=True, text=True, timeout=30)
@@ -68,6 +75,11 @@ def hook(sub, **extra):
          "own_pid": os.environ.get("CMUX_CLAUDE_PID"), "agent_pid": os.environ.get("C11_AGENT_INTERACTIVE_PID"),
          "out": (r.stdout + r.stderr)[-300:]})
 start = os.getcwd()
+if resume and not glob.glob(os.path.join(CONFIG, "projects", "*", sid + ".jsonl")):
+    # Claude resumes only a session it finds under its own config folder.
+    log({"event": "resume-missing", "sid": sid, "config": CONFIG, "cwd": start})
+    print("No conversation found with session ID: " + sid, flush=True)
+    sys.exit(3)
 log({"event": "start", "argv": argv, "cwd": start, "sid": sid, "resume": resume, "one_shot": one_shot,
      "config": CONFIG})
 if not resume:
@@ -100,7 +112,9 @@ while True:
                            capture_output=True, text=True, timeout=30)
         log({"event": "set", "key": key, "value": value, "rc": r.returncode, "out": (r.stdout + r.stderr)[-600:]})
     elif word == "E2E-CLEAR":
-        # /clear: this same process goes on with a new session and transcript.
+        # /clear: Claude ends the session, then this same process goes on
+        # with a new session and transcript.
+        hook("session-end", hook_event_name="SessionEnd", reason="clear")
         sid = str(uuid.uuid4())
         path = transcript(start)
         with open(path, "w") as f:
@@ -109,9 +123,21 @@ while True:
         log({"event": "transcript", "path": path, "sid": sid})
         hook("session-start", source="clear", hook_event_name="SessionStart")
     elif word == "E2E-NESTED":
-        # What an agent's shell tool does: the wrapper is first on this PATH.
-        r = subprocess.run(["claude", "-p", "say hi"], capture_output=True, text=True, timeout=60)
+        # An agent's shell tool running `claude -p`, with the environment a
+        # seat of another kind (Codex, Grok) gives it: the agent's own
+        # interactive marker, and no Claude re-entry marker, so the wrapper
+        # gives the run its hooks.
+        env = {k: v for k, v in os.environ.items() if k != "C11_CLAUDE_WRAPPER_REENTRY"}
+        r = subprocess.run(["claude", "-p", "say hi"], capture_output=True, text=True, timeout=60, env=env)
         log({"event": "nested", "rc": r.returncode, "out": (r.stdout + r.stderr)[-300:]})
+    elif word == "E2E-SEND":
+        to, _, body = rest.partition(" ")
+        r = subprocess.run([CLI, "mailbox", "send", "--to", to, "--topic", "e2e.ping", "--body", body],
+                           capture_output=True, text=True, timeout=30)
+        log({"event": "send", "to": to, "rc": r.returncode, "out": (r.stdout + r.stderr)[-600:]})
+    elif word == "E2E-RECV":
+        r = subprocess.run([CLI, "mailbox", "recv"], capture_output=True, text=True, timeout=30)
+        log({"event": "recv", "rc": r.returncode, "out": (r.stdout + r.stderr)[-2000:]})
 '''
 
 CHECKS = {}
@@ -315,18 +341,35 @@ def main(argv):
     hand = {"panel": new_panel(meta, ws), "workspace": ws, "name": "by_hand",
             "folder": p["folder"]}
     panels["by_hand"] = hand
+    os.rename(p["transcript"] + ".held", p["transcript"])  # the operator found the session again
     time.sleep(2.0)
     t0 = H.now()
     say(meta, hand, f"cd '{p['folder']}' && claude --resume {p['sid']}")
     need("hand resume", lambda: rows("start", hand["panel"], since=t0, resume=p["sid"]), 60)
     need("hand resume hook", lambda: rows("hook", hand["panel"], since=t0, sub="session-start"), 30)
+    set_key(meta, hand, "mailbox.delivery", "silent")
     set_key(meta, hand, "mailbox.address", p["address"])
     time.sleep(1.0)
     who = holders(meta, panels, p["address"])
     check("B4_the_address_has_one_holder_after_the_hand_resume", who == ["by_hand"], "red", holders=who)
-    sent = H.c11(meta, "mailbox", "send", "--from", "e2e-driver", "--to", p["address"], "c11-586 ping", check=False)
-    resolved = H.c11_json(meta, "mailbox", "resolve", "--to", p["address"], check=False)
-    print("INFO mail " + json.dumps({"send": sent.strip()[-300:], "resolve": resolved}, default=str)[:900], flush=True)
+
+    # Mail to the address, sent by another agent of the workspace: it reaches
+    # the hand-resumed panel, and not the panel the address left.
+    token = "c11-586-ping-" + uuid.uuid4().hex[:8]
+    t0 = H.now()
+    say(meta, panels["lead"], f"E2E-SEND {p['address']} {token}")
+    sent = need("mail send", lambda: rows("send", panels["lead"]["panel"], since=t0), 30)[0]
+    def read(panel):
+        at = H.now()
+        say(meta, panel, "E2E-RECV")
+        need("mail recv", lambda: rows("recv", panel["panel"], since=at), 30)
+        return any(token in (r.get("out") or "") for r in rows("recv", panel["panel"], since=t0))
+    reached = bool(wait_for("mail at the hand-resumed panel", lambda: read(hand), 20))
+    time.sleep(2.0)
+    stray = read(p)
+    check("B4b_mail_to_the_address_reaches_the_hand_resumed_panel_only", reached and not stray, "red",
+          reached_by_hand=reached, reached_the_panel_it_left=stray, send_rc=sent.get("rc"),
+          send=(sent.get("out") or "").strip()[-200:])
 
     print("--- one panel claims another's live address", flush=True)
     claim = set_key(meta, hand, "mailbox.address", panels["lead"]["address"])

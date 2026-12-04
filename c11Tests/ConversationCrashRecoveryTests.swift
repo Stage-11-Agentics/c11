@@ -492,6 +492,38 @@ final class ConversationCrashRecoveryTests: XCTestCase {
         XCTAssertTrue(text.contains(uuidA))
     }
 
+    /// C11-586: Claude finds a session only under the config folder it was
+    /// written in, so one kept outside `~/.claude` is resumed under its own.
+    func testASessionUnderAnotherConfigFolderIsResumedUnderIt() {
+        var ref = ConversationRef(kind: "claude-code", id: uuidA, cwd: "/Users/test/proj",
+                                  capturedVia: .hook, state: .suspended)
+        ref.transcriptPath = "/private/tmp/other config/projects/-Users-test-proj/\(uuidA).jsonl"
+        guard case .typeCommand(let text, _) = ClaudeCodeStrategy().resume(ref: ref) else {
+            return XCTFail("expected typeCommand")
+        }
+        XCTAssertTrue(text.hasPrefix("cd '/Users/test/proj' && CLAUDE_CONFIG_DIR='/private/tmp/other config' "), text)
+        XCTAssertTrue(text.hasSuffix("--resume '\(uuidA)'"), text)
+        let home = URL(fileURLWithPath: "/Users/test", isDirectory: true)
+        XCTAssertEqual(ClaudeCodeStrategy.otherConfigFolder(for: ref, home: home), "/private/tmp/other config")
+        ref.transcriptPath = "/Users/test/.claude/projects/-Users-test-proj/\(uuidA).jsonl"
+        XCTAssertNil(ClaudeCodeStrategy.otherConfigFolder(for: ref, home: home), "the usual folder needs no naming")
+        ref.transcriptPath = nil
+        XCTAssertNil(ClaudeCodeStrategy.otherConfigFolder(for: ref, home: home))
+    }
+
+    /// C11-586: only the agent's own report fixes the start folder. A
+    /// folder a scrape guessed gives way to the agent's hook.
+    func testAGuessedFolderGivesWayToTheAgentsOwnReport() async {
+        let store = ConversationStore()
+        let surface = UUID().uuidString
+        await store.push(surfaceId: surface, kind: "claude-code", id: uuidA, source: .scrape, cwd: "/Users/test/guess",
+                         capturedAt: Date(timeIntervalSince1970: 1_000), state: .alive)
+        await store.push(surfaceId: surface, kind: "claude-code", id: uuidA, source: .hook, cwd: "/Users/test/proj",
+                         capturedAt: Date(timeIntervalSince1970: 2_000), state: .alive)
+        let active = await store.active(for: surface)
+        XCTAssertEqual(active?.cwd, "/Users/test/proj")
+    }
+
     func testResumeSkipsUnknownAndTombstoned() {
         for state in [ConversationState.unknown, .tombstoned] {
             let ref = ConversationRef(kind: "claude-code", id: uuidA,

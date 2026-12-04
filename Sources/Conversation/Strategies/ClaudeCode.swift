@@ -56,6 +56,11 @@ struct ClaudeCodeStrategy: ConversationStrategy {
         if let refusal = conversationResumeCwdRefusal(ref.cwd) { return refusal }
         let quoted = conversationShellQuote(ref.id)
         var text = "\(withAutoApprove("claude")) --resume \(quoted)"
+        // C11-586: Claude finds a session only under the config folder it
+        // was written in. A session kept outside `~/.claude` resumes there.
+        if let config = Self.otherConfigFolder(for: ref, home: FileManager.default.homeDirectoryForCurrentUser) {
+            text = "CLAUDE_CONFIG_DIR=\(conversationShellQuote(config)) \(text)"
+        }
         if let cwd = ref.cwd, !cwd.isEmpty {
             text = "cd \(conversationShellQuote(cwd)) && \(text)"
         }
@@ -144,6 +149,18 @@ struct ClaudeCodeStrategy: ConversationStrategy {
 
     /// The `projects` folder a reported transcript path sits in
     /// (`<config>/projects/<slug>/<id>.jsonl`), or nil for any other shape.
+    /// The Claude config folder `ref`'s transcript was reported under, when
+    /// it is not `home`'s `.claude`.
+    static func otherConfigFolder(for ref: ConversationRef, home: URL?) -> String? {
+        guard let reported = acceptedTranscriptPath(ref.transcriptPath, kind: ref.kind, id: ref.id),
+              let projects = projectsFolder(ofTranscriptPath: reported) else { return nil }
+        let config = projects.deletingLastPathComponent().standardizedFileURL.path
+        if let home, config == home.appendingPathComponent(".claude", isDirectory: true).standardizedFileURL.path {
+            return nil
+        }
+        return config
+    }
+
     static func projectsFolder(ofTranscriptPath path: String) -> URL? {
         let projects = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
         return projects.lastPathComponent == "projects" ? projects : nil

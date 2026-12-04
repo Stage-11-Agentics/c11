@@ -242,7 +242,8 @@ extension ConversationRef {
     /// path a hook reports is built from that same current folder, so the
     /// first one recorded stays too: it is the one closest to the start.
     mutating func inheritFixedFacts(from known: ConversationRef) {
-        if kind == "claude-code", let start = known.cwd, !start.isEmpty { cwd = start }
+        // Only the agent's own report fixes the folder; a scrape's guess does not outrank a later hook.
+        if kind == "claude-code", known.capturedVia.isCausal, let start = known.cwd, !start.isEmpty { cwd = start }
         if let recorded = known.transcriptPath { transcriptPath = recorded }
         if agentRun == nil { agentRun = known.agentRun }
     }

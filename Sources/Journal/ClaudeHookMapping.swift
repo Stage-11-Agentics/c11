@@ -2,20 +2,16 @@ import Foundation
 
 /// Pure Claude hook → journal draft. No owner lookup, no transcript read, no payload copy.
 enum ClaudeHookMapping {
-    /// C11-586: a Claude the panel's own interactive agent started (its shell
-    /// tool running `claude -p`). Each wrapper exports its own PID as
-    /// `CMUX_CLAUDE_PID`; only an interactive launch replaces the inherited
-    /// `C11_AGENT_INTERACTIVE_PID`. When both are set and differ, this run is
-    /// a child of the panel's agent, not the panel's agent, so its session is
-    /// never reported as the panel's conversation: that would put a one-shot
-    /// run in place of the session recovery must resume, and read as a new
-    /// agent taking the panel.
+    /// C11-586: a Claude run that an agent started from its own tools (a
+    /// `claude -p` under a Codex or Grok seat) is not its panel's
+    /// conversation. The wrapper names the agent it was started under in
+    /// `C11_AGENT_PARENT_PID`, only for a run that does not read its terminal.
     static func isRunUnderPanelAgent(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        guard let own = pid("CMUX_CLAUDE_PID", in: environment),
-              let agent = interactiveAgentPID(environment: environment) else { return false }
-        return own != agent
+        guard let parent = pid("C11_AGENT_PARENT_PID", in: environment) else { return false }
+        return interactiveAgentPID(environment: environment) == nil
+            && parent != pid("CMUX_CLAUDE_PID", in: environment)
     }
 
     /// The interactive agent process a report comes from: the PID its c11

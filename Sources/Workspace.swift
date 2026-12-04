@@ -1269,6 +1269,8 @@ extension Workspace {
                 switch outcome {
                 case .written(let receipt):
                     launchResumeOutcomes[panelId] = .resumed
+                    // C11-586: the conversation is back in its panel; so is the mailbox identity kept for it.
+                    ConversationStore.returnMailboxIdentityAfterTypedResume(panelID: panelId)
                     terminalPanel.pendingHCConversationRecovery = nil
                     updateHostEnd(panelId: panelId, phase: .resumed)
                     EventEmitter.shared.emitPanelInputSent(workspace: id, surface: panelId,

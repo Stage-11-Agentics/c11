@@ -1581,7 +1581,7 @@ final class PanelMetadataStore: @unchecked Sendable {
     /// precedence applies: the agent that set the keys is no longer the one
     /// in the panel. Returns the workspace too, for the log.
     @discardableResult
-    func takeMailboxIdentity(surfaceId: UUID) -> (workspaceId: UUID?, keys: [String: String]) {
+    func takeMailboxIdentity(surfaceId: UUID, setBefore: Date? = nil) -> (workspaceId: UUID?, keys: [String: String]) {
         queue.sync {
             var removed: [String: String] = [:]
             var home: UUID?
@@ -1589,6 +1589,9 @@ final class PanelMetadataStore: @unchecked Sendable {
                 guard let values = panels[surfaceId] else { continue }
                 var remaining = values
                 for key in Self.mailboxIdentityKeys {
+                    // A key set at or after the boundary is not the previous agent's.
+                    if let setBefore, let setAt = sources[workspaceId]?[surfaceId]?[key]?.ts,
+                       setAt >= setBefore.timeIntervalSince1970 { continue }
                     guard let value = remaining.removeValue(forKey: key) else { continue }
                     sources[workspaceId]?[surfaceId]?.removeValue(forKey: key)
                     if let text = value as? String, !text.isEmpty { removed[key] = text }

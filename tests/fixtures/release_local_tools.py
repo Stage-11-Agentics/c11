@@ -381,6 +381,37 @@ def fetch_sparkle_tools(_argv):
     return 0
 
 
+def remote_build(argv):
+    """The build host's release build, for a test that writes remote-build.json: its app goes to
+    the build host's products folder (with a dSYM) and to the staging copy, and the result is
+    reported as remote-build.sh reports it. Without that file the build is never reached."""
+    plan = load("remote-build.json", None)
+    if plan is None:
+        return fail("remote-build.sh must not be reached in these tests", 97)
+    import shutil
+
+    products, staging, invocation = Path(plan["products"]), Path(plan["staging"]), Path(plan["invocation"])
+    for target in (products / "c11.app", staging):
+        shutil.copytree(plan["app"], target, symlinks=True)
+    (products / "c11.app.dSYM" / "Contents").mkdir(parents=True)
+    (products / "c11.app.dSYM" / "Contents" / "Info.plist").write_text("dsym\n")
+    invocation.mkdir(parents=True)
+    (invocation / "result.json").write_text(json.dumps(
+        {"head": plan["head"], "mode": "release", "ok": True, "dirty": False, "invocation": "fixture"}))
+    print(f"[remote-build] logs and identity: {invocation}")
+    print(f"APP_PATH={staging}")
+    return 0
+
+
+def rsync(argv):
+    """The real rsync, for a test that ran the build (remote-build.json); otherwise never reached."""
+    if load("remote-build.json", None) is None:
+        return fail("rsync must not be reached in these tests", 97)
+    import subprocess
+
+    return subprocess.run(["/usr/bin/rsync", *argv]).returncode
+
+
 def git(argv):
     real = os.environ["RELEASE_STUB_REAL_GIT"]
     os.execv(real, ["git", *argv])
@@ -401,9 +432,9 @@ HANDLERS = {
     "build_remote_daemon_release_assets.sh": daemon_assets,
     "fetch-sparkle-tools.sh": fetch_sparkle_tools,
     "sparkle_generate_appcast.sh": generate_appcast,
-    "remote-build.sh": lambda argv: fail("remote-build.sh must not be reached in these tests", 97),
+    "remote-build.sh": remote_build,
     "ssh": lambda argv: fail("ssh must not be reached in these tests", 97),
-    "rsync": lambda argv: fail("rsync must not be reached in these tests", 97),
+    "rsync": rsync,
 }
 # Answer success and do nothing beyond the log line.
 for _name in ("curl", "sentry-cli", "go", "pkill", "killall", "c11-remote-artifacts.sh",

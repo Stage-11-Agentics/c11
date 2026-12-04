@@ -132,3 +132,19 @@ c11_private_symlink() {
     return 1
   fi
 }
+
+# Prints a tag's Debug app: c11 DEV <tag>.app in DerivedData/c11-<slug>.noindex
+# where a build-host build renamed the folder (Spotlight skips .noindex names),
+# else in DerivedData/c11-<slug>, the name a laptop build uses. With neither
+# app present it prints the c11-<slug> path, for the caller's "no app" error.
+c11_tagged_app_path() {
+  local slug="$1" tag="$2" folder
+  local derived="$HOME/Library/Developer/Xcode/DerivedData"
+  for folder in "$derived/c11-$slug.noindex" "$derived/c11-$slug"; do
+    if [[ -d "$folder/Build/Products/Debug/c11 DEV $tag.app" ]]; then
+      printf '%s\n' "$folder/Build/Products/Debug/c11 DEV $tag.app"
+      return 0
+    fi
+  done
+  printf '%s\n' "$derived/c11-$slug/Build/Products/Debug/c11 DEV $tag.app"
+}

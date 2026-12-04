@@ -171,6 +171,20 @@ set -e
 [[ -d "$lockdir/theirs.lock" && -z "$(ls -A "$lockdir/planted-target")" ]] || fail "planted lock was written to"
 ok "the build lock is 0700 and a planted lock is refused at once"
 
+# --- a tag's Debug app: the build host's .noindex DerivedData first ---------------------
+apps_home="$TMP/apps-home"
+derived="$apps_home/Library/Developer/Xcode/DerivedData"
+plain_app="$derived/c11-my-tag/Build/Products/Debug/c11 DEV My.Tag.app"
+noindex_app="$derived/c11-my-tag.noindex/Build/Products/Debug/c11 DEV My.Tag.app"
+[[ "$(HOME="$apps_home" c11_tagged_app_path my-tag My.Tag)" == "$plain_app" ]] || fail "no app: not the c11-<slug> path"
+mkdir -p "$plain_app"
+[[ "$(HOME="$apps_home" c11_tagged_app_path my-tag My.Tag)" == "$plain_app" ]] || fail "a laptop's c11-<slug> app was not found"
+mkdir -p "$noindex_app"
+[[ "$(HOME="$apps_home" c11_tagged_app_path my-tag My.Tag)" == "$noindex_app" ]] || fail "the build host's .noindex app was not preferred"
+/bin/rm -rf "$derived/c11-my-tag"
+[[ "$(HOME="$apps_home" c11_tagged_app_path my-tag My.Tag)" == "$noindex_app" ]] || fail "a .noindex app alone was not found"
+ok "a tag's Debug app is found under c11-<slug>.noindex, else c11-<slug>"
+
 # --- shell integration socket gate -------------------------------------------------------
 for shell_file in cmux-zsh-integration.zsh cmux-bash-integration.bash; do
   gate="$TMP/gate-$shell_file"

@@ -93,7 +93,9 @@ mkdir -p "$RESULTS_DIR"
 [[ ! -L "$RESULTS_DIR" ]] || die "results directory must not be a symlink"
 
 SOCKET="/tmp/c11-debug-${TAG_SLUG}.sock"
-APP="$HOME/Library/Developer/Xcode/DerivedData/c11-${TAG_SLUG}/Build/Products/Debug/c11 DEV ${TAG}.app"
+# shellcheck source=lib/c11-user-paths.sh
+source "$ROOT_DIR/scripts/lib/c11-user-paths.sh"
+APP="$(c11_tagged_app_path "$TAG_SLUG" "$TAG")"
 CLI="${C11_CLI:-${APP}/Contents/Resources/bin/c11}"
 BUNDLE_ID="com.stage11.c11.debug.$(printf '%s' "$TAG" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/./g; s/^\.+//; s/\.+$//; s/\.+/./g')"
 SESSION_PATH="$HOME/Library/Application Support/c11/session-${BUNDLE_ID}.json"

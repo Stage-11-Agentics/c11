@@ -45,13 +45,14 @@ SIZE_SECONDS = 60.0  # Sizing the candidates is bounded; past it a size reads "u
 TINY_GIB = 0.1  # A candidate this small frees nothing worth a prune; it is listed after the rest.
 GIB = 1024 ** 3
 # Never offered for pruning, whatever their age. The build folder and DerivedData c11-<name>
-# are what the refusal lists. The lanes' folders and the Tart goldens live outside them, but
-# they are named here so a wider scan can never offer them either.
+# (c11-<name>.noindex once a build has renamed it) are what the refusal lists. The lanes'
+# folders and the Tart goldens live outside them, but they are named here so a wider scan can
+# never offer them either.
 MIRRORS = "mirrors"
+NOINDEX = ".noindex"  # Spotlight skips a folder with this suffix; builds rename their caches to it.
 PROTECTED = {
     MIRRORS: "the shared git mirrors every tag stages from",
     "c11-captain": "the Merge Captain's gate tag",
-    "c11h-b": "the release cache",
     "fu-371r": "the PR Swift poller's slug (scripts/c11-pr-swift-poller.py)",
     "c11-poller": "the PR Swift poller's folder",
     "astra-466": "the main backstop's slug (scripts/c11-main-backstop.py)",
@@ -159,8 +160,10 @@ def protected_tag(name, builds, derived):
     """Whether a tag is never offered for pruning (PROTECTED, PROTECTED_PREFIXES, release caches)."""
     if name in PROTECTED or any(name.startswith(prefix) for prefix in PROTECTED_PREFIXES):
         return True
-    # Release mode keeps derived-release in the tag folder; the local route keeps its copy beside it.
-    return (builds / name / "derived-release").exists() or (derived / ("remote-release-" + name)).exists()
+    # Release mode keeps derived-release in the tag folder (derived-release.noindex once a build has
+    # renamed it); the local route keeps its copy beside it.
+    return any((builds / name / folder).exists() for folder in ("derived-release.noindex", "derived-release")) \
+        or (derived / ("remote-release-" + name)).exists()
 
 
 def last_admissions(path):
@@ -266,8 +269,10 @@ def prune_candidates(builds, derived, log_path):
                 folders.setdefault(entry.name, []).append(entry.resolve())
     if derived.is_dir():
         for entry in derived.iterdir():
-            if entry.name.startswith("c11-") and len(entry.name) > 4 and entry.is_dir():
-                folders.setdefault(entry.name[4:], []).append(entry.resolve())
+            # A build renames its app DerivedData c11-<tag> to c11-<tag>.noindex, so Spotlight skips it.
+            name = entry.name[:-len(NOINDEX)] if entry.name.endswith(NOINDEX) else entry.name
+            if name.startswith("c11-") and len(name) > 4 and entry.is_dir():
+                folders.setdefault(name[4:], []).append(entry.resolve())
     folders = {tag: paths for tag, paths in folders.items() if not protected_tag(tag, builds, derived)}
     sizes = tag_sizes(folders)
     admitted = last_admissions(log_path)
@@ -333,7 +338,8 @@ def tag_floor(slug, floor_gib=None):
         lines.extend(describe_candidate(candidate) for candidate in candidates)
     else:
         lines.append("[atlas-slots] no tag here can be offered for pruning; every cache is protected.")
-    lines.append("[atlas-slots] Prune a finished tag (both caches: its build folder and DerivedData c11-<tag>; "
+    lines.append("[atlas-slots] Prune a finished tag (both caches: its build folder and DerivedData "
+                 "c11-<tag>.noindex or c11-<tag>; "
                  "skills/c11-hotload/SKILL.md, Tag hygiene), or reuse an existing tag with --tag.")
     lines.append("[atlas-slots] For a deliberate new tag (a release cut), set C11_BUILD_HOST_FLOOR_GIB=<GiB> "
                  "on the requester; every use is logged.")

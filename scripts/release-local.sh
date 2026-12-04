@@ -461,7 +461,8 @@ PRISTINE="$OUT/pristine/c11.app"
 IDENTITY_FILE="$OUT/pristine/build-identity.json"
 REMOTE_TAG="release-local-$TAG"
 REMOTE_SLUG="$(python3 -c 'import re,sys; print(re.sub(r"[^a-z0-9]+","-",sys.argv[1].lower()).strip("-"))' "$REMOTE_TAG")"
-REMOTE_PRODUCTS="c11-builds/$REMOTE_SLUG/derived-release/Build/Products/Release"
+# remote_build.py builds release mode in the tag's derived-release.noindex, a name Spotlight skips.
+REMOTE_PRODUCTS="c11-builds/$REMOTE_SLUG/derived-release.noindex/Build/Products/Release"
 
 # Executable bytes with the code signature removed, so the Xcode ad-hoc
 # signature (pristine) and reloads.sh's re-sign (staging) compare equal.
@@ -509,7 +510,7 @@ if [[ "$REUSE_BUILD" -eq 1 && -f "$IDENTITY_FILE" && -d "$PRISTINE" \
 else
   [[ "$REUSE_BUILD" -eq 1 ]] && note "--reuse-build: no pristine build for this HEAD; building."
   # reloads.sh --tag (behind remote-build --mode release) builds the prod
-  # c11.app identity into derived-release, then returns a re-identified
+  # c11.app identity into derived-release.noindex, then returns a re-identified
   # STAGING copy. --clean --wmo match release.yml's cold,
   # wholemodule, arm64-only build. The pristine c11.app is fetched below.
   note "remote-build: $HOST tag=$REMOTE_TAG (cold, wholemodule, arm64)"

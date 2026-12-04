@@ -280,7 +280,8 @@ class TagFloorTests(unittest.TestCase):
         (folder / "source").mkdir(parents=True)
         (folder / "source" / "blob").write_bytes(b"x" * kib * 1024)
         if release:
-            (folder / "derived-release").mkdir()
+            # True: a release cache an older build script left; "noindex": one a build renamed.
+            (folder / ("derived-release.noindex" if release == "noindex" else "derived-release")).mkdir()
         # A tag folder is born days ago unless a test says otherwise; on APFS an earlier time
         # moves the birth time back.
         born = time.time() - 3 * 86400 if born is None else born
@@ -315,12 +316,17 @@ class TagFloorTests(unittest.TestCase):
         (self.slots / "tag-c11-orch9.lock").touch()  # a free lock: not building
         self.tag("stale-seat")  # a folder no admission row names
         (self.derived / "c11-dd-only").mkdir()  # an app DerivedData with no build folder
+        (self.derived / "c11-dd-noindex.noindex").mkdir()  # the same, renamed so Spotlight skips it
+        # A tag whose app DerivedData an older script rebuilt beside the renamed one: one row, both sizes.
+        (self.derived / "c11-c11-orch4.noindex").mkdir()
+        (self.derived / "c11-c11-orch4.noindex" / "blob").write_bytes(b"x" * 1024 * 1024)
         # Never candidates, however old: the gate tag, the release cache, a release-mode
         # cache, the mirrors, a lane's slug and the goldens.
-        for name in ("c11-captain", "c11h-b", "mirrors", "fu-371r", "c11-host-tests", "c11-sandbox-golden-b",
+        for name in ("c11-captain", "mirrors", "fu-371r", "c11-host-tests", "c11-sandbox-golden-b",
                      "c11h-sandbox-golden"):
             self.tag(name, admitted=time.time() - 99999)
         self.tag("rel-cut", release=True)
+        self.tag("rel-noindex", release="noindex")
         (self.derived / "remote-release-local-rel").mkdir()
         self.tag("local-rel")
         result = self.floor("c11-new", 39.5)
@@ -329,7 +335,7 @@ class TagFloorTests(unittest.TestCase):
         self.assertIn("under the 40 GiB a new tag needs (floor 30 + margin 10)", result.stderr)
         listed = [line.split()[0] for line in result.stderr.splitlines() if line.startswith("  ")]
         # Never-admitted first, then oldest admission first, and a tag building now last.
-        self.assertEqual(listed, ["dd-only", "stale-seat", "c11-orch4", "c11-orch9", "c11-orch2"])
+        self.assertEqual(listed, ["dd-noindex", "dd-only", "stale-seat", "c11-orch4", "c11-orch9", "c11-orch2"])
         self.assertIn("building now", next(line for line in result.stderr.splitlines() if line.startswith("  c11-orch2")))
         self.assertNotIn("building now", next(line for line in result.stderr.splitlines() if line.startswith("  c11-orch9")))
         self.assertFalse((self.slots / "tag-c11-orch4.lock").exists(), "the check creates no lock file")
@@ -347,11 +353,12 @@ class TagFloorTests(unittest.TestCase):
         self.assertFalse(row["floor_override"])
         self.assertEqual([c["tag"] for c in row["candidates"]], listed)
         sizes = {c["tag"]: c["gib"] for c in row["candidates"]}
-        # Its build folder (2 MiB) and its app DerivedData (1 MiB) are both counted.
-        self.assertEqual((sizes["c11-orch4"], sizes["c11-orch9"]), (0.003, 0.001))
+        # Its build folder (2 MiB) and both app DerivedData folders (1 MiB each, the old name and
+        # the .noindex one) are counted.
+        self.assertEqual((sizes["c11-orch4"], sizes["c11-orch9"]), (0.004, 0.001))
         self.assertIsNone(row["candidates"][0]["last_admitted"])
-        self.assertIsNotNone(row["candidates"][2]["last_admitted"])
-        self.assertEqual([c["building"] for c in row["candidates"]], [False, False, False, False, True])
+        self.assertIsNotNone(row["candidates"][3]["last_admitted"])
+        self.assertEqual([c["building"] for c in row["candidates"]], [False, False, False, False, False, True])
         self.assertGreaterEqual(row["check_seconds"], 0)
 
     def test_a_warm_tag_builds_under_the_floor(self):

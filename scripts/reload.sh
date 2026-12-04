@@ -89,6 +89,7 @@ print_tag_cleanup_reminder() {
       tag="${path#/tmp/c11-}"
     elif [[ "$path" == "$HOME/Library/Developer/Xcode/DerivedData/c11-"* ]]; then
       tag="${path#$HOME/Library/Developer/Xcode/DerivedData/c11-}"
+      tag="${tag%.noindex}"  # a build-host build's DerivedData name
     else
       continue
     fi

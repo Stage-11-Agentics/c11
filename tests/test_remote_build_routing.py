@@ -8,6 +8,8 @@ import socket_guard
 
 socket_guard.install()
 import argparse
+import contextlib
+import io
 from datetime import datetime
 import importlib.util
 import json
@@ -154,7 +156,7 @@ class RoutingTests(unittest.TestCase):
             return real_run(args, **kwargs)
         with patch.dict(os.environ, HOME=str(home)), patch.object(remote, "run", no_toolchain):
             self.assertEqual(remote.remote(payload, locked=True), 3)
-        source = home / remote.BUILD_DIR / "fixture/source"
+        source = home / remote.BUILD_DIR / "fixture/source.noindex"
         self.assertEqual(git(source, "rev-parse", "HEAD"), manifest["head"])
         for name, sha in manifest["submodules"].items():
             self.assertEqual(git(source / name, "rev-parse", "HEAD"), sha)
@@ -217,6 +219,17 @@ class RoutingTests(unittest.TestCase):
             manifest["bundles"] = {}
             with self.assertRaisesRegex(ValueError, "lacks " + manifest["head"]):
                 remote.mirror_head(payload, manifest, "parent", manifest["head"])
+
+    def test_new_mirror_adopts_heads_of_a_checkout_an_older_script_left_as_source(self):
+        home = self.base / "older-host"
+        home.mkdir()
+        self.stage(home)
+        tag = home / remote.BUILD_DIR / "fixture"
+        os.rename(tag / "source.noindex", tag / "source")
+        shutil.rmtree(home / remote.BUILD_DIR / "mirrors")
+        with patch.dict(os.environ, HOME=str(home)):
+            held = remote.held_heads(remote.Transport("local"))
+        self.assertEqual(held["parent"], [git(self.worktree, "rev-parse", "HEAD")])
 
     def test_new_mirror_adopts_heads_of_existing_host_checkouts(self):
         home = self.base / "legacy-host"
@@ -288,7 +301,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual((first.returncode, second.returncode), (3, 3), out + err)
         self.assertEqual(git(mirror, "rev-parse", "refs/c11/" + manifest["head"]), manifest["head"])
         for tag in ("tag-a", "tag-b"):
-            self.assertEqual(git(home / remote.BUILD_DIR / tag / "source", "rev-parse", "HEAD"), manifest["head"])
+            self.assertEqual(git(home / remote.BUILD_DIR / tag / "source.noindex", "rev-parse", "HEAD"), manifest["head"])
 
     def test_interrupted_mirror_initialization_is_rebuilt(self):
         home = self.base / "interrupted-host"
@@ -385,7 +398,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["compile"], "ok")
         self.assertEqual(result["tests"], "failed")
         self.assertIn("parallel-workers=8", (artifacts / "build.log").read_text())
-        self.assertIn("derived-data=" + str(build_root / "fixture/derived-test"), (artifacts / "build.log").read_text())
+        self.assertIn("derived-data=" + str(build_root / "fixture/derived-test.noindex"), (artifacts / "build.log").read_text())
         self.assertEqual((artifacts / "tests.xcresult/failure.txt").read_text(), "diagnostic")
         # Exercise the client's failed-request retrieval with the emitted artifacts.
         for name in ("remote_build.py", "host_test_quarantine.py", "atlas_build_slots.py", "with-build-lock.sh"):
@@ -404,7 +417,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(retrieved[0].read_text(), "diagnostic")
         # Reuse the tag after a gitlink changes. Its old bundle origin cannot
         # supply the new module commit; the explicit new module bundle must.
-        source = home / remote.BUILD_DIR / "fixture/source"
+        source = home / remote.BUILD_DIR / "fixture/source.noindex"
         git(source, "config", "fetch.recurseSubmodules", "true")
         module = self.worktree / "ghostty"
         git(module, "config", "user.name", "Fixture")
@@ -467,6 +480,154 @@ class RoutingTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertFalse(result["ok"])
         self.assertIn("TEST BUILD SUCCEEDED", result["error"])
+
+    # Where each mode's cache lives on the build host, under the home folder.
+    CACHES = {"test": "c11-builds/fixture/derived-test", "release": "c11-builds/fixture/derived-release",
+              "debug": "Library/Developer/Xcode/DerivedData/c11-fixture"}
+
+    def _cache_build(self, home, mode):
+        """One locked remote() build in `mode` with fake build scripts that record the cache folder
+        they were handed and build into it. Returns the exit code and that folder."""
+        scripts = self.worktree / "scripts"
+        scripts.mkdir(exist_ok=True)
+        (scripts / "host-test-quarantine.tsv").write_text("")
+        seen = self.base / ("seen-" + mode)
+        # Test mode hands its folder over in C11_TEST_DERIVED_DATA; debug and release pass --derived-data.
+        body = ("#!/bin/sh\nderived=\"$C11_TEST_DERIVED_DATA\"\n"
+                "while [ $# -gt 0 ]; do [ \"$1\" = --derived-data ] && derived=\"$2\"; shift; done\n"
+                "printf '%s\\n' \"$derived\" > \"$SEEN\"\n"
+                # Like Xcode, fail when SwiftPM's state names a binary artifact that is not there.
+                "state=\"$derived/SourcePackages/workspace-state.json\"\n"
+                "if [ -f \"$state\" ]; then\n"
+                "  artifact=$(sed -n 's/.*\"path\" *: *\"\\([^\"]*\\)\".*/\\1/p' \"$state\")\n"
+                "  [ -d \"$artifact\" ] || { echo \"error: There is no XCFramework found at '$artifact'\"; exit 65; }\n"
+                "else\n"
+                "  mkdir -p \"$derived/SourcePackages/artifacts/Fixture.xcframework\"\n"
+                "  printf '{\"object\": {\"artifacts\": [{\"path\": \"%s\"}]}, \"version\": 7}\\n' "
+                "\"$derived/SourcePackages/artifacts/Fixture.xcframework\" > \"$state\"\n"
+                "fi\n"
+                "mkdir -p \"$derived/Build/Products\" && echo built >> \"$derived/Build/Products/built.txt\"\n")
+        if mode == "test":
+            body += "echo 'Test Suite Fixture started'\necho 'Executed 1 test'\necho '** TEST SUCCEEDED **'\n"
+        else:
+            app = "Debug/c11 DEV fixture.app" if mode == "debug" else "Release/c11 STAGING fixture.app"
+            body += ("app=\"$derived/Build/Products/" + app + "\"\n"
+                     "mkdir -p \"$app/Contents/MacOS\" && echo binary > \"$app/Contents/MacOS/c11\"\n")
+        for name in ("test-unit-local.sh", "reload.sh", "reloads.sh"):
+            (scripts / name).write_text(body)
+            (scripts / name).chmod(0o755)
+        self.args.mode = mode
+        self.args.extra = ["-only-testing:c11LogicTests/Fixture"] if mode == "test" else []
+        payload = Path(tempfile.mkdtemp(dir=self.base))
+        manifest = remote.snapshot(self.worktree, payload, self.args)
+        fake = self.base / "fake-tools"
+        fake.mkdir(exist_ok=True)
+        for name, value in (("xcodebuild", "Xcode 26.3"), ("zig", "0.15.2")):
+            (fake / name).write_text("#!/bin/sh\necho '" + value + "'\n")
+            (fake / name).chmod(0o755)
+        manifest["zig_dir"] = str(fake)
+        (payload / "identity.json").write_text(json.dumps(manifest))
+        with patch.dict(os.environ, HOME=str(home), SEEN=str(seen)):
+            code = remote.remote(payload, locked=True)
+        return code, Path(seen.read_text().strip()), manifest
+
+    def test_each_mode_renames_an_existing_cache_folder_in_place_and_builds_in_it(self):
+        for mode, cache in self.CACHES.items():
+            with self.subTest(mode=mode):
+                home = self.base / ("home-" + mode)
+                # A tag from before the rename: its first build made the .noindex folders, so put
+                # them back under the old names, as an older script left them.
+                code, _, _ = self._cache_build(home, mode)
+                self.assertEqual(code, 0)
+                old_cache, old_source = home / cache, home / "c11-builds/fixture/source"
+                for old in (old_cache, old_source):
+                    os.rename(old.with_name(old.name + ".noindex"), old)
+                # SwiftPM's state names its artifacts under the folder's old name, as Xcode wrote it.
+                state = old_cache / "SourcePackages/workspace-state.json"
+                state.write_text(state.read_text().replace(old_cache.name + ".noindex/", old_cache.name + "/"))
+                self.assertIn(old_cache.name + "/SourcePackages/", state.read_text())
+                cache_inode = (old_cache / "Build/Products/built.txt").stat().st_ino
+                source_inode = (old_source / ".git/HEAD").stat().st_ino
+                code, seen, manifest = self._cache_build(home, mode)
+                self.assertEqual(code, 0)
+                new_cache, new_source = home / (cache + ".noindex"), home / "c11-builds/fixture/source.noindex"
+                self.assertEqual(seen.resolve(), new_cache.resolve(), "the build was handed the .noindex folder")
+                self.assertFalse(os.path.lexists(old_cache))
+                self.assertFalse(os.path.lexists(old_source))
+                # The same files, renamed, not copied: the tag's disk use does not double.
+                self.assertEqual((new_cache / "Build/Products/built.txt").stat().st_ino, cache_inode)
+                self.assertEqual((new_cache / "Build/Products/built.txt").read_text(), "built\nbuilt\n")
+                self.assertEqual((new_source / ".git/HEAD").stat().st_ino, source_inode)
+                self.assertEqual(git(new_source, "rev-parse", "HEAD"), manifest["head"])
+                state = (new_cache / "SourcePackages/workspace-state.json").read_text()
+                self.assertIn(new_cache.name + "/SourcePackages/artifacts/Fixture.xcframework", state)
+                self.assertNotIn(old_cache.name + "/SourcePackages", state)
+
+    def test_a_build_stopped_after_the_rename_is_repaired_by_the_next(self):
+        # The folder already has its .noindex name, but SwiftPM's state still names the old one,
+        # as a build stopped between the rename and the state fix leaves it.
+        home = self.base / "home-stopped"
+        code, _, _ = self._cache_build(home, "test")
+        self.assertEqual(code, 0)
+        cache = home / (self.CACHES["test"] + ".noindex")
+        state = cache / "SourcePackages/workspace-state.json"
+        state.write_text(state.read_text().replace("derived-test.noindex/", "derived-test/"))
+        self.assertNotIn(".noindex/", state.read_text())
+        code, seen, _ = self._cache_build(home, "test")
+        self.assertEqual(code, 0, "a stale state left by a stopped build must not fail the tag's next build")
+        self.assertEqual(seen.resolve(), cache.resolve())
+        self.assertIn("derived-test.noindex/SourcePackages/", state.read_text())
+
+    def test_a_client_on_the_build_host_copies_its_app_into_the_noindex_folder(self):
+        home = self.base / "home-client"
+        derived = home / "Library/Developer/Xcode/DerivedData"
+        with patch.dict(os.environ, HOME=str(home)):
+            # A laptop: no build has renamed anything here.
+            self.assertEqual(remote.app_derived_data("fixture"), derived / "c11-fixture")
+            # The build host: the locked child renamed the folder before the client copies.
+            (derived / "c11-fixture.noindex").mkdir(parents=True)
+            self.assertEqual(remote.app_derived_data("fixture"), derived / "c11-fixture.noindex")
+
+    def test_package_state_is_repointed_in_plain_and_escaped_json(self):
+        old, new = self.base / "c11-builds/t/derived-test", self.base / "c11-builds/t/derived-test.noindex"
+        (new / "SourcePackages").mkdir(parents=True)
+        plain, escaped = str(old) + "/SourcePackages/a/X.xcframework", str(old).replace("/", "\\/") + "\\/x"
+        other = str(old) + "-other/kept"  # a sibling whose name starts the same is not touched
+        state = new / "SourcePackages/workspace-state.json"
+        state.write_text(json.dumps({"paths": [plain, other]})[:-1] + ', "raw": "' + escaped + '"}')
+        remote.repoint_package_state(new, old)
+        text = state.read_text()
+        self.assertIn(str(new) + "/SourcePackages/a/X.xcframework", text)
+        self.assertIn(str(new).replace("/", "\\/") + "\\/x", text)
+        self.assertIn(other, text)
+        self.assertNotIn(str(old) + "/", text)
+        self.assertEqual(json.loads(text)["paths"][1], other)
+        self.assertEqual(sorted(p.name for p in state.parent.iterdir()), ["workspace-state.json"])
+
+    def test_a_new_tag_builds_only_under_noindex_names(self):
+        home = self.base / "home"
+        code, seen, _ = self._cache_build(home, "test")
+        self.assertEqual(code, 0)
+        self.assertEqual(seen.resolve(), (home / (self.CACHES["test"] + ".noindex")).resolve())
+        folders = sorted(p.name for p in (home / "c11-builds/fixture").iterdir() if p.is_dir())
+        self.assertEqual(folders, ["artifacts", "derived-test.noindex", "source.noindex"])
+
+    def test_an_old_cache_beside_its_noindex_folder_is_left_alone_and_named(self):
+        home = self.base / "home"
+        code, _, _ = self._cache_build(home, "test")
+        self.assertEqual(code, 0)
+        # An older script built the tag again after the rename, under the old name.
+        stray = home / self.CACHES["test"]
+        stray.mkdir()
+        (stray / "older-build.txt").write_text("older")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code, seen, _ = self._cache_build(home, "test")
+        self.assertEqual(code, 0)
+        self.assertEqual(seen.resolve(), (home / (self.CACHES["test"] + ".noindex")).resolve())
+        self.assertEqual((seen / "Build/Products/built.txt").read_text(), "built\nbuilt\n")
+        self.assertEqual((stray / "older-build.txt").read_text(), "older")
+        self.assertIn(str(stray.resolve()) + " also exists", errors.getvalue())
 
     def test_kit_route_requires_native_test_marker_and_returns_hashed_archive(self):
         scripts = self.worktree / "scripts"

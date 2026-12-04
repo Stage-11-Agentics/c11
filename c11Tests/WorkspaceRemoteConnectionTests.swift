@@ -410,8 +410,10 @@ final class RemoteProxySessionLoopbackTests: XCTestCase {
         _ = try? await BrowserRemoteProxyRouting.direct.fetchFavicon(
             request("http://127.0.0.1:\(redirector.port)/favicon.ico"), session: direct, maximumBytes: BrowserFavicon.maximumBytes
         )
-        XCTAssertEqual(redirector.connections, 1)
-        XCTAssertEqual(probe.connections, 1, "the control must show a direct request reaches the probe")
+        // At least once: the probes answer and close without reading the request, so the client may
+        // see a reset and retry the GET on a new connection.
+        XCTAssertGreaterThanOrEqual(redirector.connections, 1)
+        XCTAssertGreaterThanOrEqual(probe.connections, 1, "the control must show a direct request reaches the probe")
     }
 
     func testNoAuthSocksGreetingGetsNoAcceptableMethod() throws {

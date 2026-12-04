@@ -581,17 +581,19 @@ check_commit() {
   [[ "$got" == "$want" ]] || die "refusing to sign $app: built from ${got:-unknown commit}, HEAD is $want"
 }
 
+# remote_build.py renames the tag's derived-release to derived-release.noindex (Spotlight skips
+# it) on its first build there; a build from an older script still writes the old name.
 pristine_app() {
-  local products="$BUILD_ROOT/$(slug_of "$TAG")/derived-release/Build/Products/Release"
-  if [[ -d "$products/c11.app" ]]; then
-    printf '%s\n' "$products/c11.app"
-    return 0
-  fi
-  if [[ -d "$products/c11.app" ]]; then
-    printf '%s\n' "$products/c11.app"
-    return 0
-  fi
-  die "no pristine app under $products"
+  local tag_dir products
+  tag_dir="$BUILD_ROOT/$(slug_of "$TAG")"
+  for products in "$tag_dir/derived-release.noindex/Build/Products/Release" \
+                  "$tag_dir/derived-release/Build/Products/Release"; do
+    if [[ -d "$products/c11.app" ]]; then
+      printf '%s\n' "$products/c11.app"
+      return 0
+    fi
+  done
+  die "no pristine app under $tag_dir/derived-release.noindex or $tag_dir/derived-release"
 }
 
 do_sign_source() {

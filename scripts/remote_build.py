@@ -28,6 +28,9 @@ REPOS = {"parent": "", "ghostty": "ghostty", "vendor-bonsplit": "vendor/bonsplit
 EXCLUDED = (".git", ".lattice", ".etch", "DerivedData", "build", "build-*",
             "GhosttyKit.xcframework", "ghostty/zig-out", "ghostty/.zig-cache",
             "c11d/zig-out", "c11d/.zig-cache", "web/node_modules")
+# Spotlight skips a folder whose name ends in .noindex, so every folder a build writes
+# thousands of files into on the build host carries it.
+NOINDEX = ".noindex"
 # The build host's free-space floor for a new tag lives in atlas_build_slots.py (--tag-floor).
 # This variable replaces the floor for one deliberate build; every use is logged.
 FLOOR_OVERRIDE_ENV = "C11_BUILD_HOST_FLOOR_GIB"
@@ -332,7 +335,9 @@ def ready_mirror(mirror, subpath):
     staging = mirror.with_name(mirror.name + ".init")
     shutil.rmtree(staging, ignore_errors=True)
     run(["git", "init", "--quiet", "--bare", staging])
-    for checkout in sorted((Path.home() / BUILD_DIR).glob("*/source")):
+    builds = Path.home() / BUILD_DIR
+    # source.noindex once a build has renamed a tag's checkout; source before that.
+    for checkout in sorted([*builds.glob("*/source" + NOINDEX), *builds.glob("*/source")]):
         repo = checkout / subpath
         head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
@@ -574,6 +579,54 @@ def require_test_success(build_log, source, env):
     raise ValueError("test action did not report a passing xcresult or nonzero test summary")
 
 
+def noindex_folder(path):
+    """The .noindex name of a build-host cache folder, after renaming the folder in place on first use.
+
+    Only the locked child calls this. Every build of a tag, older copies of this script included,
+    writes the tag's caches only while it holds the tag's admission lock, so no other build of
+    the tag can be using the folder while it is renamed. The rename stays in one parent folder on
+    one volume: no data moves and the tag's disk use is unchanged. If both names exist (an older
+    copy built under the old name after the rename, or a client on this host copied its app
+    there), this build keeps the .noindex folder, leaves the other alone and names it."""
+    path = Path(path)
+    target = path.with_name(path.name + NOINDEX)
+    if os.path.lexists(path):
+        if os.path.lexists(target):
+            print(f"[remote-build] {path} also exists; this build uses {target.name} and leaves it alone "
+                  "(prune it with the tag if an older build script left it)", file=sys.stderr, flush=True)
+        else:
+            os.rename(path, target)
+            print(f"[remote-build] renamed {path} to {target.name}, a name Spotlight skips", flush=True)
+            repoint_package_state(target, path)
+    return target
+
+
+def repoint_package_state(derived, old):
+    """Points SwiftPM's package state in a renamed DerivedData folder at the folder's new name.
+
+    SwiftPM records each binary artifact (Sentry's and Sparkle's xcframeworks) by absolute path in
+    SourcePackages/workspace-state.json, and Xcode fails on a stale one ("There is no XCFramework
+    found at ...") instead of resolving it again. The rest of DerivedData is keyed by build
+    description and rebuilds itself under the new path."""
+    state = Path(derived) / "SourcePackages" / "workspace-state.json"
+    if not state.is_file():
+        return
+    text = state.read_text()
+    fixed = text
+    old, derived = Path(old), Path(derived)
+    # The path as Xcode was handed it, and with its parent's links resolved.
+    for before, after in {(str(old), str(derived)),
+                          (str(old.parent.resolve() / old.name), str(derived.parent.resolve() / derived.name))}:
+        for separator in ("/", "\\/"):  # JSON may escape the slashes
+            fixed = fixed.replace(before.replace("/", separator) + separator,
+                                  after.replace("/", separator) + separator)
+    if fixed != text:
+        temporary = state.with_name(state.name + ".c11-repoint")
+        temporary.write_text(fixed)
+        os.replace(temporary, state)
+        print(f"[remote-build] pointed {state.name} at {derived.name}", flush=True)
+
+
 def append_gate_record(manifest, result, *, started):
     """Append one serialized owner-gate measurement on the build host."""
     record = {
@@ -651,7 +704,7 @@ def remote(payload, locked=False):
                   slot_wait_seconds=round(slot_wait, 3), build_seconds=0.0, test_seconds=0.0)
     try:
         # Stable per-tag paths preserve incremental compiler/Zig caches between invocations.
-        source = base / "source"
+        source = noindex_folder(base / "source")
         prior_overlay = base / "last-overlay.json"
         if prior_overlay.exists():
             for item in json.loads(prior_overlay.read_text()):
@@ -695,7 +748,7 @@ def remote(payload, locked=False):
             command = [sys.executable, source / "scripts/build-ghosttykit-admitted.py", artifacts]
             app = None
         elif mode in ("test", "test-build"):
-            env["C11_TEST_DERIVED_DATA"] = str(base / "derived-test")
+            env["C11_TEST_DERIVED_DATA"] = str(noindex_folder(base / "derived-test"))
             env["C11_TEST_SCHEME"] = manifest.get("test_scheme", "c11-unit")
             if env["C11_TEST_SCHEME"] == "c11-logic":
                 env["C11_TEST_PARALLEL_WORKERS"] = "8"
@@ -707,11 +760,12 @@ def remote(payload, locked=False):
             app = None
         else:
             if mode == "debug":
-                derived = Path.home() / "Library/Developer/Xcode/DerivedData" / ("c11-" + manifest["slug"])
+                derived = noindex_folder(Path.home() / "Library/Developer/Xcode/DerivedData" /
+                                         ("c11-" + manifest["slug"]))
                 command = [source / "scripts/reload.sh", "--tag", tag, "--no-launch", "--derived-data", derived]
                 app = derived / "Build/Products/Debug" / ("c11 DEV " + tag + ".app")
             else:
-                derived = base / "derived-release"
+                derived = noindex_folder(base / "derived-release")
                 command = [source / "scripts/reloads.sh", "--tag", tag, "--no-launch", "--derived-data", derived,
                            *manifest["release_options"]]
                 app = derived / "Build/Products/Release" / ("c11 STAGING " + tag + ".app")

@@ -376,6 +376,34 @@ class ReleaseLocalStageTests(unittest.TestCase):
         self.assertEqual(json.loads((app / "Resources" / "hc-pin.json").read_text())["executableSHA256"], helper_sha)
         self.assertEqual(record["hc_pin_executable_sha256"], helper_sha)
 
+    def test_stage_fetches_the_build_from_the_hosts_noindex_products(self):
+        """Without a pristine build, the stage builds on the host and fetches the app from where
+        remote_build.py leaves release mode's products: derived-release.noindex in the tag's folder."""
+        box = self.sandbox()
+        built = box.root / "host-build" / "c11.app"
+        shutil.move(str(box.out / "pristine" / "c11.app"), str(built))
+        shutil.rmtree(box.out / "pristine")
+        info_path = built / "Contents" / "Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        info["C11Fixture"] = "host products"
+        info_path.write_bytes(plistlib.dumps(info))
+        products = box.home / "c11-builds" / f"release-local-v{VERSION.replace('.', '-')}" / \
+            "derived-release.noindex" / "Build" / "Products" / "Release"
+        (box.state / "remote-build.json").write_text(json.dumps({
+            "app": str(built), "products": str(products), "head": box.head,
+            "staging": str(box.root / "client" / "c11 STAGING release.app"),
+            "invocation": str(box.root / "client" / "invocation")}))
+        run = box.run("--stage", TAG)
+        self.assertEqual(run.code, 0, run.output)
+        self.assertIn(f"fetching pristine c11.app from {products.parent.parent.parent}", run.output)
+        self.assertEqual(len(calls_of(run, "remote-build.sh")), 1)
+        fetched = [c["argv"][-2] for c in calls_of(run, "rsync")]
+        self.assertEqual(fetched[0], str(products / "c11.app"))
+        with (box.out / "stage" / "c11.app" / "Contents" / "Info.plist").open("rb") as handle:
+            self.assertEqual(plistlib.load(handle)["C11Fixture"], "host products")
+        identity = json.loads((box.out / "pristine" / "build-identity.json").read_text())
+        self.assertTrue(identity["products"].endswith("/derived-release.noindex/Build/Products/Release"))
+
     # 2 ----------------------------------------------------------------------
     def test_stage_refuses_when_a_release_exists(self):
         for draft in (True, False):

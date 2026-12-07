@@ -1298,7 +1298,7 @@ Changes to what reaches the socket and agents in 1.0:
   in front of an agent. The typed doorbell is withheld while the operator
   has a draft in the target panel; a native route never reads or edits the
   composer and is not held by a draft
-  (`Sources/Mailbox/MailboxDoorbell.swift:256-257`).
+  (`Sources/Mailbox/MailboxDoorbell.swift:262-263`).
 - `c11 send` reads the panel's prompt state first and refuses to type
   into an operator draft or a Claude question or plan chooser it finds
   there unless `--allow-unguarded` is passed;
@@ -1476,8 +1476,9 @@ Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store an
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)
 CLI/ClaudeMailboxCommand.swift                         (c11 grok-mailbox sidecar)
 Sources/Mailbox/MailboxPanelResolver.swift:308-382     (MailboxDeliveryPolicy: mail on by default)
-Sources/Mailbox/MailboxDoorbell.swift:1011-1188        (MailboxDoorbellRecovery: clearing c11's own line)
-Sources/Workspace.swift:10249-10333                    (recovery: look, other writers, Control-U, look)
+Sources/Mailbox/MailboxDoorbell.swift:1001-1065        (MailboxDoorbellRing: the line, the checks, the Return alone)
+Sources/Mailbox/MailboxDoorbell.swift:1082-1259        (MailboxDoorbellRecovery: clearing c11's own line)
+Sources/Workspace.swift:10233-10292                    (recovery: look, other writers, Control-U, look)
 Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
 Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)

@@ -26,6 +26,37 @@ final class HCDisconnectedInputTests: XCTestCase {
         XCTAssertTrue(policy.noticeIsOperators)
     }
 
+    /// C11-722: what the doorbell's recovery asks before it clears its own line. Another writer's input handed
+    /// to this panel is counted from the moment it is handed over, and reads as in flight while it is being
+    /// written: its text may not be on screen yet, so no look at the composer can see it. The mailbox's own
+    /// writes are not another writer.
+    func testAnotherWritersInputIsCountedAndSeenInFlightAndTheMailboxsOwnIsNot() async {
+        let f = HCReconnectFixture()
+        let policy = HCDisconnectedInput(panelID: f.panelID, setAdmission: HCReconnectTestAttachment.setAdmission,
+                                         resetFault: { _, _ in true }, changed: { _ in })
+        policy.bind(f.attachment, display: f.display(1))
+        let before = policy.submitsStartedByOthers
+        XCTAssertFalse(policy.hasSubmitInFlight)
+        _ = await policy.submit(f.request(source: .mailbox))
+        XCTAssertEqual(policy.submitsStartedByOthers, before, "the doorbell's own line is not another writer")
+
+        var countedWhileWriting: [UInt64] = []
+        var inFlightWhileWriting: [Bool] = []
+        f.attachment.submitHandler = { request in
+            countedWhileWriting.append(policy.submitsStartedByOthers)
+            inFlightWhileWriting.append(policy.hasSubmitInFlight)
+            return .written(HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
+                                           bodyBytesWritten: request.payload.count, returnWritten: request.submitReturn))
+        }
+        let others: [HCInputSource] = [.socket, .feed, .textBox]
+        for source in others { _ = await policy.submit(f.request(source: source)) }
+        XCTAssertEqual(policy.submitsStartedByOthers, before + UInt64(others.count))
+        XCTAssertEqual(countedWhileWriting, [before + 1, before + 2, before + 3],
+                       "counted before the write begins, not once it has landed")
+        XCTAssertEqual(inFlightWhileWriting, [true, true, true])
+        XCTAssertFalse(policy.hasSubmitInFlight, "nothing is in flight once the writes have ended")
+    }
+
     func testInterruptedCompleteBodyPreservesTransportReceiptAndRequiresNewAttachment() async {
         let f = HCReconnectFixture()
         let request = f.request()

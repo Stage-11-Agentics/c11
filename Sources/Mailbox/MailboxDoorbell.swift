@@ -993,6 +993,77 @@ enum MailboxHeadlessPrompt {
     }
 }
 
+/// C11-713: the ring of a panel with a screen, as the writes it makes. The line and its Return are two
+/// writes with the check between them, as the ring of a panel with no screen writes them. Each write is
+/// checked before any byte and refused whole, and nothing is asked between a write's text and its Return, so
+/// a check that says no costs the Return and nothing else: no write is cut, and the panel's input is not
+/// paused.
+enum MailboxDoorbellRing {
+    struct Write: Equatable, Sendable {
+        let text: String
+        /// Whether a Return follows the text in this same write.
+        let submit: Bool
+    }
+
+    /// The line goes out with no Return of its own.
+    static let line = Write(text: MailboxDoorbell.text, submit: false)
+    /// The Return, alone, once a look has read exactly the line back.
+    static let bareReturn = Write(text: "", submit: true)
+
+    struct Effects {
+        /// One write through the panel's input. The panel's check (`needsComposer`: the line must be in the
+        /// composer) is asked once more before any byte, on the screen the input itself holds current.
+        var write: @MainActor (Write, _ needsComposer: Bool) async -> HCInputOutcome
+        /// One look at the panel, now: may the Return go in?
+        var look: @MainActor () -> Bool
+        /// Whether the look's no could come out differently a moment later (a busy read, a line not drawn yet).
+        var lookAgain: @MainActor () -> Bool
+        /// A test's forced no (`debug.mailbox.refuse_return_check`).
+        var forcedRefusal: @MainActor () -> Bool = { false }
+        /// The burst the agent must see end before a Return is a submit.
+        var settle: @MainActor () async -> Void
+        var sleep: @MainActor (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
+    }
+
+    struct Result {
+        /// The line's write. Nil for a look that found the line already there (a stranded line).
+        var line: HCInputOutcome?
+        /// The Return's write. Nil when it was never asked for.
+        var submit: HCInputOutcome?
+        /// A fresh ring whose line is in the composer and whose Return was not written.
+        var returnWithheld = false
+    }
+
+    @MainActor
+    static func run(freshRing: Bool, _ effects: Effects) async -> Result {
+        var result = Result()
+        if freshRing { result.line = await effects.write(line, false) }
+        var lineWritten = !freshRing
+        if case .written(let receipt)? = result.line, receipt.bodyBytesWritten > 0 { lineWritten = true }
+        guard lineWritten else { return result }
+        var allowed = !freshRing
+        if freshRing {
+            await effects.settle()
+            // C11-710: one look can lose the terminal's lock to a redraw, or land before the agent has drawn
+            // the line. A no that another look cannot change is not asked again.
+            for look in 0..<MailboxDoorbellRecovery.returnLooks {
+                if look > 0 { await effects.sleep(MailboxDoorbellRecovery.returnLookGapNanoseconds) }
+                if effects.forcedRefusal() { break }
+                if effects.look() { allowed = true; break }
+                guard effects.lookAgain() else { break }
+            }
+        }
+        guard allowed else {
+            result.returnWithheld = true
+            return result
+        }
+        result.submit = await effects.write(bareReturn, true)
+        // Refused before any byte, by that check or by the panel's input: the line is there with no Return.
+        if freshRing, case .refused? = result.submit { result.returnWithheld = true }
+        return result
+    }
+}
+
 /// C11-710, C11-713: what c11 does when the check before its own doorbell's Return says no.
 ///
 /// The doorbell writes its line and its Return as two writes, with that check between them. A no leaves the

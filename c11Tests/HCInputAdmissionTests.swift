@@ -285,6 +285,82 @@ final class HCInputAdmissionTests: XCTestCase {
         guard case .written = await input.submit(request()) else { return XCTFail("the panel was paused") }
     }
 
+    /// The mailbox doorbell's ring through a real input coordinator. `returnAllowed` is what every look at the
+    /// composer before the Return answers; `lineAllowed` what the check before the line answers.
+    @MainActor
+    private func doorbellRing(freshRing: Bool = true, lineAllowed: Bool = true, returnAllowed: Bool,
+                              writer: HCAdmissionReturnWriter, input: HCInputCoordinator)
+        async -> (result: MailboxDoorbellRing.Result, writes: [MailboxDoorbellRing.Write], looks: Int) {
+        let panel = panel, key = key
+        var writes: [MailboxDoorbellRing.Write] = []
+        var looks = 0
+        let result = await MailboxDoorbellRing.run(freshRing: freshRing, MailboxDoorbellRing.Effects(
+            write: { write, needsComposer in
+                writes.append(write)
+                return await input.submit(HCInputRequest(operationID: UUID(), panelID: panel, key: key,
+                    attachmentGeneration: 3, source: .mailbox, payload: Data(write.text.utf8),
+                    submitReturn: write.submit, screenGuard: { _ in needsComposer ? returnAllowed : lineAllowed }))
+            },
+            look: { looks += 1; return returnAllowed },
+            lookAgain: { true },
+            settle: {},
+            sleep: { _ in }))
+        return (result, writes, looks)
+    }
+
+    /// C11-713: the doorbell's line and its Return are two writes with the check between them. A check that
+    /// says no leaves the line in the composer with no Return, as before, but no write was cut: the line's
+    /// write ended whole, the Return was never asked of the panel's input, and the panel is not paused.
+    @MainActor
+    func testADoorbellWhoseReturnCheckSaysNoCutsNoWriteAndPausesNothing() async {
+        let writer = HCAdmissionReturnWriter()
+        let input = coordinator(writer, encoder: HCAdmissionDoorbellEncoder())
+        let ring = await doorbellRing(returnAllowed: false, writer: writer, input: input)
+        XCTAssertTrue(ring.result.returnWithheld)
+        XCTAssertEqual(ring.looks, MailboxDoorbellRecovery.returnLooks, "every look the check allows was taken")
+        XCTAssertEqual(ring.writes, [MailboxDoorbellRing.Write(text: MailboxDoorbell.text, submit: false)],
+                       "one write, the line with no Return of its own; the Return was never asked for")
+        XCTAssertEqual(writer.received, Data(MailboxDoorbell.text.utf8), "the line, and no Return byte")
+        guard case .written(let receipt)? = ring.result.line else { return XCTFail("the line's write did not end whole") }
+        XCTAssertFalse(receipt.returnWritten)
+        XCTAssertNil(receipt.returnWithheld, "nothing was withheld inside a write")
+        XCTAssertNil(ring.result.submit)
+        // Nothing was cut, so nothing is paused: the next send goes in.
+        guard case .written = await input.submit(request()) else { return XCTFail("the panel was paused") }
+    }
+
+    /// C11-713: with every check saying yes the ring is the line, then the Return alone. A check that refuses
+    /// the line writes nothing at all, and a line found already in the composer gets only the Return.
+    @MainActor
+    func testADoorbellIsTheLineThenItsReturnAlone() async {
+        let writer = HCAdmissionReturnWriter()
+        let input = coordinator(writer, encoder: HCAdmissionDoorbellEncoder())
+        let ring = await doorbellRing(returnAllowed: true, writer: writer, input: input)
+        XCTAssertFalse(ring.result.returnWithheld)
+        XCTAssertEqual(ring.looks, 1, "the first look said yes")
+        XCTAssertEqual(ring.writes, [MailboxDoorbellRing.Write(text: MailboxDoorbell.text, submit: false),
+                                     MailboxDoorbellRing.Write(text: "", submit: true)])
+        XCTAssertEqual(writer.received, Data(MailboxDoorbell.text.utf8) + Data([13]))
+        guard case .written(let receipt)? = ring.result.submit else { return XCTFail("the Return was not written") }
+        XCTAssertTrue(receipt.returnWritten)
+
+        let refusedWriter = HCAdmissionReturnWriter()
+        let refusedInput = coordinator(refusedWriter, encoder: HCAdmissionDoorbellEncoder())
+        let refused = await doorbellRing(lineAllowed: false, returnAllowed: true, writer: refusedWriter, input: refusedInput)
+        guard case .refused(.guardRefused)? = refused.result.line else { return XCTFail("the line went in past its check") }
+        XCTAssertFalse(refused.result.returnWithheld, "no line went out, so there is no Return to withhold")
+        XCTAssertEqual(refused.writes.count, 1)
+        XCTAssertEqual(refused.looks, 0)
+        XCTAssertTrue(refusedWriter.received.isEmpty, "zero bytes")
+        guard case .written = await refusedInput.submit(request()) else { return XCTFail("the panel was paused") }
+
+        let strandedWriter = HCAdmissionReturnWriter()
+        let stranded = await doorbellRing(freshRing: false, returnAllowed: true, writer: strandedWriter,
+                                          input: coordinator(strandedWriter, encoder: HCAdmissionDoorbellEncoder()))
+        XCTAssertEqual(stranded.writes, [MailboxDoorbellRing.Write(text: "", submit: true)])
+        XCTAssertEqual(strandedWriter.received, Data([13]), "the line already there gets its Return and nothing else")
+    }
+
     /// C11-710: three noes withhold the Return, as one did. The write still ends as interrupted and the pause
     /// still latches; the receipt now says the check itself withheld the Return, with the body out whole.
     func testThreeNoesWithholdTheReturnAndTheReceiptSaysTheCheckDidIt() async {
@@ -954,6 +1030,16 @@ private struct HCAdmissionEncoder: HCInputEncoder {
     func maximumEncodedBytes(for request: HCInputRequest) -> Int? { request.payload.count + 1 + 18 }
     func encode(_ request: HCInputRequest) async -> Result<[HCOutboundFrame], HCInputRefusal> {
         .success([.data(expand ? request.payload + request.payload : request.payload), .submitReturn(Data([13]))])
+    }
+}
+/// Encodes what was asked for: the text when there is any, and a Return only for a write that submits.
+private struct HCAdmissionDoorbellEncoder: HCInputEncoder {
+    func maximumEncodedBytes(for request: HCInputRequest) -> Int? { request.payload.count + 1 + 18 }
+    func encode(_ request: HCInputRequest) async -> Result<[HCOutboundFrame], HCInputRefusal> {
+        var frames: [HCOutboundFrame] = []
+        if !request.payload.isEmpty { frames.append(.data(request.payload)) }
+        if request.submitReturn { frames.append(.submitReturn(Data([13]))) }
+        return .success(frames)
     }
 }
 private actor HCAdmissionHeldEncoder: HCInputEncoder {

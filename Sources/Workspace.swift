@@ -10077,50 +10077,34 @@ final class Workspace: Identifiable, ObservableObject {
             // C11-710: a line is going out. Marked before the write, so a panel that moves to another workspace
             // while the write waits carries the mark with its ledger; settled once the ring has ended.
             let markedBefore = self.mailboxStdinState.doorbell.ledger(for: surfaceId).withheldLine
-            // C11-713: the line and its Return are two writes, with the check between them, as the path for a
-            // panel with no screen writes them. A check that says no then costs nothing but the Return: no
-            // write is cut, so the panel's input is not paused. Each write still has its own check before any
-            // byte (`screenGuard`), which refuses the whole write.
-            var lineOutcome: HCInputOutcome?
-            var returnOutcome: HCInputOutcome?
-            var returnWithheld = false
+            // C11-713: the line and its Return are two writes with the check between them
+            // (`MailboxDoorbellRing`), so a check that says no cuts no write and pauses nothing.
             if freshRing {
                 self.mailboxStdinState.doorbell.update(surfaceId: surfaceId) { $0.withheldLine = true }
-                lineOutcome = await terminalSurface.submitHCInput(MailboxDoorbell.text, submit: false, source: .mailbox,
-                                                                  screenGuard: { _ in guardPrompt(false) })
             }
-            var lineWritten = !freshRing
-            if case .written(let receipt)? = lineOutcome, receipt.bodyBytesWritten > 0 { lineWritten = true }
-            if lineWritten {
-                var allowed = !freshRing
-                if freshRing {
-                    // The burst the agent must see end before a Return is a submit.
-                    try? await Task.sleep(nanoseconds: MailboxHeadlessPrompt.returnSettleNanoseconds())
-                    // C11-710: one look can lose the terminal's lock to a redraw, or land before the agent has
-                    // drawn the line. A no that another look cannot change is not asked again.
-                    for look in 0..<MailboxDoorbellRecovery.returnLooks {
-                        if look > 0 { try? await Task.sleep(nanoseconds: MailboxDoorbellRecovery.returnLookGapNanoseconds) }
-                        #if DEBUG
-                        // A guest forces a withheld Return on a fresh ring (`debug.mailbox.refuse_return_check`).
-                        if MailboxDoorbellDebugRefusal.shared.refuses(panelID: surfaceId) {
-                            lastNo.why = "debug_refusal"
-                            break
-                        }
-                        #endif
-                        if guardPrompt(true) { allowed = true; break }
-                        guard lastNo.worthAnotherLook else { break }
-                    }
-                }
-                if allowed {
-                    // The same check once more, on the screen the port itself holds current, before the byte.
-                    returnOutcome = await terminalSurface.submitHCInput("", submit: true, source: .mailbox,
-                                                                        screenGuard: { _ in guardPrompt(true) })
-                    // Refused before any byte, by that check or by the port: the line is there with no Return.
-                    if freshRing, case .refused? = returnOutcome { returnWithheld = true }
-                } else {
-                    returnWithheld = true
-                }
+            #if DEBUG
+            // A guest forces a withheld Return on a fresh ring (`debug.mailbox.refuse_return_check`).
+            let forced: @MainActor () -> Bool = {
+                guard MailboxDoorbellDebugRefusal.shared.refuses(panelID: surfaceId) else { return false }
+                lastNo.why = "debug_refusal"
+                return true
             }
+            #else
+            let forced: @MainActor () -> Bool = { false }
+            #endif
+            let ring = await MailboxDoorbellRing.run(freshRing: freshRing, MailboxDoorbellRing.Effects(
+                write: { [weak terminalSurface] write, needsComposer in
+                    guard let terminalSurface else { return .refused(.unavailable) }
+                    return await terminalSurface.submitHCInput(write.text, submit: write.submit, source: .mailbox,
+                                                               screenGuard: { _ in guardPrompt(needsComposer) })
+                },
+                look: { guardPrompt(true) },
+                lookAgain: { lastNo.worthAnotherLook },
+                forcedRefusal: forced,
+                settle: { try? await Task.sleep(nanoseconds: MailboxHeadlessPrompt.returnSettleNanoseconds()) }))
+            let lineOutcome = ring.line
+            let returnOutcome = ring.submit
+            let returnWithheld = ring.returnWithheld
             #if DEBUG
             MailboxDoorbellDebugRefusal.shared.ringEnded(panelID: surfaceId)
             #endif

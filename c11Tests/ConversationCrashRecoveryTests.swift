@@ -338,7 +338,8 @@ final class ConversationCrashRecoveryTests: XCTestCase {
         XCTAssertNil(accepted("projects/x/\(uuidA).jsonl"), "relative")
         XCTAssertNil(accepted(transcript(in: otherConfig, folder: launchFolder, id: uuidB)), "another session's file")
         XCTAssertNil(accepted("/etc/passwd"))
-        XCTAssertNil(accepted("/tmp/\u{1B}[2J/\(uuidA).jsonl"), "control bytes")
+        XCTAssertNil(accepted("/tmp/\u{1B}[2J/projects/x/\(uuidA).jsonl"), "control bytes")
+        XCTAssertNil(accepted("/tmp/elsewhere/\(uuidA).jsonl"), "not a Claude projects folder")
         XCTAssertNil(accepted(good, kind: "codex"))
     }
 

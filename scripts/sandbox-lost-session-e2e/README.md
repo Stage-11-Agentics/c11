@@ -2,7 +2,7 @@
 
 Proves, in a sandbox guest with the real app, that a session whose agent moved
 folders is still resumed where it started, and that a panel's mailbox identity
-follows its agent's conversation. Never run on the operator's own machine.
+follows its agent. Never run on the operator's own machine.
 
 ## Run it
 

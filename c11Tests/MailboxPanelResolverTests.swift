@@ -1067,8 +1067,9 @@ final class MailboxIdentityTests: XCTestCase {
         await report(store, sessionA.uppercased(), agent: secondAgent, at: 2_000)
         XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain", "the same conversation, resumed")
         func ref(_ id: String, via: CaptureSource, kind: String = "claude-code", placeholder: Bool = false,
-                 agent: String? = nil, payload: [String: PersistedJSONValue]? = nil) -> ConversationRef {
-            var ref = ConversationRef(kind: kind, id: id, placeholder: placeholder, capturedVia: via, state: .alive, payload: payload)
+                 agent: String? = nil, payload: [String: PersistedJSONValue]? = nil, at: Date = Date()) -> ConversationRef {
+            var ref = ConversationRef(kind: kind, id: id, placeholder: placeholder, capturedAt: at, capturedVia: via,
+                                      state: .alive, payload: payload)
             ref.agentRun = agent
             return ref
         }
@@ -1083,6 +1084,13 @@ final class MailboxIdentityTests: XCTestCase {
         XCTAssertEqual(move(old, ref(sessionB, via: .hook, agent: secondAgent)), another)
         XCTAssertEqual(move(old, ref(sessionB, via: .hook)), another, "an unnamed process is not known to be the same")
         XCTAssertEqual(move(ref(sessionA, via: .hook), ref(sessionB, via: .hook)), another)
+        // One process whose start time could be read once and not the other time.
+        XCTAssertNil(move(ref(sessionA, via: .hook, agent: "pid:4100"), ref(sessionB, via: .hook, agent: firstAgent)))
+        XCTAssertEqual(move(ref(sessionA, via: .hook, agent: "pid:4101"), ref(sessionB, via: .hook, agent: firstAgent)), another)
+        // A conversation recorded without its process (an older build): the
+        // process reporting now was already running then, so it is that agent.
+        XCTAssertNil(move(ref(sessionA, via: .hook), ref(sessionB, via: .hook, agent: laterAgent(4300, startedAt: Date().addingTimeInterval(-3_600)))))
+        XCTAssertEqual(move(ref(sessionA, via: .hook), ref(sessionB, via: .hook, agent: secondAgent)), another)
         XCTAssertNil(move(old, ref(sessionB, via: .scrape, agent: firstAgent)))
         XCTAssertNil(move(nil, ref(sessionB, via: .hook)), "a panel may be given its address before its first agent reports")
         XCTAssertNil(move(ref("claim-1", via: .wrapperClaim, placeholder: true), old))
@@ -1100,6 +1108,81 @@ final class MailboxIdentityTests: XCTestCase {
         XCTAssertEqual(move(old, launch), "\(sessionA)>launch")
         XCTAssertNil(move(launch, codex))
         XCTAssertNil(move(launch, ref(sessionB, via: .runtimeEnv, kind: "codex")))
+        // An agent that let go of its conversation without ending (OpenCode
+        // showing no session) is still that agent when it shows one again;
+        // the next launch in the panel, or another kind of agent, is not.
+        let then = Date(timeIntervalSince1970: 5_000)
+        let unbound = ref("unbound-1", via: .hook, kind: "opencode", placeholder: true,
+                          payload: [ConversationLifecyclePayloadKey.invalidatedConversationID: .string(sessionA)], at: then)
+        func opencodeLaunch(_ at: Date) -> ConversationRef {
+            ref("claim-3", via: .wrapperClaim, kind: "opencode", placeholder: true, at: at)
+        }
+        XCTAssertNil(move(unbound, ref(sessionB, via: .hook, kind: "opencode")))
+        XCTAssertEqual(move(unbound, opencodeLaunch(then.addingTimeInterval(1))), "\(sessionA)>launch")
+        XCTAssertNil(move(unbound, opencodeLaunch(then.addingTimeInterval(-1))), "a claim from before it let go")
+        XCTAssertEqual(move(unbound, ref(sessionB, via: .hook)), another)
+    }
+
+    /// An agent whose process is running has not been replaced, whatever is
+    /// launched or reported in its panel: a run from its own tools, an agent
+    /// nested in its terminal, a report that names no process.
+    func testAnAgentThatIsStillRunningKeepsItsIdentity() async throws {
+        let (store, metadata) = try await seat()
+        let previous = JournalOwnerRecovery.replaceProcessProbeForTesting { pid in
+            pid == 4100 ? MailboxAgentForeground.ProcessTerminalInfo(
+                processGroup: 4100, terminalForegroundGroup: 4100, terminalDevice: 1, isZombie: false, startTime: 1000) : nil
+        }
+        defer { JournalOwnerRecovery.replaceProcessProbeForTesting(previous) }
+        let surface = panelA.uuidString
+        // Its report names no process (a hook recovered later).
+        await report(store, sessionB, agent: nil, at: 2_000)
+        var active = await store.active(for: surface)
+        XCTAssertEqual(active?.id, sessionB)
+        XCTAssertEqual(active?.agentRun, firstAgent, "the running agent's own report")
+        // So does its session bridge, after a cleared context.
+        await store.captureClaudeBridgeSession(surfaceId: surface, sessionID: sessionA, isCurrent: { true })
+        active = await store.active(for: surface)
+        XCTAssertEqual(active?.id, sessionA)
+        XCTAssertEqual(active?.agentRun, firstAgent)
+        XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
+        // Its tool runs another kind of agent, whose wrapper claims the panel.
+        await store.claim(surfaceId: surface, kind: "codex", cwd: "/Users/test/proj", placeholderId: "launch-1",
+                          capturedAt: Date(), expiresAt: nil)
+        XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
+        XCTAssertEqual(values(metadata, workspaceA, panelA)["mailbox.delivery"] as? String, "stdin")
+        let kept = await held(store)
+        XCTAssertTrue(kept.isEmpty)
+    }
+
+    /// The operator resumes a saved conversation in a panel another agent
+    /// used since. That agent's keys are held with its conversation, and the
+    /// resumed one gets its own back: the saved conversation's old process
+    /// says nothing about when the other agent's keys were set.
+    func testAnOperatorResumeOverAnotherAgentGivesEachItsOwnIdentity() async throws {
+        let (store, metadata) = try await seat()
+        let surface = panelA.uuidString
+        let known = await store.active(for: surface)
+        let saved = try XCTUnwrap(known)
+        await report(store, sessionB, agent: secondAgent, at: 2_000)
+        _ = try set(metadata, workspaceA, panelA, [address: "mate"])
+        await store.restoreForOperatorResume(surfaceId: surface, ref: saved)
+        XCTAssertNil(values(metadata, workspaceA, panelA)[address], "the other agent's address left with it")
+        await store.returnHeldMailboxIdentity(surfaceId: surface)
+        XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
+        let kept = await held(store)
+        XCTAssertEqual(kept.map(\.id), [sessionB])
+        XCTAssertEqual(kept.first?.keys, [address: "mate"])
+    }
+
+    /// Loading saved conversations is not an agent arriving: a live agent's
+    /// report that landed first keeps the keys it set.
+    func testLoadingSavedConversationsMovesNoIdentity() async throws {
+        let (store, metadata) = try await seat(conversation: sessionB)
+        let saved = ConversationRef(kind: "claude-code", id: sessionA, capturedVia: .hook, state: .suspended)
+        _ = await store.seed(from: [panelA.uuidString: PanelConversations(active: saved, history: [])])
+        XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
+        let kept = await held(store)
+        XCTAssertTrue(kept.isEmpty)
     }
 
     /// A launch that replaces the panel's conversation takes the previous
@@ -1160,6 +1243,17 @@ final class MailboxIdentityTests: XCTestCase {
         XCTAssertNil(values(metadata, workspaceA, panelA)["mailbox.role"])
         kept = await held(store)
         XCTAssertEqual(kept.first?.keys, ["mailbox.delivery": "stdin", "mailbox.role": "lead"])
+
+        // The panel is given the same address again for the agent about to
+        // start in it: declared again, it is a fresh declaration.
+        (store, metadata) = try await seat()
+        await store.push(surfaceId: panelA.uuidString, kind: "claude-code", id: sessionA, source: .hook,
+                         capturedAt: Date(), state: .unknown, sessionEnded: true)
+        try await Task.sleep(nanoseconds: 5_000_000)
+        _ = try set(metadata, workspaceA, panelA, [address: "captain"])
+        await report(store, sessionB, agent: secondAgent, at: 3_000)
+        XCTAssertEqual(values(metadata, workspaceA, panelA)[address] as? String, "captain")
+        XCTAssertNil(values(metadata, workspaceA, panelA)["mailbox.delivery"])
     }
 
     /// A Claude run an agent starts from its own tools is not its panel's

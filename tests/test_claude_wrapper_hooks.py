@@ -430,8 +430,11 @@ def test_a_run_started_under_an_agent_names_that_agent(failures: list[str]) -> N
     expect(env.get("parent") == "" and env.get("interactive") == env.get("own") != "4100",
            f"an interactive launch is its own agent: {env}", failures)
     env = agent_env(["-p", "hello"], False, {"C11_AGENT_PARENT_PID": "77"})
+    expect(env.get("parent") == "77" and env.get("interactive") == "",
+           f"a print run started by a print run still names the agent above both: {env}", failures)
+    env = agent_env(["-p", "hello"], False, {})
     expect(env.get("parent") == "" and env.get("interactive") == "",
-           f"a print run in a plain shell names no agent, and an inherited parent is dropped: {env}", failures)
+           f"a print run in a plain shell names no agent: {env}", failures)
     env = agent_env(["-p", "hello"], False, {"C11_AGENT_INTERACTIVE_PID": "not-a-pid"})
     expect(env.get("parent") == "", f"a marker that is not a PID names no agent: {env}", failures)
 

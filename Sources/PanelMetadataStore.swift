@@ -1469,6 +1469,11 @@ final class PanelMetadataStore: @unchecked Sendable {
             let isSameWrite = existing.map { sameJSONValue($0, v) } ?? false
                 && existingSource == source
             if isSameWrite {
+                // C11-586: mailbox identity is judged by when it was last
+                // declared. Declaring it again is a fresh declaration.
+                if source == .explicit, Self.mailboxIdentityKeys.contains(k) {
+                    sblob[k] = SourceRecord(source: source, ts: ts)
+                }
                 result.applied[k] = true
                 continue
             }
@@ -1561,20 +1566,6 @@ final class PanelMetadataStore: @unchecked Sendable {
         }
         if !taken.isEmpty { metadataStoreRevision &+= 1 }
         return taken.sorted { $0.surfaceId.uuidString < $1.surfaceId.uuidString }
-    }
-
-    /// The mailbox identity a panel carries now, as strings.
-    func mailboxIdentity(surfaceId: UUID) -> [String: String] {
-        queue.sync {
-            var found: [String: String] = [:]
-            for (_, panels) in metadata {
-                guard let values = panels[surfaceId] else { continue }
-                for key in Self.mailboxIdentityKeys {
-                    if let value = values[key] as? String, !value.isEmpty { found[key] = value }
-                }
-            }
-            return found
-        }
     }
 
     /// Take a panel's mailbox identity off it and return what was there. No

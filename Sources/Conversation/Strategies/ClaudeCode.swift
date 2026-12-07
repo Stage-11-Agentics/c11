@@ -137,18 +137,17 @@ struct ClaudeCodeStrategy: ConversationStrategy {
     static let transcriptHeadMaxBytes = 256 * 1024
 
     /// C11-586: a hook's `transcript_path`, kept only when it can name this
-    /// session's transcript: an absolute path with no control byte whose file
-    /// is `<id>.jsonl`. Anything else is dropped, never an error, so a hook
-    /// with an odd payload still reports its session.
+    /// session's transcript: an absolute path with no control byte, shaped
+    /// `<config>/projects/<folder>/<id>.jsonl`. Anything else is dropped,
+    /// never an error, so a hook with an odd payload still reports its session.
     static func acceptedTranscriptPath(_ path: String?, kind: String, id: String) -> String? {
         guard kind == "claude-code", let path, path.hasPrefix("/"), path.utf8.count <= 4096,
               !containsTerminalControlByte(path), isValidConversationUUID(id),
-              (path as NSString).lastPathComponent.lowercased() == "\(id.lowercased()).jsonl" else { return nil }
+              (path as NSString).lastPathComponent.lowercased() == "\(id.lowercased()).jsonl",
+              projectsFolder(ofTranscriptPath: path) != nil else { return nil }
         return path
     }
 
-    /// The `projects` folder a reported transcript path sits in
-    /// (`<config>/projects/<slug>/<id>.jsonl`), or nil for any other shape.
     /// The Claude config folder `ref`'s transcript was reported under, when
     /// it is not `home`'s `.claude`.
     static func otherConfigFolder(for ref: ConversationRef, home: URL?) -> String? {
@@ -161,6 +160,8 @@ struct ClaudeCodeStrategy: ConversationStrategy {
         return config
     }
 
+    /// The `projects` folder a reported transcript path sits in
+    /// (`<config>/projects/<slug>/<id>.jsonl`), or nil for any other shape.
     static func projectsFolder(ofTranscriptPath path: String) -> URL? {
         let projects = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
         return projects.lastPathComponent == "projects" ? projects : nil

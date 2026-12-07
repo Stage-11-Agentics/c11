@@ -50,7 +50,7 @@
 # below only for a launch that reads its terminal). Clear any inherited value
 # first so no early exec passes a parent's marker on. An inherited value names
 # the agent this launch was started under (C11_AGENT_PARENT_PID below).
-c11_parent_agent_pid="${C11_AGENT_INTERACTIVE_PID:-}"
+c11_parent_agent_pid="${C11_AGENT_INTERACTIVE_PID:-${C11_AGENT_PARENT_PID:-}}"
 unset C11_AGENT_INTERACTIVE_PID C11_AGENT_PARENT_PID
 
 # Keep c11 membership available to both the early reentry and normal paths.

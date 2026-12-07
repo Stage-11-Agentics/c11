@@ -1294,6 +1294,7 @@ extension Workspace {
                 return
             }
             launchResumeOutcomes[panelId] = .resumed
+            ConversationStore.returnMailboxIdentityAfterTypedResume(panelID: panelId)  // C11-586
             if submit {
                 // Use the deferred-Return submission path (see
                 // scheduleAgentRestart's doc comment): sendSubmitFormText

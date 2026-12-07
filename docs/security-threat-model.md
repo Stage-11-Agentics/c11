@@ -1391,15 +1391,24 @@ Changes in 2.0.2 to 2.0.4:
   types only its fixed
   invitation line. `get-metadata` and `fleet` report the effective value
   and whether the panel set it.
-- c11 may clear its own doorbell line (2.0.4, C11-710). A write cut after
-  its text went out pauses the panel's input until Retry input or
-  `c11 retry-input`. When the doorbell's own check before its Return cut
-  it, c11 may lift that pause and press Control-U to clear the line; it
+- c11 may clear its own doorbell line (2.0.4, C11-710; C11-713, C11-722).
+  The doorbell writes its line and its Return as two writes with a check
+  between them. When that check withholds the Return, nothing is cut and
+  nothing is paused, and c11 may press Control-U to clear the line; it
   never sends the withheld Return. It does so only in a Claude Code or
   Codex composer, at most three times in a row, and only while a fresh
   screen shows exactly that line, the panel and terminal are unchanged, an
-  agent still holds the foreground, and the operator has pressed no key,
-  clicked nothing and left no unsent text-box text since the ring.
+  agent still holds the foreground, the operator has pressed no key,
+  clicked nothing and left no unsent text-box text since the ring, and no
+  other writer's input has gone to the panel since the line, is being
+  written or is waiting to be.
+- The doorbell is not typed into an agent whose turn c11 does not know
+  unless the same screen read shows that agent idle at its prompt
+  (C11-712). An empty composer alone is not evidence: a working agent
+  shows one.
+- `c11 send` to an agent in a panel with no screen reads the composer from
+  the terminal's own paint first and refuses a draft, a dialog, or a
+  composer it cannot read (C11-724), unless `--allow-unguarded` is passed.
   A pause from an agent's send, a Feed answer, a launch line or the
   operator's input is never lifted this way. The mail stays unread and
   rings again at the agent's next idle period.
@@ -1467,8 +1476,8 @@ Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store an
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)
 CLI/ClaudeMailboxCommand.swift                         (c11 grok-mailbox sidecar)
 Sources/Mailbox/MailboxPanelResolver.swift:308-382     (MailboxDeliveryPolicy: mail on by default)
-Sources/Mailbox/MailboxDoorbell.swift:874-1107         (MailboxDoorbellRecovery: clearing c11's own line)
-Sources/Workspace.swift:10128-10235                    (recovery: lift, Control-U, look, re-pause)
+Sources/Mailbox/MailboxDoorbell.swift:1011-1188        (MailboxDoorbellRecovery: clearing c11's own line)
+Sources/Workspace.swift:10249-10333                    (recovery: look, other writers, Control-U, look)
 Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
 Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)

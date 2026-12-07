@@ -16,6 +16,10 @@ private final class HCSocketSendResult: @unchecked Sendable {
     private var agentOwned = false
     func setRefusalDetail(_ value: String) { lock.lock(); detail = value; lock.unlock() }
     var refusalDetail: String? { lock.lock(); defer { lock.unlock() }; return detail }
+    /// C11-724: why the composer check of a terminal with no screen refused the send.
+    private var composer: String?
+    func setComposerRefusal(_ value: String) { lock.lock(); composer = value; lock.unlock() }
+    var composerRefusal: String? { lock.lock(); defer { lock.unlock() }; return composer }
     func set(_ outcome: HCInputOutcome) { lock.lock(); value = outcome; lock.unlock() }
     func setGuardStatus(_ value: String) { lock.lock(); status = value; lock.unlock() }
     func read() -> (HCInputOutcome?, String) { lock.lock(); defer { lock.unlock() }; return (value, status) }
@@ -1505,10 +1509,48 @@ extension TerminalController {
                 result.setRefusalDetail(status)
                 result.set(.refused(.guardRefused))
             case .deliver:
-                result.setGuardStatus(allowUnguarded ? "unguarded_headless" : "headless_status")
-                // C11H-298: with no screen, only the agent's turn can confirm its Return.
-                let baseline = sendConfirmationFacts(panelID: resolved.panelId, record: record)
-                let isAgent = HCHeadless.sendTargetsAgent(record)
+                var guardStatus = allowUnguarded ? "unguarded_headless" : "headless_status"
+                // C11-724: hc's status cannot see text left in the composer (a draft typed before a relaunch,
+                // in a panel restored with no screen); the send would be spliced onto it and submitted. Read
+                // the composer from hc's paint first, as the mailbox doorbell does.
+                let harness: String? = resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId)
+                if HCHeadless.sendReadsComposer(record: record, allowUnguarded: allowUnguarded,
+                        harnessHasReader: PromptInputClassifier.supportsComposer(harness: harness)) {
+                    let decision = await resolved.workspace.headlessSendComposerDecision(surfaceId: resolved.panelId)
+                    // The reads suspended. Before any byte: still this panel, still with no screen, and hc's
+                    // word and the doorbell's mark as the first decision found them. Anything else is busy
+                    // (nothing written; a send again takes the route the panel has by then).
+                    guard !Task.isCancelled,
+                          SendInputGuard.targetIsCurrent(expectedWorkspace: resolved.workspace,
+                              currentWorkspaces: resolved.workspaceManager.workspaces, expectedPanel: resolved.terminalPanel,
+                              currentPanel: resolved.workspace.terminalPanel(for: resolved.panelId)),
+                          HCHeadless.sendRoute(hasSurface: terminal.surface != nil,
+                                               hasHeadlessBridge: terminal.hcHeadlessBridge != nil) == .statusDecision,
+                          HCHeadless.sendDecision(record: terminal.hcLiveRecord, allowUnguarded: false,
+                              doorbellInFlight: FeedAnswerInFlight.isActive(panelID: resolved.panelId)) == .deliver else {
+                        result.set(.refused(.queueFull))
+                        return
+                    }
+                    switch decision {
+                    case .deliver(let status):
+                        guardStatus = status
+                    case .refuse(let reason):
+                        HCDiagnosticRecorder.shared.recordHeadlessSendRefused(panelID: resolved.panelId,
+                            terminal: record?.key.localAddress, status: reason, callerPanelID: resolved.callerPanelId)
+                        result.setComposerRefusal(reason)
+                        result.set(.refused(.guardRefused))
+                        return
+                    case .readAgain:
+                        result.set(.refused(.queueFull))
+                        return
+                    }
+                }
+                result.setGuardStatus(guardStatus)
+                // C11H-298: with no screen, only the agent's turn can confirm its Return. hc's record as it
+                // stands now: the reads above may have taken a moment.
+                let current = terminal.hcLiveRecord
+                let baseline = sendConfirmationFacts(panelID: resolved.panelId, record: current)
+                let isAgent = HCHeadless.sendTargetsAgent(current)
                 let expectation = SendSubmitConfirmation.expectation(wantsReturn: delivery.wantsReturn,
                     bodyIsEmpty: delivery.body.isEmpty, screen: false, isAgent: isAgent,
                     unguarded: allowUnguarded, baseline: baseline,
@@ -1569,6 +1611,13 @@ extension TerminalController {
                 message += " " + String(format: String(localized: "hc.headless.sendRefused",
                     defaultValue: "(terminal has no screen; hc status: %@. Use --allow-unguarded to send anyway.)"), detail)
             }
+            if let composer = result.composerRefusal {
+                // C11-724: the composer check of a terminal with no screen. Nothing was written.
+                refusal["headless_composer"] = composer
+                refusal["reason"] = composer
+                refusal["retry_safe"] = true
+                message += " " + Self.headlessComposerRefusalMessage(reason: composer)
+            }
             return .err(code: "hc_input_" + reason.rawValue, message: message, data: refusal)
         case .uncertain(let receipt):
             return .err(code: "hc_input_uncertain", message: HCInputNotice.interrupted(receipt).agentMessage(panelRef: resolved.panelIdString),
@@ -1626,6 +1675,22 @@ extension TerminalController {
                 if case .none(let why)? = expectation { envelope["submit_check_reason"] = why }
             }
             return .ok(envelope)
+        }
+    }
+
+    /// C11-724: why a send to a terminal with no screen was refused by its composer check. Each says that
+    /// nothing was sent, that sending again is safe, and how to override.
+    nonisolated static func headlessComposerRefusalMessage(reason: String) -> String {
+        switch reason {
+        case "draft":
+            return String(localized: "hc.headless.sendRefused.draft",
+                defaultValue: "(terminal has no screen, and its composer holds text someone left there. Nothing was sent, so sending again is safe once that text is gone. Use --allow-unguarded to send anyway; the send is then added to that text and submitted with it.)")
+        case "dialog":
+            return String(localized: "hc.headless.sendRefused.dialog",
+                defaultValue: "(terminal has no screen, and its agent is showing a dialog or chooser. Nothing was sent, so sending again is safe once it is answered. Use --allow-unguarded to send anyway.)")
+        default:
+            return String(localized: "hc.headless.sendRefused.composerUnread",
+                defaultValue: "(terminal has no screen, and c11 could not read its composer, so it cannot tell that no text was left there. Nothing was sent, so sending again is safe. Use --allow-unguarded to send anyway.)")
         }
     }
 

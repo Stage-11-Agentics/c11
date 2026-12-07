@@ -600,8 +600,12 @@ final class HCNativePasteEncoder: HCInputEncoder, @unchecked Sendable {
                 var frames: [HCOutboundFrame] = [.data(capture.body)]
                 if request.submitReturn {
                     guard !capture.submit.isEmpty else { return .failure(.unavailable) }
+                    // C11-713: the doorbell's Return is its own write, sent after the doorbell has waited out its
+                    // line's burst and read the composer. With no body there is nothing more to wait for, so its
+                    // screen check and its byte stay together. Every other source keeps its delay.
+                    let bare = capture.body.isEmpty && request.source == .mailbox
                     frames.append(.submitReturnAfter(capture.submit,
-                        delayNanoseconds: returnDelayNanoseconds(request.source)))
+                        delayNanoseconds: bare ? 0 : returnDelayNanoseconds(request.source)))
                 }
                 return .success(frames)
             case .keys(let events):

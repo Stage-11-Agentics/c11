@@ -417,7 +417,7 @@ enum MailboxReceiptStatus {
         case "doorbell_skipped":
             switch reason {
             case "draft", "dialog", "unknown_prompt", "stranded", "headless_status", "composer_unread",
-                 "input_paused":
+                 "input_paused", "turn_unknown":
                 set(.held)
             case "unavailable":
                 // An unreadable or busy prompt read; retried like a hold.
@@ -895,6 +895,9 @@ extension MailboxReceiptStatus {
         case "input_transaction":
             return String(localized: "mailbox.status.wait.input",
                           defaultValue: "other input is being typed into the panel")
+        case "turn_unknown" where since != nil:  // C11-712, `MailboxIdleScreen.hold`
+            return String(localized: "mailbox.status.wait.turnUnknown",
+                          defaultValue: "c11 does not know whether the agent is working, and since \(at) its screen has not shown it idle at its prompt")
         default:
             return MailboxHoldNotice.sentence(outcome: "doorbell_skipped", reason: code)
                 ?? String(localized: "mailbox.status.wait.other", defaultValue: "held: \(code)")

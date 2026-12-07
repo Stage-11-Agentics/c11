@@ -145,8 +145,8 @@ final class HCDisconnectedInput: ObservableObject {
     private var ownWriteHoldToken: UInt64 = 0
     private var ownWriteHoldStartedAt: Date?
     private let ownWriteHoldSeconds: TimeInterval
-    /// Longer than the longest recovery (`MailboxDoorbellRecovery.longestSeconds`, about 13 s: two 3 s waits,
-    /// three screen receipts and its looks), so the bar never shows just before a recovery that succeeds. A
+    /// Longer than the longest recovery of a withheld Return (about 13 s: two 3 s waits, three screen
+    /// receipts and its looks), so the bar never shows just before a recovery that succeeds. A
     /// recovery usually ends within two seconds and ends the hold itself; this only bounds one that never
     /// reports.
     static let ownWriteHoldBackstopSeconds: TimeInterval = 6 + 3 * HCLimits.screenSeconds + 4
@@ -161,6 +161,9 @@ final class HCDisconnectedInput: ObservableObject {
     /// C11-710: programmatic writes this policy has handed to a port, ever. With `hasSubmitInFlight`, lets the
     /// mailbox tell whether another writer wrote, or is writing, since it lifted a pause.
     private(set) var submitsStarted: UInt64 = 0
+    /// C11-722: the same count without the mailbox doorbell's own writes, so the doorbell can tell another
+    /// writer's send from its own line and Return.
+    private(set) var submitsStartedByOthers: UInt64 = 0
     var hasSubmitInFlight: Bool { pendingSubmits > 0 }
     private var staged: (attachment: any HCAttachment, display: HCDisplayState)?
     private let clearFault: ClearFault
@@ -328,6 +331,7 @@ final class HCDisconnectedInput: ObservableObject {
         guard !isFaulted else { return refuse(.inputFault, from: from) }
         pendingSubmits += 1
         submitsStarted &+= 1
+        if request.source != .mailbox { submitsStartedByOthers &+= 1 }
         let outcome = await attachment.submit(request)
         // C11-710: the mailbox's own line, whole, with its Return withheld by its own check. The pause latches
         // below as for any cut write; the bar waits while the mailbox undoes its line. Set before the latch

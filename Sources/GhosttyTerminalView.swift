@@ -2903,12 +2903,25 @@ final class TerminalSurface: Identifiable, ObservableObject {
             if oldValue != surface {
                 nativeSurfaceLifetimeID = UUID()
             }
+            if surface != nil { hasEverHadNativeSurface = true }
             // A different runtime surface has its own renderer thread and its own
             // display-link state, so nothing we told the old one carries over.
             displayIDGate.invalidate()
         }
     }
     private(set) var nativeSurfaceLifetimeID = UUID()
+    /// C11-724: this terminal has had a screen at some point in this run, so someone may have typed into it.
+    private(set) var hasEverHadNativeSurface = false
+    /// C11-724: c11 started this terminal in this run (it was not restored) and it has never had a screen.
+    /// Nobody has had anywhere to type a draft into it.
+    @MainActor var hcLaunchedUnseen: Bool {
+        guard let seam = hcLaunchedUnseenForTesting else {
+            return hcSession?.identity.origin == .fresh && !hasEverHadNativeSurface
+        }
+        return seam
+    }
+    /// Test seam.
+    @MainActor var hcLaunchedUnseenForTesting: Bool?
     /// Collapses redundant `ghostty_surface_set_display_id` traffic. See
     /// `GhosttyDisplayIDGate` for why an unnecessary push is not free.
     private var displayIDGate = GhosttyDisplayIDGate()
@@ -5353,6 +5366,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
 
     /// Ordered, bounded waits for awaited programmatic input (contract L2).
     @MainActor private let hcInputQueue = HCInputReadyQueue()
+    /// C11-722: a programmatic write is holding or waiting for its turn at this panel's input port. One that
+    /// is waiting has not been counted by the pause policy yet (`HCDisconnectedInput.submitsStarted`).
+    @MainActor var hasHCInputWaiting: Bool { hcInputQueue.count > 0 }
 
     /// Held launch input for the creation that has not attached yet.
     @MainActor private let hcPendingInput = HCPendingInput()

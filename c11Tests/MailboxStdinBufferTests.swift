@@ -702,6 +702,13 @@ final class MailboxMoveStateTests: XCTestCase {
             gate: .init(ownsTerminal: true, inputTransactionActive: true), input: .init()), .skip(reason: "input_transaction"))
         XCTAssertEqual(MailboxStdinDelivery.typedDecision(state: state, surfaceId: panel,
             gate: .init(ownsTerminal: false), input: .init()), .skip(reason: "agent_not_foreground"))
+        // C11-712: no report says where this agent's turn is, so an empty composer rings only when the same
+        // read shows the agent idle.
+        XCTAssertEqual(MailboxStdinDelivery.typedDecision(state: state, surfaceId: panel,
+            gate: open, input: .init(inFlight: true, prompt: .empty, idleScreen: .idle)), .ring)
+        XCTAssertEqual(MailboxStdinDelivery.typedDecision(state: state, surfaceId: panel,
+            gate: open, input: .init(inFlight: true, prompt: .empty)), .skip(reason: MailboxIdleScreen.hold))
+        state.buffer.noteAgentTurn(surfaceId: panel, atPrompt: true, at: now.addingTimeInterval(-5))
         XCTAssertEqual(MailboxStdinDelivery.typedDecision(state: state, surfaceId: panel,
             gate: open, input: .init(inFlight: true, prompt: .empty)), .ring)
     }

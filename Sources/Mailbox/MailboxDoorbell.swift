@@ -88,6 +88,12 @@ enum MailboxDoorbell {
         /// C11-710: a fresh ring's write was cut after its line went out (`Ledger.withheldLine`). No look
         /// presses Return on that line.
         var withheldLine: Bool = false
+        /// C11-712: no report says where the agent's turn is (`MailboxStdinBuffer.PromptGate.unknown`): no
+        /// at-prompt edge, no journal turn, and any working edge has decayed. An empty composer is not
+        /// enough then, because a working Claude Code or Codex shows one too. Set by the gate's reader.
+        var turnUnknown: Bool = false
+        /// C11-712: what the screen read says about a live turn. Nil when it was not read.
+        var idleScreen: MailboxIdleScreen.Verdict? = nil
 
         static let absent = Input(hasUnread: false, prompt: nil)
     }
@@ -267,6 +273,11 @@ enum MailboxDoorbell {
         if !FeedAnswerPromptCommit.admits(prompt) {
             return .skip(reason: FeedAnswerPromptCommit.refusalReason(prompt))
         }
+        // C11-712: with the turn unknown, the line is typed only into a screen that shows the agent idle at
+        // its prompt. A live turn on screen, or a screen that cannot say, holds the mail.
+        if input.turnUnknown, input.idleScreen != .idle {
+            return .skip(reason: MailboxIdleScreen.hold)
+        }
         return .ring
     }
 
@@ -289,6 +300,7 @@ enum MailboxDoorbell {
         guard !input.nativeRoute, input.prompt == nil else { return false }
         var probe = input
         probe.prompt = .empty
+        probe.idleScreen = .idle
         if case .ring = decide(probe) { return true }
         return false
     }
@@ -350,7 +362,7 @@ enum MailboxDoorbellSequence {
     /// ring there, so without the series the mail waits for the next envelope.
     static let heldComposerReasons: Set<String> = ["draft", "dialog", "unknown_prompt", "stranded",
                                                    MailboxHeadlessHold.notIdle, MailboxHeadlessHold.unread,
-                                                   MailboxDoorbellRecovery.pausedHold]
+                                                   MailboxDoorbellRecovery.pausedHold, MailboxIdleScreen.hold]
 
     /// When once-per-idle stops holding a panel whose idle period no edge
     /// has closed since its last ring. The epoch is named by the turn edge
@@ -673,7 +685,9 @@ enum MailboxDoorbellSequence {
     /// check passes and the prompt has not been read yet.
     static func needsStrandedLook(_ input: MailboxDoorbell.Input) -> Bool {
         guard input.prompt == nil, isStrandedLook(input) else { return false }
-        return MailboxDoorbell.decide(strandedProbe(input)) == .ring
+        var probe = strandedProbe(input)
+        probe.idleScreen = .idle // C11-712: not read yet; the read is what this asks for.
+        return MailboxDoorbell.decide(probe) == .ring
     }
 
     /// Press Return on a stranded doorbell line. Only the whole line, read
@@ -727,16 +741,19 @@ enum MailboxDoorbellSequence {
         }
     }
 
-    /// C11-710: the cut-line mark once a ring's write has ended. `before` is the mark as it stood when the
-    /// ring started. A fresh ring cut after bytes of its line went out sets it. A fresh ring whose Return was
-    /// written ends it: its check read the composer empty before the line, so no older line is left, and this
-    /// line has its Return. A ring that wrote nothing, and a Return pressed on a stranded line, leave it.
-    static func withheldLineAfterRing(before: Bool, freshRing: Bool, outcome: HCInputOutcome) -> Bool {
+    /// C11-710, C11-713: the mark on c11's own line once a ring has ended. `before` is the mark as it stood when
+    /// the ring started. A fresh ring writes its line and its Return as two writes: `line` is the first, `submit`
+    /// the second (nil when it was never asked for). A line that went out, whole or in part, sets the mark. A
+    /// Return that was written ends it: the check read the composer empty before the line, so no older line is
+    /// left, and this line has its Return. A ring that wrote nothing, and a Return pressed on a stranded line,
+    /// leave it.
+    static func withheldLineAfterRing(before: Bool, freshRing: Bool, line: HCInputOutcome?,
+                                      submit: HCInputOutcome?) -> Bool {
         guard freshRing else { return before }
-        switch outcome {
-        case .uncertain(let receipt): return receipt.bodyBytesWritten > 0 ? true : before
-        case .written(let receipt): return receipt.returnWritten ? false : before
-        case .refused: return before
+        if case .written(let receipt)? = submit, receipt.returnWritten { return false }
+        switch line {
+        case .written(let receipt)?, .uncertain(let receipt)?: return receipt.bodyBytesWritten > 0 ? true : before
+        case .refused?, nil: return before
         }
     }
 
@@ -762,6 +779,111 @@ enum MailboxDoorbellSequence {
     /// not splice a message onto the doorbell line.
     static func textBoxHoldsUnsent(_ text: String) -> Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// C11-712: whether a screen shows an agent idle at its prompt, for a panel whose turn state c11 does not know.
+///
+/// The composer read alone cannot say: Claude Code and Codex keep an empty composer on screen while they work,
+/// and take a typed line as a message for the running turn. The rows around the composer do say: a working
+/// agent draws its spinner row above the composer and `esc to interrupt` beside it. The waiting check already
+/// reads those rows (`WaitingCheckScreen.isBusy`); this is the same judgement on the rows the composer read took.
+///
+/// Only an agent whose working screen c11 knows can be shown idle. Any other is `unread`, and holds.
+enum MailboxIdleScreen {
+    enum Verdict: String, Equatable, Sendable {
+        /// The rows around the composer show no live turn.
+        case idle
+        /// A spinner row or `esc to interrupt` is on screen.
+        case liveTurn = "live_turn"
+        /// The rows could not be read whole, or c11 does not know this agent's working screen.
+        case unread
+    }
+
+    /// The hold a panel's mail waits under while its turn is unknown and its screen does not show it idle.
+    static let hold = "turn_unknown"
+    /// The agents whose working rows `WaitingCheckScreen.isBusy` reads.
+    static let harnesses: Set<String> = ["claude-code", "codex"]
+    /// How long a turn-unknown hold lasts before the panel says so. A doorbell that waits for a turn end
+    /// waits as long as the turn does, and most turns end inside ten minutes; this is the held series' own
+    /// bound (`MailboxDoorbellSequence.draftRecheckBound`), after which the mail is looked at once a minute.
+    /// Past it the hold is no longer a moment's wait, so the panel shows a line. Nothing is typed.
+    static let ceiling: TimeInterval = MailboxDoorbellSequence.draftRecheckBound
+
+    static func knows(harness: String?) -> Bool {
+        guard let harness else { return false }
+        return harnesses.contains(harness.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    /// `lines` are the screen rows the composer read took, top to bottom. `complete` is false when the read was
+    /// clipped.
+    static func verdict(lines: [String]?, complete: Bool, harness: String?) -> Verdict {
+        guard knows(harness: harness), complete, let lines, !lines.isEmpty else { return .unread }
+        return showsLiveTurn(lines) ? .liveTurn : .idle
+    }
+
+    /// A working row cut short by a narrow panel: a status glyph, words, then an elapsed time in a bracket
+    /// that never closes (`• Working (2h 18m • esc to…`). The whole row carries `esc to interrupt`, which
+    /// `WaitingCheckScreen.isBusy` reads; this catches the row whose end fell off the screen.
+    private static let clippedWorkingRow = try! NSRegularExpression(
+        pattern: #"^\s*[•◦✻✽✶✳✢·*]\s+\S[^()]*\(\d+\s?[hms][^)]*$"#, options: [])
+
+    static func showsLiveTurn(_ lines: [String]) -> Bool {
+        if WaitingCheckScreen.isBusy(lines: lines) { return true }
+        return lines.contains { line in
+            clippedWorkingRow.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+        }
+    }
+
+    /// The verdict for one composer read: its cursor rows, then its bottom rows when it read them (a Claude
+    /// Code panel always does). Either window showing a live turn is a live turn.
+    static func verdict(region: PromptRegionSnapshot, harness: String?) -> Verdict {
+        guard knows(harness: harness) else { return .unread }
+        // A clipped cursor window is judged from the bottom rows alone, as the composer is.
+        var windows: [(rows: [PromptRegionRow], cells: [PromptRegionCell], text: Data)] = []
+        if region.complete { windows.append((region.rows, region.cells, region.text)) }
+        if let bottom = region.screenBottom, bottom.complete { windows.append((bottom.rows, bottom.cells, bottom.text)) }
+        guard !windows.isEmpty else { return .unread }
+        var sawRows = false
+        for window in windows {
+            guard let lines = rowTexts(rows: window.rows, cells: window.cells, text: window.text) else { return .unread }
+            if lines.isEmpty { continue }
+            sawRows = true
+            if showsLiveTurn(lines) { return .liveTurn }
+        }
+        return sawRows ? .idle : .unread
+    }
+
+    /// Each row's text. Nil when a row or cell points outside the capture.
+    static func rowTexts(rows: [PromptRegionRow], cells: [PromptRegionCell], text: Data) -> [String]? {
+        let bytes = [UInt8](text)
+        var lines: [String] = []
+        lines.reserveCapacity(rows.count)
+        for row in rows {
+            guard row.cellRange.lowerBound >= 0, row.cellRange.upperBound <= cells.count else { return nil }
+            var line = ""
+            for cell in cells[row.cellRange] {
+                guard cell.textOffset >= 0, cell.textLength >= 0, cell.textOffset <= bytes.count,
+                      cell.textLength <= bytes.count - cell.textOffset else { return nil }
+                guard cell.textLength > 0 else { continue }
+                line += String(decoding: bytes[cell.textOffset..<(cell.textOffset + cell.textLength)], as: UTF8.self)
+            }
+            lines.append(line)
+        }
+        return lines
+    }
+
+    /// Whether a turn-unknown hold that began at `since` has outlasted the ceiling.
+    static func pastCeiling(since: Date?, now: Date) -> Bool {
+        guard let since else { return false }
+        return now.timeIntervalSince(since) >= ceiling
+    }
+
+    /// The count the panel shows for a hold that began at `since`: the mail no ring has covered, once the hold
+    /// has outlasted the ceiling. Zero before that.
+    static func panelCount(since: Date?, now: Date, queuedIds: [String], coveredIds: Set<String>) -> Int {
+        guard pastCeiling(since: since, now: now) else { return 0 }
+        return MailboxHoldNotice.uncoveredCount(queuedIds: queuedIds, coveredIds: coveredIds)
     }
 }
 
@@ -871,36 +993,36 @@ enum MailboxHeadlessPrompt {
     }
 }
 
-/// C11-710: what c11 does when the check before its own doorbell's Return withholds that Return.
+/// C11-710, C11-713: what c11 does when the check before its own doorbell's Return says no.
 ///
-/// The line is then in the agent's composer, whole, with no Return, and the write ended as interrupted, so the
-/// panel's input is paused like any cut write. Nothing lifts that pause by itself, and every later doorbell is
-/// refused by it. This undoes c11's own line and lifts the pause it caused, and nothing else:
+/// The doorbell writes its line and its Return as two writes, with that check between them. A no leaves the
+/// line in the agent's composer, whole, with no Return; no write was cut, so the panel's input is not paused.
+/// This undoes c11's own line, and nothing else:
 ///
-/// - only the mailbox doorbell's own fresh ring, written whole, whose Return its own check withheld. An agent's
-///   `send`, a Feed answer, a launch line, a resume and the operator's keys keep their pause;
-/// - only while a fresh screen shows exactly that line in the composer and the operator has touched nothing.
-///   Other text, a dialog, a line that is gone or a screen that cannot be read: nothing is typed, the pause stays;
+/// - only the mailbox doorbell's own fresh ring. An agent's `send`, a Feed answer, a launch line, a resume and
+///   the operator's keys are never undone;
+/// - only while the screen shows exactly that line in the composer, the operator has touched nothing, and no
+///   other writer's input has gone to the panel or is waiting to (C11-722). Other text, a dialog, a line that
+///   is gone or a screen that cannot be read: nothing is typed;
 /// - the withheld Return is never sent. The line is cleared, the mail stays unread, and it rings again at the
-///   agent's next idle period;
-/// - at most `limit` times in a row. A panel that keeps withholding keeps its pause.
+///   agent's next idle period. A line that could not be cleared holds the mail as a draft does, and no later
+///   look presses Return on it (`Ledger.withheldLine`);
+/// - at most `limit` times in a row. After that the line is left where it is.
 enum MailboxDoorbellRecovery {
     /// The hold a paused panel's mail waits under.
     static let pausedHold = "input_paused"
-    /// The re-look row written when c11 has cleared its own line and lifted the pause.
+    /// The re-look row written when c11 has cleared its own line.
     static let clearedRelook = "line_cleared"
-    /// How many times the doorbell's check looks before it withholds the Return.
+    /// How many times the doorbell's check looks before it withholds the Return, and the gap between looks.
     static let returnLooks = HCInputRequest.returnGuardLooksLimit
-    /// Recoveries in a row, with no submitted ring between them, before a withheld Return keeps its pause.
+    static let returnLookGapNanoseconds = HCInputRequest.returnGuardLookGapNanoseconds
+    /// Clears in a row, with no submitted ring between them, before a withheld line is left in place.
     static let limit = 3
     /// Reads of the composer in one step, and the gap between them.
     static let looks = 3
     static let lookGapNanoseconds: UInt64 = 75_000_000
     /// Reads after the clear key, while the agent redraws its composer.
     static let confirmLooks = 8
-    /// How long one recovery waits for the fresh screen its pause asked for, and for the pause to lift.
-    static let screenSeconds: TimeInterval = 3
-    static let resumeSeconds: TimeInterval = 3
     /// The key that clears the line, as `c11 send-key` names it, and the composers it is proven to clear.
     static let clearKey = "ctrl+u"
     static let harnesses: Set<String> = ["codex", "claude-code"]
@@ -941,10 +1063,8 @@ enum MailboxDoorbellRecovery {
 
     /// Why a recovery stopped. The raw value is the word in the log.
     enum Stop: String, Equatable {
-        case notWithheld = "not_withheld"
         case harness = "harness"
         case limit = "recovery_limit"
-        case screenNotSettled = "screen_not_settled"
         case targetChanged = "target_changed"
         case operatorInput = "operator_input"
         case notForeground = "not_foreground"
@@ -952,34 +1072,27 @@ enum MailboxDoorbellRecovery {
         case dialog = "dialog"
         case lineGone = "line_gone"
         case screenUnread = "screen_unread"
-        case resumeRefused = "resume_refused"
+        /// C11-722: another writer's input went to the panel, or is on its way, before the clear key.
+        case otherWriter = "other_writer"
         case clearRefused = "clear_refused"
         case clearUnconfirmed = "clear_unconfirmed"
     }
 
     enum Outcome: Equatable {
-        /// The line is cleared, a look read the composer empty, and the pause is lifted. The mail is still unread.
+        /// The line is cleared and two looks read the composer empty. The mail is still unread.
         case recovered
-        /// The pause was lifted and stays lifted, because someone else's input went into the panel after it:
-        /// the operator touched it, another writer's send was written or is being written, or text that is not
-        /// c11's line appeared after the clear key. c11 does not pause over input it did not make; pausing would
-        /// cut that writer partway. The line stays marked (`Ledger.withheldLine`), so no look presses Return on
-        /// whatever is left of it.
+        /// The clear key went out and someone else's input followed it: text that is not c11's line appeared,
+        /// or another writer's send was written, is being written or is waiting for the port. c11 types
+        /// nothing more. The line stays marked (`Ledger.withheldLine`), so no look presses Return on whatever
+        /// is left of it.
         case overtaken
-        /// Nothing was typed and the pause stands, as for any cut write.
+        /// The line was left as it is: nothing was typed, or the clear key went out and the line is still
+        /// there or cannot be read (`clearUnconfirmed`). It holds the mail as a draft does.
         case kept(Stop)
-        /// The pause was lifted and the panel was paused again: the composer was no longer c11's line (nothing
-        /// was typed), or the clear key went out and the line is still there or cannot be read
-        /// (`clearUnconfirmed`).
-        case pausedAgain(Stop)
     }
 
-    /// Nil when this cut doorbell write is one c11 may undo: a fresh ring (not a Return pressed on a stranded
-    /// line), whole, its Return withheld by its own check, in a composer whose clear key is proven, and under
-    /// the limit. Only the doorbell asks; an agent's send or the operator's input never reaches this.
-    static func refusal(freshRing: Bool, receipt: HCWriteReceipt, harness: String?, recoveries: Int) -> Stop? {
-        guard freshRing, receipt.returnWithheld != nil, !receipt.returnWritten,
-              receipt.bodyBytesWritten > 0 else { return .notWithheld }
+    /// Nil when c11 may undo this line: a composer whose clear key is proven, and under the limit.
+    static func refusal(harness: String?, recoveries: Int) -> Stop? {
         guard let harness, harnesses.contains(harness.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else {
             return .harness
         }
@@ -1008,89 +1121,58 @@ enum MailboxDoorbellRecovery {
 
     /// The effects one recovery needs, so the sequence runs without a window.
     struct Effects {
-        /// Waits for the fresh, painted screen the pause asked for. False: it never came.
-        var freshScreen: @MainActor () async -> Bool
         /// One read of the panel, now.
         var look: @MainActor () -> Look
-        /// Lifts the pause through the reset Retry input uses. False: it refused, and the pause stands.
-        var resume: @MainActor () async -> Bool
         /// Presses the clear key. False when there is no terminal to press it in.
         var pressClear: @MainActor () -> Bool
-        /// Pauses the panel again.
-        var pauseAgain: @MainActor () -> Void
-        /// Whether another writer's input went into the panel, or is going in, since the pause lifted: a send
-        /// or a Feed answer written or in flight, or a key transaction under way. The operator's own input is
-        /// in each look.
+        /// Whether another writer's input went to the panel, is going in, or is waiting to, since c11 wrote
+        /// its line: a send or a Feed answer handed to the port, in flight or queued for it, or a key
+        /// transaction under way. The operator's own input is in each look.
         var othersWrote: @MainActor () -> Bool
         var sleep: @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
     }
 
     /// The ledger after one recovery. A recovery that pressed the clear key counts toward the limit whatever
-    /// came next; the limit errs toward the pause. Only a confirmed clear ends the stranded belief and the mark.
+    /// came next. Only a confirmed clear ends the stranded belief and the mark.
     static func record(_ outcome: Outcome, in ledger: inout MailboxDoorbell.Ledger) {
         switch outcome {
         case .recovered:
             ledger.strandedPending = false
             ledger.withheldLine = false
             ledger.withheldRecoveries += 1
-        case .overtaken, .pausedAgain(.clearUnconfirmed):
+        case .overtaken, .kept(.clearUnconfirmed):
             ledger.withheldRecoveries += 1
-        case .kept, .pausedAgain:
+        case .kept:
             break
         }
     }
 
-    /// The longest one recovery can take: the wait for a fresh screen and its receipt, the looks before the
-    /// pause is touched, the wait to lift the pause and the reset's two receipts, the looks before the key, and
-    /// the looks after it. The pause policy's bar backstop must outlast it.
-    static var longestSeconds: TimeInterval {
-        let gap = TimeInterval(lookGapNanoseconds) / 1_000_000_000
-        return screenSeconds + HCLimits.screenSeconds + TimeInterval(looks - 1) * gap
-            + resumeSeconds + 2 * HCLimits.screenSeconds + TimeInterval(looks - 1) * gap
-            + TimeInterval(confirmLooks) * gap
-    }
-
-    /// One recovery. The pause is already latched when this starts, so stopping anywhere before the reset
-    /// leaves exactly what any cut write leaves.
+    /// One recovery. Nothing is paused when this starts and nothing here pauses, so stopping anywhere leaves
+    /// the line in the composer, marked, and the mail held behind it.
     @MainActor
     static func run(_ effects: Effects) async -> Outcome {
-        guard await effects.freshScreen() else { return .kept(.screenNotSettled) }
-        // Before the pause is touched: the composer must read as exactly the line.
-        var refused: Stop? = .screenUnread
-        for attempt in 0..<looks {
-            if attempt > 0 { await effects.sleep(lookGapNanoseconds) }
-            refused = stop(for: effects.look())
-            guard let stopped = refused, looksAgain(after: stopped) else { break }
-        }
-        if let refused { return .kept(refused) }
-        guard await effects.resume() else { return .kept(.resumeRefused) }
-        // The read, the operator's stamps and the key are one main-actor step: nothing suspends between a look
-        // that reads the line and the key that clears it. Only an unreadable look is taken again.
+        // The read, the operator's stamps, the other writers and the key are one main-actor step: nothing
+        // suspends between a look that reads the line and the key that clears it.
         var pressed = false
         var late: Stop = .screenUnread
         for attempt in 0..<looks {
             if attempt > 0 { await effects.sleep(lookGapNanoseconds) }
             if let stopped = stop(for: effects.look()) {
                 late = stopped
-                if stopped == .screenUnread { continue }
+                if looksAgain(after: stopped) { continue }
                 break
             }
+            // C11-722: a send that reached the port, or is waiting for it, may not be on screen yet. The look
+            // above cannot see it, and the key would clear it before its own Return.
+            guard !effects.othersWrote() else { late = .otherWriter; break }
             guard effects.pressClear() else { late = .clearRefused; break }
             pressed = true
             break
         }
-        guard pressed else {
-            // The pause is lifted and no key went out. If someone else's input is in the panel by now (the
-            // operator's, or another writer's send), pausing again would cut it partway; a pause that had
-            // stood would have refused it whole. Leave their input and the open port alone.
-            if late == .operatorInput || effects.othersWrote() { return .overtaken }
-            effects.pauseAgain()
-            return .pausedAgain(late)
-        }
+        guard pressed else { return .kept(late) }
         // The agent redraws its composer a moment after the key. An empty composer is the recovery. Text that
-        // is not c11's line is someone typing after the clear, and their input is not paused; neither is a
-        // send another writer got in meanwhile. Otherwise a line still there, or a screen that cannot be read,
-        // is not a clear c11 can vouch for: the panel is paused again.
+        // is not c11's line is someone typing after the clear. Otherwise a line still there, or a screen that
+        // cannot be read, is not a clear c11 can vouch for: the line stays marked and holds the mail.
         // Two empty looks in a row, not one: a look can land while the agent is redrawing its composer.
         var last = Composer.unread
         var empties = 0
@@ -1101,8 +1183,7 @@ enum MailboxDoorbellRecovery {
             if empties == 2 { return .recovered }
         }
         if last == .other || last == .dialog || effects.othersWrote() { return .overtaken }
-        effects.pauseAgain()
-        return .pausedAgain(.clearUnconfirmed)
+        return .kept(.clearUnconfirmed)
     }
 }
 
@@ -1122,7 +1203,6 @@ extension MailboxDoorbellRecovery {
         case .recovered: text = "outcome=recovered"
         case .overtaken: text = "outcome=overtaken"
         case .kept(let stop): text = "outcome=kept why=\(stop.rawValue)"
-        case .pausedAgain(let stop): text = "outcome=paused_again why=\(stop.rawValue)"
         }
         logger.notice("doorbell line recovery panel=\(panelID.uuidString, privacy: .public) \(text, privacy: .public)")
     }

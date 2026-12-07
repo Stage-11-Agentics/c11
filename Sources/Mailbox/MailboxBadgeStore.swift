@@ -34,6 +34,8 @@ final class MailboxBadgeStore {
     private var summaries: [UUID: MailboxPanelMail.Summary] = [:]
     /// Messages a draft is holding. A file recount does not clear this.
     private var draftHolds: [UUID: Int] = [:]
+    /// C11-712: messages that have waited past the ceiling on an agent c11 cannot tell is idle.
+    private var turnUnknownHolds: [UUID: Int] = [:]
     private var workspaceOfPanel: [UUID: UUID] = [:]
     private var models: [UUID: MailboxBadgeModel] = [:]
     private var owners: [UUID: WeakWorkspace] = [:]
@@ -124,6 +126,7 @@ final class MailboxBadgeStore {
     private func makeModel(panelId: UUID) -> MailboxBadgeModel {
         let model = MailboxBadgeModel(panelId: panelId)
         model.setDraftHold(draftHolds[panelId] ?? 0)
+        model.setTurnUnknownHold(turnUnknownHolds[panelId] ?? 0)
         models[panelId] = model
         return model
     }
@@ -156,6 +159,31 @@ final class MailboxBadgeStore {
         }
     }
 
+    /// C11-712: how many messages the panel shows as waiting on an agent c11 cannot tell is idle.
+    func turnUnknownHoldCount(panelId: UUID) -> Int {
+        turnUnknownHolds[panelId] ?? 0
+    }
+
+    /// Publish or clear that line. Any thread.
+    func setTurnUnknownHold(panelId: UUID, count: Int) {
+        let apply = { [weak self] in
+            guard let self else { return }
+            let next = max(0, count)
+            if next == (self.turnUnknownHolds[panelId] ?? 0) { return }
+            if next == 0 {
+                self.turnUnknownHolds.removeValue(forKey: panelId)
+            } else {
+                self.turnUnknownHolds[panelId] = next
+            }
+            self.models[panelId]?.setTurnUnknownHold(next)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
     func inboxURL(workspaceId: UUID, panelId: UUID) -> URL? {
         mailboxesRoot(workspaceId).map { MailboxPanelMail.inboxURL(mailboxesRoot: $0, panelId: panelId) }
     }
@@ -180,6 +208,7 @@ final class MailboxBadgeStore {
     func forget(panelId: UUID) {
         summaries.removeValue(forKey: panelId)
         draftHolds.removeValue(forKey: panelId)
+        turnUnknownHolds.removeValue(forKey: panelId)
         workspaceOfPanel.removeValue(forKey: panelId)
         models.removeValue(forKey: panelId)
         owners.removeValue(forKey: panelId)
@@ -243,6 +272,7 @@ final class MailboxBadgeStore {
             models[key.panelId]?.apply(summary, now: now())
             if previous.unread > 0, let cleared = MailboxHoldNotice.holdAfterReceipt(unread: summary.unread) {
                 setDraftHold(panelId: key.panelId, count: cleared)
+                setTurnUnknownHold(panelId: key.panelId, count: cleared)
             }
             if previous.hasMail != summary.hasMail {
                 // Mail can be what gives a panel its bar; the bar's presence is
@@ -275,6 +305,8 @@ final class MailboxBadgeModel: ObservableObject {
     @Published private(set) var summary: MailboxPanelMail.Summary = .empty
     /// Unread messages the doorbell will not type because the composer holds a draft.
     @Published private(set) var heldBehindDraft = 0
+    /// C11-712: unread messages that have waited past the ceiling on an agent c11 cannot tell is idle.
+    @Published private(set) var heldTurnUnknown = 0
     /// The newest unread message landed within the last three minutes.
     @Published private(set) var isFresh = false
     /// Bumps on every recount that changed something, so an open drawer reloads.
@@ -295,6 +327,11 @@ final class MailboxBadgeModel: ObservableObject {
         if next != heldBehindDraft { heldBehindDraft = next }
     }
 
+    func setTurnUnknownHold(_ count: Int) {
+        let next = max(0, count)
+        if next != heldTurnUnknown { heldTurnUnknown = next }
+    }
+
     func apply(_ summary: MailboxPanelMail.Summary, now: Date) {
         let hadUnread = self.summary.unread > 0
         if summary != self.summary {
@@ -306,6 +343,7 @@ final class MailboxBadgeModel: ObservableObject {
         // is the claim.
         if hadUnread, let cleared = MailboxHoldNotice.holdAfterReceipt(unread: summary.unread) {
             setDraftHold(cleared)
+            setTurnUnknownHold(cleared)
         }
         let fresh = summary.isFresh(now: now)
         if fresh != isFresh { isFresh = fresh }

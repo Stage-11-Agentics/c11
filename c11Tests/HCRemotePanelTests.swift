@@ -3283,6 +3283,56 @@ final class StopFailureDoorbellTests: XCTestCase {
         seat.workspace.mailboxDoorbellGateState(surfaceId: seat.panel)?.promptGate
     }
 
+    // MARK: - No turn state (C11-712)
+
+    /// A local Claude seat with no journal row, as hc reports it. `status` nil: hc has no word on it either.
+    private func seatWithNoJournalRow(hcStatus status: String?) throws -> Seat {
+        let seat = try seat(remote: false)
+        let record = HCTerminalRecord(key: localKey, state: .running, machineAvailability: .local, pid: 4242,
+                                      foreground: HCForeground(pid: agentPID, name: "claude", argv: ["claude"]),
+                                      status: status, statusTimestampMilliseconds: nil, turn: 1, tty: "/dev/ttys042")
+        seat.workspace.noteHCLocalMailbox(panelId: seat.panel, record: record)
+        XCTAssertEqual(seat.workspace.mailboxDoorbellGateState(surfaceId: seat.panel)?.ownsTerminal, true)
+        XCTAssertNil(seat.journal, "the journal has recorded no turn edge for this seat")
+        return seat
+    }
+
+    /// An agent idle since before c11 began recording turn edges has no journal row. Where hc reports it
+    /// idle, that is its turn state and mail rings it on arrival. Where nothing reports its turn at all, mail
+    /// rings it as soon as its screen shows it idle at its prompt with an empty composer.
+    func testAnIdleSeatWithNoJournalRowIsStillRungOnArrival() throws {
+        let reported = try seatWithNoJournalRow(hcStatus: "idle")
+        XCTAssertEqual(gate(reported), .open, "hc's idle report is a turn edge")
+        mail(reported, "01M9TURNUNKNOWN00000000001")
+        XCTAssertEqual(reported.rings, 1, "rung on the arrival")
+
+        let unreported = try seatWithNoJournalRow(hcStatus: nil)
+        XCTAssertEqual(gate(unreported), .unknown, "no turn edge is known for this seat")
+        unreported.workspace.mailboxDoorbellIdleScreenForTesting = { _ in .idle }
+        mail(unreported, "01M9TURNUNKNOWN00000000002")
+        XCTAssertEqual(unreported.rings, 1, "idle at its prompt, an empty composer: rung on the arrival")
+    }
+
+    /// The same seat mid-turn: its composer is empty (a working agent's is), and its screen shows the turn.
+    /// Nothing is typed. The hold is named on the panel, and the mail rings once the screen shows it idle.
+    func testASeatWithNoTurnStateIsNeverTypedIntoWhileItsScreenShowsATurn() throws {
+        let seat = try seatWithNoJournalRow(hcStatus: nil)
+        XCTAssertEqual(gate(seat), .unknown)
+        var screen = MailboxIdleScreen.Verdict.liveTurn
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in screen }
+        for (index, verdict) in [MailboxIdleScreen.Verdict.liveTurn, .unread].enumerated() {
+            screen = verdict
+            mail(seat, "01M9TURNUNKNOWN0000000001\(index)")
+            XCTAssertEqual(seat.rings, 0, "\(verdict): an empty composer alone never rings a seat c11 cannot place")
+            XCTAssertEqual(seat.workspace.mailboxWaitByPanel[seat.panel]?.code, MailboxIdleScreen.hold)
+        }
+        XCTAssertNotNil(seat.workspace.mailboxWaitByPanel[seat.panel]?.since,
+                        "the hold keeps when it began: the ceiling is counted from it")
+        screen = .idle
+        mail(seat, "01M9TURNUNKNOWN00000000019")
+        XCTAssertEqual(seat.rings, 1, "the turn ended: the next look rings")
+    }
+
     // MARK: - Local
 
     /// prompt-submit, prompt-submit, stop-failure: one ring at the
@@ -4308,6 +4358,18 @@ final class HCHeadlessDoorbellTests: XCTestCase {
             mail(seat, "01M7HEADLESSRING000000000\(agent.count)")
             await until("\(agent): read and rung") { seat.rings == 1 }
         }
+    }
+
+    /// C11-712: a seat with no screen and no journal row is not held by the unknown-turn rule: hc's own idle
+    /// report is its turn state, and its composer is read from hc's paint.
+    func testAnIdleAgentWithNoScreenAndNoJournalRowStillRings() async throws {
+        let seat = try seat(agent: "claude")
+        // The screen check belongs to panels with a screen; this one has none to show a turn or an idle prompt.
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in .unread }
+        seat.paint = .success(try recorded("claude-code", "suggestion"))
+        mail(seat, "01M9HEADLESSNOTURN00000001")
+        await until("read and rung") { seat.rings == 1 }
+        XCTAssertNotEqual(seat.wait, MailboxIdleScreen.hold)
     }
 
     /// Acceptance 2: text in the composer is a draft for every harness; never rung.

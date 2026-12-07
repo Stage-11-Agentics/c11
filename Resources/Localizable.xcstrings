@@ -10154,6 +10154,42 @@
         }
       }
     },
+    "hc.headless.sendRefused.composerUnread": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "(terminal has no screen, and c11 could not read its composer, so it cannot tell that no text was left there. Nothing was sent, so sending again is safe. Use --allow-unguarded to send anyway.)"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "(ターミナルに画面がなく、c11 が入力欄を読み取れなかったため、そこにテキストが残っていないか判断できません。何も送信されていないので、もう一度送信しても安全です。それでも送信するには --allow-unguarded を使用してください。)"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "(термінал не має екрана, а c11 не зміг прочитати його поле введення, тому не може визначити, чи не залишився там текст. Нічого не надіслано, тож повторне надсилання безпечне. Використайте --allow-unguarded, щоб усе одно надіслати.)"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "(터미널에 화면이 없고 c11이 입력창을 읽지 못해, 거기에 남은 텍스트가 없는지 알 수 없습니다. 아무것도 보내지 않았으므로 다시 보내도 안전합니다. 그래도 보내려면 --allow-unguarded를 사용하세요.)"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "（终端没有屏幕，且 c11 无法读取其输入框，因此无法确定那里是否留有文本。未发送任何内容，可以放心再次发送。使用 --allow-unguarded 可强制发送。）"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "（終端機沒有螢幕，且 c11 無法讀取其輸入框，因此無法確定那裡是否留有文字。未傳送任何內容，可以放心再次傳送。使用 --allow-unguarded 可照常傳送。）"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "(у терминала нет экрана, а c11 не смог прочитать его поле ввода, поэтому не может определить, не остался ли там текст. Ничего не отправлено, так что повторная отправка безопасна. Используйте --allow-unguarded, чтобы всё равно отправить.)"}}
+      }
+    },
+    "hc.headless.sendRefused.dialog": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "(terminal has no screen, and its agent is showing a dialog or chooser. Nothing was sent, so sending again is safe once it is answered. Use --allow-unguarded to send anyway.)"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "(ターミナルに画面がなく、エージェントがダイアログまたは選択画面を表示しています。何も送信されていないので、応答後にもう一度送信しても安全です。それでも送信するには --allow-unguarded を使用してください。)"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "(термінал не має екрана, а його агент показує діалог або вибір. Нічого не надіслано, тож після відповіді повторне надсилання безпечне. Використайте --allow-unguarded, щоб усе одно надіслати.)"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "(터미널에 화면이 없고 에이전트가 대화상자 또는 선택 창을 표시하고 있습니다. 아무것도 보내지 않았으므로 응답한 뒤 다시 보내도 안전합니다. 그래도 보내려면 --allow-unguarded를 사용하세요.)"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "（终端没有屏幕，且其智能体正显示对话框或选择器。未发送任何内容，待其应答后可以放心再次发送。使用 --allow-unguarded 可强制发送。）"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "（終端機沒有螢幕，且其智慧體正顯示對話框或選擇器。未傳送任何內容，待其回應後可以放心再次傳送。使用 --allow-unguarded 可照常傳送。）"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "(у терминала нет экрана, а его агент показывает диалог или окно выбора. Ничего не отправлено, так что после ответа повторная отправка безопасна. Используйте --allow-unguarded, чтобы всё равно отправить.)"}}
+      }
+    },
+    "hc.headless.sendRefused.draft": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "(terminal has no screen, and its composer holds text someone left there. Nothing was sent, so sending again is safe once that text is gone. Use --allow-unguarded to send anyway; the send is then added to that text and submitted with it.)"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "(ターミナルに画面がなく、入力欄に誰かが残したテキストがあります。何も送信されていないので、そのテキストがなくなればもう一度送信しても安全です。それでも送信するには --allow-unguarded を使用してください。その場合、送信内容はそのテキストに追加され、一緒に送信されます。)"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "(термінал не має екрана, а в його полі введення є текст, залишений кимось. Нічого не надіслано, тож після того, як цей текст зникне, повторне надсилання безпечне. Використайте --allow-unguarded, щоб усе одно надіслати; тоді надіслане буде додано до цього тексту й відправлено разом з ним.)"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "(터미널에 화면이 없고 입력창에 누군가 남긴 텍스트가 있습니다. 아무것도 보내지 않았으므로 그 텍스트가 사라진 뒤 다시 보내도 안전합니다. 그래도 보내려면 --allow-unguarded를 사용하세요. 이 경우 보낸 내용은 그 텍스트에 이어 붙여져 함께 제출됩니다.)"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "（终端没有屏幕，且其输入框里有别人留下的文本。未发送任何内容，待该文本清除后可以放心再次发送。使用 --allow-unguarded 可强制发送；此时发送的内容会追加到该文本之后，一并提交。）"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "（終端機沒有螢幕，且其輸入框裡有別人留下的文字。未傳送任何內容，待該文字清除後可以放心再次傳送。使用 --allow-unguarded 可照常傳送；此時傳送的內容會附加到該文字之後，一併提交。）"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "(у терминала нет экрана, а в его поле ввода есть текст, оставленный кем-то. Ничего не отправлено, так что после удаления этого текста повторная отправка безопасна. Используйте --allow-unguarded, чтобы всё равно отправить; тогда отправляемое будет добавлено к этому тексту и отправлено вместе с ним.)"}}
+      }
+    },
     "hc.headless.sendRefused": {
       "extractionState": "manual",
       "localizations": {
@@ -37751,6 +37787,54 @@
         "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 条未读：智能体尚未取走"}},
         "zh-Hant": {"stringUnit": {"state": "translated", "value": "%lld 則未讀：代理尚未取走"}},
         "ru": {"stringUnit": {"state": "translated", "value": "Непрочитанных: %lld — агент ещё не забрал их"}}
+      }
+    },
+    "mailbox.hold.trace.turnUnknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "held: c11 does not know whether the agent is working, and its screen does not show it idle at its prompt"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "保留: c11 はエージェントが作業中かどうか分からず、画面にもプロンプトで待機中の様子が表示されていない"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "утримано: c11 не знає, чи агент працює, а його екран не показує, що він бездіяльний на запиті"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "보류: c11이 에이전트가 작업 중인지 알 수 없고, 화면에도 프롬프트에서 대기 중인 모습이 보이지 않음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: c11 不知道智能体是否在工作，且其屏幕未显示它在提示符处空闲"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: c11 不知道智慧體是否在工作，且其螢幕未顯示它在提示符處閒置"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "удержано: c11 не знает, работает ли агент, а его экран не показывает, что он простаивает на приглашении"}}
+      }
+    },
+    "mailbox.hold.turnUnknown.many": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "%lld messages waiting: c11 cannot tell that this agent is idle, so it has not rung it"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "メッセージ %lld 件が待機中: c11 はこのエージェントが待機状態か判断できないため、通知していません"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "%lld повідомлень очікують: c11 не може визначити, що цей агент бездіяльний, тому не сповістив його"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "메시지 %lld개 대기 중: c11이 이 에이전트가 대기 상태인지 알 수 없어 알리지 않았음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 条消息等待中: c11 无法确定该智能体是否空闲，因此未通知它"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "%lld 則訊息等待中: c11 無法確定該智慧體是否閒置，因此未通知它"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "%lld сообщений ожидают: c11 не может определить, что этот агент простаивает, поэтому не оповестил его"}}
+      }
+    },
+    "mailbox.hold.turnUnknown.one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "1 message waiting: c11 cannot tell that this agent is idle, so it has not rung it"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "メッセージ 1 件が待機中: c11 はこのエージェントが待機状態か判断できないため、通知していません"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "1 повідомлення очікує: c11 не може визначити, що цей агент бездіяльний, тому не сповістив його"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "메시지 1개 대기 중: c11이 이 에이전트가 대기 상태인지 알 수 없어 알리지 않았음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "1 条消息等待中: c11 无法确定该智能体是否空闲，因此未通知它"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "1 則訊息等待中: c11 無法確定該智慧體是否閒置，因此未通知它"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "1 сообщение ожидает: c11 не может определить, что этот агент простаивает, поэтому не оповестил его"}}
+      }
+    },
+    "mailbox.status.wait.turnUnknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "c11 does not know whether the agent is working, and since %@ its screen has not shown it idle at its prompt"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "c11 はエージェントが作業中か分からず、%@ 以降、画面にもプロンプトで待機中の様子が表示されていません"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "c11 не знає, чи агент працює, а з %@ його екран не показував, що він бездіяльний на запиті"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "c11이 에이전트가 작업 중인지 알 수 없고, %@ 이후 화면에도 프롬프트에서 대기 중인 모습이 보이지 않았습니다"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "c11 不知道智能体是否在工作，且自 %@ 起其屏幕一直未显示它在提示符处空闲"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "c11 不知道智慧體是否在工作，且自 %@ 起其螢幕一直未顯示它在提示符處閒置"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "c11 не знает, работает ли агент, а с %@ его экран не показывал, что он простаивает на приглашении"}}
       }
     },
     "mailbox.hold.panel.many": {

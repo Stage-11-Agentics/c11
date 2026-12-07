@@ -318,6 +318,11 @@ enum MailboxHoldNotice {
                 localized: "mailbox.hold.trace.composerUnread",
                 defaultValue: "held: the panel has no screen and c11 could not read its composer; it reads it again shortly"
             )
+        case "turn_unknown":  // C11-712, the doorbell's hold for an agent whose turn is unknown
+            return String(
+                localized: "mailbox.hold.trace.turnUnknown",
+                defaultValue: "held: c11 does not know whether the agent is working, and its screen does not show it idle at its prompt"
+            )
         case "input_paused":  // C11-710, `MailboxDoorbellRecovery.pausedHold`
             return String(
                 localized: "mailbox.hold.trace.inputPaused",
@@ -387,33 +392,56 @@ enum MailboxHoldNotice {
             )
         }
     }
+
+    /// C11-712: what the mailbox cell and drawer say once mail has waited past the doorbell's ceiling on an
+    /// agent whose turn c11 does not know and whose screen does not show it idle. Nil when none has.
+    static func turnUnknownLine(count: Int) -> String? {
+        switch count {
+        case ..<1:
+            return nil
+        case 1:
+            return String(
+                localized: "mailbox.hold.turnUnknown.one",
+                defaultValue: "1 message waiting: c11 cannot tell that this agent is idle, so it has not rung it"
+            )
+        default:
+            return String(
+                localized: "mailbox.hold.turnUnknown.many",
+                defaultValue: "\(count) messages waiting: c11 cannot tell that this agent is idle, so it has not rung it"
+            )
+        }
+    }
+
 }
 
-/// The words the mailbox cell and the drawer show for a draft hold.
-/// Both surfaces call this, so a test fails when the sentence is removed.
+/// The words the mailbox cell and the drawer show for a hold: a draft, or (C11-712) mail that has waited past
+/// the doorbell's ceiling on an agent c11 cannot tell is idle.
+/// Both surfaces call this, so a test fails when a sentence is removed.
 enum MailboxHoldCopy {
-    static func cellAccessibility(unread: Int, received: Int, heldBehindDraft: Int) -> String {
+    static func cellAccessibility(unread: Int, received: Int, heldBehindDraft: Int, heldTurnUnknown: Int = 0) -> String {
         var text = String(
             localized: "mailbox.cell.accessibility",
             defaultValue: "Mailbox, \(unread) unread, \(received) received"
         )
-        if let held = MailboxHoldNotice.panelLine(count: heldBehindDraft) {
+        for held in holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown) {
             text += ". " + held
         }
         return text
     }
 
-    /// The hold sentence is inserted after the count lines and before "Click to read".
-    static func cellHelp(linesBeforeHold: [String], heldBehindDraft: Int) -> [String] {
-        var lines = linesBeforeHold
-        if let held = MailboxHoldNotice.panelLine(count: heldBehindDraft) {
-            lines.append(held)
-        }
-        return lines
+    /// The hold sentences are inserted after the count lines and before "Click to read".
+    static func cellHelp(linesBeforeHold: [String], heldBehindDraft: Int, heldTurnUnknown: Int = 0) -> [String] {
+        linesBeforeHold + holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown)
     }
 
-    static func drawerBanner(heldBehindDraft: Int) -> String? {
-        MailboxHoldNotice.panelLine(count: heldBehindDraft)
+    /// One line. A draft hold is named first: it is the operator's own text.
+    static func drawerBanner(heldBehindDraft: Int, heldTurnUnknown: Int = 0) -> String? {
+        holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown).first
+    }
+
+    private static func holdLines(heldBehindDraft: Int, heldTurnUnknown: Int) -> [String] {
+        [MailboxHoldNotice.panelLine(count: heldBehindDraft),
+         MailboxHoldNotice.turnUnknownLine(count: heldTurnUnknown)].compactMap { $0 }
     }
 }
 

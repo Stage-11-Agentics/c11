@@ -63,8 +63,9 @@ struct MailboxStdinBuffer {
         case shellPrompt
     }
 
-    /// What the turn clock allows. `unknown` may ring only through the same
-    /// screen read as `open`.
+    /// What the turn clock allows. `unknown` may ring only when the screen
+    /// read shows the agent idle at its prompt with an empty composer
+    /// (`MailboxIdleScreen`); `open` needs only the empty composer.
     enum PromptGate: Equatable {
         case open
         case unknown
@@ -616,9 +617,12 @@ enum MailboxStdinDelivery {
             noteRing?(.skip(reason: "unavailable"), .keep(reason: "unavailable"))
             return .buffered(bytes: bytes)
         }
+        // C11-712: an unknown turn is this gate's finding; the ring then needs a screen that shows the agent idle.
         var input = ringInput(false)
+        input.turnUnknown = turnUnknown(promptGate, input: input)
         if MailboxDoorbell.needsPrompt(input) {
             input = ringInput(true)
+            input.turnUnknown = turnUnknown(promptGate, input: input)
         }
         let ring = MailboxDoorbell.decide(input)
         let effect = MailboxDoorbell.arrival(for: ring)
@@ -694,6 +698,12 @@ enum MailboxStdinDelivery {
         return "gate_closed"
     }
 
+    /// C11-712: nothing reports where the agent's turn is. A panel with no screen is rung only on hc's own word
+    /// that its agent is idle, which is such a report, so its turn is never unknown here.
+    static func turnUnknown(_ gate: MailboxStdinBuffer.PromptGate, input: MailboxDoorbell.Input) -> Bool {
+        gate == .unknown && !input.headless
+    }
+
     /// The inbox stat is asynchronous. Re-read the live gate and composer
     /// before a typed paste, including when the terminal moved during that hop.
     /// This invocation owns the reservation, not permission to bypass a draft.
@@ -701,14 +711,17 @@ enum MailboxStdinDelivery {
                               gate: Gate, input: MailboxDoorbell.Input) -> MailboxDoorbell.Decision {
         guard gate.panelPresent else { return .skip(reason: "target_gone") }
         guard !gate.inputTransactionActive else { return .skip(reason: "input_transaction") }
-        guard state.buffer.promptGate(surfaceId: surfaceId, isAgentKind: gate.isAgentKind,
+        let promptGate = state.buffer.promptGate(surfaceId: surfaceId, isAgentKind: gate.isAgentKind,
                 agentOwnsTerminal: gate.ownsTerminal, journalTurnOpen: gate.journalTurnOpen,
-                remoteCoreWorking: gate.remoteCoreWorking, now: gate.now) != .closed else {
+                remoteCoreWorking: gate.remoteCoreWorking, now: gate.now)
+        guard promptGate != .closed else {
             return .skip(reason: closedGateReason(state: state, surfaceId: surfaceId, gate: gate))
         }
         var current = input
         current.inFlight = false
         current.nativeRoute = false
+        // C11-712: the last check before any byte. An unknown turn types only into a screen read as idle.
+        current.turnUnknown = turnUnknown(promptGate, input: current)
         return MailboxDoorbell.decide(current)
     }
 }

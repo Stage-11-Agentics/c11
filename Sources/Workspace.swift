@@ -763,6 +763,9 @@ extension Workspace {
         resumeDecisionCounts[panelId, default: 0] += 1
         if case .skip(let code, let reason) = decision {
             launchResumeOutcomes[panelId] = .skipped(code: code, reason: reason)
+            // C11-586: no agent in this panel answers to the mailbox identity
+            // the skipped conversation set. It is kept with that conversation.
+            ConversationStore.holdMailboxIdentityAfterSkippedResume(panelID: panelId, conversationId: conversationId)
         }
         EventEmitter.shared.emitConversationResumeDecision(
             workspace: id,
@@ -1266,6 +1269,8 @@ extension Workspace {
                 switch outcome {
                 case .written(let receipt):
                     launchResumeOutcomes[panelId] = .resumed
+                    // C11-586: the conversation is back in its panel; so is the mailbox identity kept for it.
+                    ConversationStore.returnMailboxIdentityAfterTypedResume(panelID: panelId)
                     terminalPanel.pendingHCConversationRecovery = nil
                     updateHostEnd(panelId: panelId, phase: .resumed)
                     EventEmitter.shared.emitPanelInputSent(workspace: id, surface: panelId,
@@ -1289,6 +1294,7 @@ extension Workspace {
                 return
             }
             launchResumeOutcomes[panelId] = .resumed
+            ConversationStore.returnMailboxIdentityAfterTypedResume(panelID: panelId)  // C11-586
             if submit {
                 // Use the deferred-Return submission path (see
                 // scheduleAgentRestart's doc comment): sendSubmitFormText

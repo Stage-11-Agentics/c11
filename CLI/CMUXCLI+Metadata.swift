@@ -746,5 +746,24 @@ extension CMUXCLI {
                 print("  \(key): skipped (\(reason))")
             }
         }
+        // C11-586: one address, one open panel. Say whose address this was.
+        for line in Self.mailboxAddressTakenLines(payload, handle: { holder in
+            self.formatPanelHandle(holder, idFormat: idFormat)
+        }) {
+            print(line)
+        }
+    }
+
+    /// One line per panel that held the address this write set, and no longer does.
+    static func mailboxAddressTakenLines(
+        _ payload: [String: Any],
+        handle: ([String: Any]) -> String?
+    ) -> [String] {
+        let holders = payload["mailbox_address_taken_from"] as? [[String: Any]] ?? []
+        return holders.map { holder in
+            let name = handle(holder) ?? (holder["panel_id"] as? String) ?? "another panel"
+            let title = (holder["title"] as? String).map { " (\(HCCoreUtility.printable($0)))" } ?? ""
+            return "  mailbox.address: taken from \(name)\(title), which no longer answers to it"
+        }
     }
 }

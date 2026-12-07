@@ -372,6 +372,13 @@ extension TerminalController {
         }
         let cwd = v2String(params, "cwd")
         if let refusal = Self.v2ConversationCwdRefusal(cwd) { return refusal }
+        // C11-586: the hook's own word for where the transcript is. The store
+        // keeps it only when it can name this session's file.
+        let transcriptPath = v2String(params, "transcript_path")
+        // C11-586: which agent process reports. One process with another
+        // conversation (a cleared context) is the same agent in the panel.
+        let agentRun = v2Int(params, "agent_pid").flatMap { ConversationStore.agentRunToken(pid: $0) }
+        let sameAgentProcess = v2String(params, "session_source") == "clear"
         let reason = v2String(params, "diagnostic_reason")
         let displayedRoot = params["displayed_root"] as? Bool ?? false
         let displayedRouteState = v2String(params, "displayed_route_state")
@@ -620,7 +627,10 @@ extension TerminalController {
                 state: state,
                 diagnosticReason: reason,
                 payload: payload,
-                sessionEnded: stateRaw == "ended"
+                sessionEnded: stateRaw == "ended",
+                transcriptPath: transcriptPath,
+                agentRun: agentRun,
+                sameAgentProcess: sameAgentProcess
             )
         }
         guard case .some(let maybeRef) = storeResult else {
@@ -764,6 +774,11 @@ extension TerminalController {
             "can_resume": false,
             "history": surfaceConv.history.map { conversationRefAsDict($0) }
         ]
+        // C11-586: mailbox identity kept for conversations whose agent is
+        // not the one in the panel, newest last.
+        if let held = surfaceConv.heldMailboxIdentities, !held.isEmpty {
+            out["held_mailbox_identities"] = held.map { ["kind": $0.kind, "id": $0.id, "keys": $0.keys] as [String: Any] }
+        }
         if let active = surfaceConv.active {
             out["active"] = conversationRefAsDict(active)
             let registry = ConversationStrategyRegistry.v1

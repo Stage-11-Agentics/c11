@@ -2,6 +2,32 @@ import Foundation
 
 /// Pure Claude hook → journal draft. No owner lookup, no transcript read, no payload copy.
 enum ClaudeHookMapping {
+    /// C11-586: a Claude run that an agent started from its own tools (a
+    /// `claude -p` under a Codex or Grok seat) is not its panel's
+    /// conversation. The wrapper names the agent it was started under in
+    /// `C11_AGENT_PARENT_PID`, only for a run that does not read its terminal.
+    static func isRunUnderPanelAgent(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        guard let parent = pid("C11_AGENT_PARENT_PID", in: environment) else { return false }
+        return interactiveAgentPID(environment: environment) == nil
+            && parent != pid("CMUX_CLAUDE_PID", in: environment)
+    }
+
+    /// The interactive agent process a report comes from: the PID its c11
+    /// wrapper exported, which the agent's hooks and tools inherit.
+    static func interactiveAgentPID(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Int32? {
+        pid("C11_AGENT_INTERACTIVE_PID", in: environment)
+    }
+
+    private static func pid(_ key: String, in environment: [String: String]) -> Int32? {
+        guard let raw = environment[key], let value = Int32(raw.trimmingCharacters(in: .whitespaces)),
+              value > 1 else { return nil }
+        return value
+    }
+
     static func map(subcommand: String, object: [String: Any]) -> JournalDraft? {
         let tool = object["tool_name"] as? String
         let parentSession = opaque(object["session_id"] as? String)

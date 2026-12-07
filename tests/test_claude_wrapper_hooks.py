@@ -78,6 +78,7 @@ printf '%s\\n' "${CLAUDECODE-__UNSET__}" > "$FAKE_REAL_CLAUDECODE_LOG"
 for arg in "$@"; do
   printf '%s\\n' "$arg" >> "$FAKE_REAL_ARGS_LOG"
 done
+printf 'parent=%s interactive=%s own=%s\\n' "${C11_AGENT_PARENT_PID-}" "${C11_AGENT_INTERACTIVE_PID-}" "$$" > "$FAKE_REAL_ENV_LOG"
 """,
         )
 
@@ -120,6 +121,7 @@ exit 0
         env["FAKE_REAL_ARGS_LOG"] = str(real_args_log)
         env["FAKE_REAL_CLAUDECODE_LOG"] = str(real_claudecode_log)
         env["FAKE_CMUX_LOG"] = str(cmux_log)
+        env["FAKE_REAL_ENV_LOG"] = str(tmp / "real-env.log")
         env["FAKE_CMUX_PING_OK"] = "1" if socket_state == "live" else "0"
         env["CLAUDECODE"] = "nested-session-sentinel"
         env["C11_CLAUDE_NATIVE_MAIL_DISABLED"] = "1" if native_disabled else "0"
@@ -173,6 +175,8 @@ exit 0
         # Capture the actual per-launch settings payload before the isolated
         # temporary directory is removed. The wrapper now passes a file path.
         if observed is not None:
+            observed["agent_env"] = dict(pair.split("=", 1) for pair in
+                                         "".join(read_lines(tmp / "real-env.log")).split())
             observed["victim"] = victim.read_text(encoding="utf-8") if victim.exists() else None
             observed["planted"] = [(link.name, os.readlink(link)) for link in tmp.glob("c11-claude-hooks-*.json")
                                    if link.is_symlink()]
@@ -410,6 +414,31 @@ def test_offline_exception_requires_the_owned_persistent_tuple(failures: list[st
                f"invalid offline tuple without C11_SOCKET_PATH: did not pass through: {forwarded} {stderr}", failures)
 
 
+def test_a_run_started_under_an_agent_names_that_agent(failures: list[str]) -> None:
+    """C11-586: a run that does not read its terminal, started under an interactive agent, tells its
+    hooks which agent that was; an interactive launch is its own agent and names no parent."""
+    def agent_env(arguments: list[str], interactive: bool, inherited: dict[str, str]) -> dict:
+        seen: dict = {}
+        code, _, _, stderr, _ = run_wrapper(socket_state="live", argv=arguments, interactive=interactive,
+                                            overrides=inherited, observed=seen)
+        expect(code == 0, f"wrapper failed for {arguments}: {stderr}", failures)
+        return seen.get("agent_env", {})
+    env = agent_env(["-p", "hello"], False, {"C11_AGENT_INTERACTIVE_PID": "4100"})
+    expect(env.get("parent") == "4100" and env.get("interactive") == "",
+           f"a print run under an agent must name it and carry no interactive marker: {env}", failures)
+    env = agent_env(["hello"], True, {"C11_AGENT_INTERACTIVE_PID": "4100", "C11_AGENT_PARENT_PID": "77"})
+    expect(env.get("parent") == "" and env.get("interactive") == env.get("own") != "4100",
+           f"an interactive launch is its own agent: {env}", failures)
+    env = agent_env(["-p", "hello"], False, {"C11_AGENT_PARENT_PID": "77"})
+    expect(env.get("parent") == "77" and env.get("interactive") == "",
+           f"a print run started by a print run still names the agent above both: {env}", failures)
+    env = agent_env(["-p", "hello"], False, {})
+    expect(env.get("parent") == "" and env.get("interactive") == "",
+           f"a print run in a plain shell names no agent: {env}", failures)
+    env = agent_env(["-p", "hello"], False, {"C11_AGENT_INTERACTIVE_PID": "not-a-pid"})
+    expect(env.get("parent") == "", f"a marker that is not a PID names no agent: {env}", failures)
+
+
 def main() -> int:
     failures: list[str] = []
     test_live_socket_injects_supported_hooks(failures)
@@ -421,6 +450,7 @@ def main() -> int:
     test_native_inbox_hook_is_interactive_only(failures)
     test_offline_persistent_c11_keeps_launch_hooks(failures)
     test_offline_exception_requires_the_owned_persistent_tuple(failures)
+    test_a_run_started_under_an_agent_names_that_agent(failures)
 
     if failures:
         print("FAIL: claude wrapper regression checks failed")

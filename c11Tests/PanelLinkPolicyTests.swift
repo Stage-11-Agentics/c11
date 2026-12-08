@@ -698,6 +698,7 @@ final class PanelLinkListedOriginTests: XCTestCase {
         ]
         let html = "<script>webkit.messageHandlers.probe.postMessage('main')</script>"
             + "<iframe srcdoc=\"<script>webkit.messageHandlers.probe.postMessage('sub')</script>\"></iframe>"
+        let deadline = Date().addingTimeInterval(10)
         for (base, admitted) in cases {
             let probe = FrameProbe()
             let configuration = WKWebViewConfiguration()
@@ -705,7 +706,6 @@ final class PanelLinkListedOriginTests: XCTestCase {
             defer { configuration.userContentController.removeScriptMessageHandler(forName: "probe") }
             let webView = WKWebView(frame: .zero, configuration: configuration)
             webView.loadHTMLString(html, baseURL: URL(string: base))
-            let deadline = Date().addingTimeInterval(15)
             while probe.frames.count < 2, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
             let main = try XCTUnwrap(probe.frames.first { $0.isMainFrame }, base)
             let sub = try XCTUnwrap(probe.frames.first { !$0.isMainFrame }, base)
@@ -737,6 +737,16 @@ final class PanelLinkListedOriginTests: XCTestCase {
         draft.text = "https://tools.example.net:8443"
         XCTAssertTrue(draft.save(to: defaults))
         XCTAssertEqual(PanelLinkOriginSettings.listedOrigins(defaults: defaults), ["https://tools.example.net:8443"])
+        // Saved and shown in the form it is matched in: a look-alike host
+        // (Cyrillic a) reads as the punycode host it really names.
+        let lookAlike = "https://m\u{0430}il.example.com"
+        draft.text = "HTTPS://Hub.Example.org:443/\n\(lookAlike)"
+        XCTAssertTrue(draft.save(to: defaults))
+        let shown = draft.text.components(separatedBy: "\n")
+        XCTAssertEqual(shown.first, "https://hub.example.org")
+        XCTAssertTrue(shown.last?.hasPrefix("https://xn--") == true, draft.text)
+        XCTAssertEqual(defaults.string(forKey: PanelLinkOriginSettings.key), draft.text)
+        XCTAssertEqual(PanelLinkOriginsDraft(saved: "\(lookAlike)\nnot an origin").text, shown.last)
     }
 }
 

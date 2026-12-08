@@ -176,6 +176,9 @@ enum PanelLinkOriginSettings {
 /// The Settings editor for the panel-link origin list: the operator edits a
 /// draft, and nothing reaches UserDefaults until Save. Save refuses while a
 /// line can never match, so a typo is reported instead of silently ignored.
+/// The editor shows, and Save writes, each origin in the form it is matched
+/// in (lowercase, punycode, no default port), so a look-alike Unicode line
+/// reads as the `xn--` host it really names.
 struct PanelLinkOriginsDraft: Equatable {
     struct InvalidLine: Equatable {
         /// 1-based, as the editor shows it.
@@ -187,21 +190,27 @@ struct PanelLinkOriginsDraft: Equatable {
     private(set) var saved: String
 
     init(saved: String) {
-        self.text = saved
-        self.saved = saved
+        let shown = Self.canonical(saved)
+        self.text = shown
+        self.saved = shown
     }
 
     var hasUnsavedChanges: Bool { text != saved }
 
     var invalidLine: InvalidLine? { Self.firstInvalidLine(in: text) }
 
+    static func canonical(_ raw: String) -> String {
+        PanelLinkOriginSettings.origins(rawValue: raw).joined(separator: "\n")
+    }
+
     var canSave: Bool { hasUnsavedChanges && invalidLine == nil }
 
     /// The stored value changed outside the editor (an agent's `defaults
     /// write`): follow it unless the operator has unsaved edits.
     mutating func storedValueChanged(to value: String) {
-        if !hasUnsavedChanges { text = value }
-        saved = value
+        let shown = Self.canonical(value)
+        if !hasUnsavedChanges { text = shown }
+        saved = shown
     }
 
     /// Closing Settings abandons unsaved edits, as the other allowlists do.
@@ -215,8 +224,10 @@ struct PanelLinkOriginsDraft: Equatable {
     @discardableResult
     mutating func save(to defaults: UserDefaults = .standard) -> Bool {
         guard invalidLine == nil else { return false }
-        defaults.set(text, forKey: PanelLinkOriginSettings.key)
-        saved = text
+        let canonical = Self.canonical(text)
+        defaults.set(canonical, forKey: PanelLinkOriginSettings.key)
+        text = canonical
+        saved = canonical
         return true
     }
 

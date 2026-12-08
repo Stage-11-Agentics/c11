@@ -333,7 +333,9 @@ selected workspace, so it is gated on native operator input:
   written as WebKit writes them (`0x7f.1`, `[2001:0db8::1]`) never match;
   case and a default `:443` are normalized, a Unicode host is compared in
   its IDNA (punycode) form, and Settings refuses to save a line that is not
-  such an origin. A click qualifies only when the main frame's security
+  such an origin. Settings shows and saves each origin in that matched
+  form, so a look-alike Unicode line (or one written with `defaults`) reads
+  as the punycode host it really names. A click qualifies only when the main frame's security
   origin is on the list and the page the web view shows has that same
   origin (`PanelLinkOriginPolicy.allowsListed`), so a look-alike or
   subdomain host, another port, a frame inside the page (even one from a

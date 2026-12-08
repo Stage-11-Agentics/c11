@@ -63,8 +63,17 @@ malformed target shows the notice over the drawer. `http` and `https` links open
 the default browser. Every other scheme stays plain text, and nothing else in a body
 is styled.
 
-Browser links work only from a main-frame `file://` page or
-HTTP(S) on `localhost`, `127.0.0.1` or `::1` (any port). Other origins show a notice.
+Browser links work only from a main-frame `file://` page,
+HTTP(S) on `localhost`, `127.0.0.1` or `::1` (any port), or an https origin the operator
+listed. Other origins show a notice.
+The list is Settings > Browser > Sites Allowed to Open c11 Links: one exact
+`https://host[:port]` per line, empty by default, no wildcards, subdomains, paths or `http`.
+A page qualifies only when the top-level page and its origin are both that listed origin,
+so a page it redirected elsewhere does not. Add an origin only when the operator asks.
+An agent sets it with
+`defaults write com.stage11.c11 browserPanelLinkOrigins -string $'https://mail.example.com\nhttps://tools.example.com:8443'`
+(the whole list each time; a line that is not an exact https origin is ignored), and reads
+it with `defaults read com.stage11.c11 browserPanelLinkOrigins`.
 The link itself must be in the top document: links inside iframes are refused,
 even when the outer page is local. A committed page can use links while resources load.
 Scripts, redirects, forms, subframes, popups and browser automation cannot navigate

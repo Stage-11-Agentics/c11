@@ -89345,6 +89345,194 @@
         }
       }
     },
+    "settings.browser.panelLinkOrigins": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sites Allowed to Open c11 Links"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 リンクの起動を許可するサイト"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сайти, яким дозволено відкривати посилання c11"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 링크 열기가 허용된 사이트"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许打开 c11 链接的网站"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允許開啟 c11 連結的網站"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сайты, которым разрешено открывать ссылки c11"
+          }
+        }
+      }
+    },
+    "settings.browser.panelLinkOrigins.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11://panel and c11://workspace links open from local pages. Pages of the sites listed here open them too, on a real click in the page itself, never from a frame inside it. One https origin per line, matched exactly (for example: https://mail.example.com or https://mail.example.com:8443). No wildcards, subdomains or http."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11://panel と c11://workspace のリンクは、ローカルページから開けます。ここに登録したサイトのページからも、ページ自体での実際のクリックに限り開けます。ページ内のフレームからは開けません。1 行につき https のオリジンを 1 つ、完全一致で指定します（例: https://mail.example.com または https://mail.example.com:8443）。ワイルドカード、サブドメイン、http は使用できません。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Посилання c11://panel і c11://workspace відкриваються з локальних сторінок. Сторінки перелічених тут сайтів теж можуть їх відкривати, але лише за справжнього кліку на самій сторінці, а не з фрейму всередині неї. Один https-origin на рядок, збіг точний (наприклад: https://mail.example.com або https://mail.example.com:8443). Без шаблонів, піддоменів і http."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11://panel 및 c11://workspace 링크는 로컬 페이지에서 열립니다. 여기에 나열된 사이트의 페이지에서도 열 수 있으며, 페이지 자체에서 실제로 클릭한 경우에만 가능하고 페이지 안의 프레임에서는 열 수 없습니다. 한 줄에 https 오리진을 하나씩, 정확히 일치하도록 입력합니다(예: https://mail.example.com 또는 https://mail.example.com:8443). 와일드카드, 하위 도메인, http는 사용할 수 없습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11://panel 和 c11://workspace 链接可从本地页面打开。此处列出的网站的页面也可以打开，但必须是在页面本身上的真实点按，不能来自页面内的框架。每行一个 https 源，须完全匹配（例如：https://mail.example.com 或 https://mail.example.com:8443）。不支持通配符、子域名或 http。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11://panel 和 c11://workspace 連結可從本機頁面開啟。此處列出的網站的頁面也可以開啟，但必須是在頁面本身上的真實按一下，不能來自頁面內的框架。每行一個 https 來源，須完全相符（例如：https://mail.example.com 或 https://mail.example.com:8443）。不支援萬用字元、子網域或 http。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылки c11://panel и c11://workspace открываются с локальных страниц. Страницы перечисленных здесь сайтов тоже могут их открывать, но только по настоящему клику на самой странице, а не из фрейма внутри неё. Один https-источник (origin) на строку, совпадение точное (например: https://mail.example.com или https://mail.example.com:8443). Без подстановочных знаков, поддоменов и http."
+          }
+        }
+      }
+    },
+    "settings.browser.panelLinkOrigins.save": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зберегти"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "儲存"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить"
+          }
+        }
+      }
+    },
+    "settings.browser.panelLinkOrigins.invalidLine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Line %1$lld can never match: %2$@. Write one https origin, with no path (for example: https://mail.example.com)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 行目は一致することがありません: %2$@。https のオリジンを 1 つ、パスなしで書いてください（例: https://mail.example.com）。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рядок %1$lld ніколи не збігатиметься: %2$@. Напишіть один https-origin без шляху (наприклад: https://mail.example.com)."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld번째 줄은 일치할 수 없습니다: %2$@. 경로 없이 https 오리진 하나를 입력하세요(예: https://mail.example.com)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 行永远无法匹配：%2$@。请写一个不含路径的 https 源（例如：https://mail.example.com）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 行永遠無法比對：%2$@。請寫一個不含路徑的 https 來源（例如：https://mail.example.com）。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Строка %1$lld никогда не совпадёт: %2$@. Напишите один https-источник без пути (например: https://mail.example.com)."
+          }
+        }
+      }
+    },
     "settings.browser.searchEngine": {
       "extractionState": "manual",
       "localizations": {

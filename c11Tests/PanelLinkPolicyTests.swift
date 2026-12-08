@@ -1,6 +1,7 @@
 import XCTest
 import CoreGraphics
 import AppKit
+import WebKit
 
 #if canImport(c11_DEV)
 @testable import c11_DEV
@@ -528,6 +529,14 @@ final class PanelLinkPolicyTests: XCTestCase {
 /// C11-735: web origins the operator lists in Settings may open panel links
 /// from their top-level pages, on the same native click a local page needs.
 final class PanelLinkListedOriginTests: XCTestCase {
+    @MainActor
+    private final class FrameProbe: NSObject, WKScriptMessageHandler {
+        var frames: [WKFrameInfo] = []
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            frames.append(message.frameInfo)
+        }
+    }
+
     private var defaults: UserDefaults!
     private var suiteName: String!
 
@@ -642,8 +651,19 @@ final class PanelLinkListedOriginTests: XCTestCase {
                      "https://mail.example.com/inbox", "https://user@mail.example.com", "https://mail.example.com?a=1",
                      "https://mail.example.com#top", "https://mail.example.com:0", "https://mail.example.com:70000",
                      "wss://mail.example.com", "https://", "https:mail.example.com", "https://mail example.com",
-                     "https://m%61il.example.com"] {
+                     "https://m%61il.example.com", "https://..", "https://mail..example.com", "https://0x7f.1",
+                     "https://2130706433", "https://127.1", "https://010.0.0.1", "https://[2001:0db8::1]",
+                     "https://[::ffff:1.2.3.4]"] {
             XCTAssertNil(PanelLinkOriginSettings.canonicalOrigin(line), line)
+        }
+        // Each accepted line names exactly the origin WebKit reports for it.
+        for (line, origin) in [("https://xn--bcher-kva.example", "https://xn--bcher-kva.example"),
+                               ("https://bücher.example", "https://xn--bcher-kva.example"),
+                               ("https://mail.example.com.", "https://mail.example.com."),
+                               ("https://192.168.64.2:8443", "https://192.168.64.2:8443"),
+                               ("https://[2001:db8::1]", "https://[2001:db8::1]"),
+                               ("HTTPS://[2001:DB8::1]:8443", "https://[2001:db8::1]:8443")] {
+            XCTAssertEqual(PanelLinkOriginSettings.canonicalOrigin(line), origin, line)
         }
     }
 
@@ -661,6 +681,44 @@ final class PanelLinkListedOriginTests: XCTestCase {
                 let expected: PanelLinkWebClick.Verdict =
                     PanelLinkOriginPolicy.allows(scheme: scheme, host: host, isMainFrame: true) ? .admitted(.pointer) : .originRefused(.pointer)
                 XCTAssertEqual(verdict(click(scheme, host, port: port, page: page), list), expected, "\(scheme)://\(host)")
+            }
+        }
+    }
+
+    /// The values the handler reads come from WebKit itself here: a real
+    /// page's frame origin (port 0 for a default port, IDNA host) and the
+    /// URL the web view shows, through the same reader the handler uses.
+    @MainActor
+    func testWebKitsOwnFrameOriginsMatchTheListExactly() throws {
+        let list = listed("https://mail.example.com:8443\nhttps://hub.example.org\nhttps://bücher.example")
+        let cases: [(String, Bool)] = [
+            ("https://mail.example.com:8443/inbox", true), ("https://hub.example.org/", true),
+            ("https://xn--bcher-kva.example/", true), ("https://mail.example.com/inbox", false),
+            ("https://mail.example.com:8444/", false), ("https://hub.example.org.attacker.test/", false)
+        ]
+        let html = "<script>webkit.messageHandlers.probe.postMessage('main')</script>"
+            + "<iframe srcdoc=\"<script>webkit.messageHandlers.probe.postMessage('sub')</script>\"></iframe>"
+        for (base, admitted) in cases {
+            let probe = FrameProbe()
+            let configuration = WKWebViewConfiguration()
+            configuration.userContentController.add(probe, name: "probe")
+            defer { configuration.userContentController.removeScriptMessageHandler(forName: "probe") }
+            let webView = WKWebView(frame: .zero, configuration: configuration)
+            webView.loadHTMLString(html, baseURL: URL(string: base))
+            let deadline = Date().addingTimeInterval(15)
+            while probe.frames.count < 2, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            let main = try XCTUnwrap(probe.frames.first { $0.isMainFrame }, base)
+            let sub = try XCTUnwrap(probe.frames.first { !$0.isMainFrame }, base)
+            for frame in [main, sub] {
+                let click = PanelLinkWebClick(
+                    policy: PanelLinkActivationPolicy(trusted: true, supported: true, isMainFrame: frame.isMainFrame,
+                                                      isSocketCommand: false, isKeyWindow: true, isVisible: true,
+                                                      sameDocument: true),
+                    kind: .keyboard, intent: PanelLinkNativeIntent(kind: .keyboard, uptime: 10, point: nil),
+                    point: nil, now: 10.2, frame: frame, pageURL: webView.url)
+                let expected: PanelLinkWebClick.Verdict = !frame.isMainFrame ? .refused("subframe")
+                    : admitted ? .admitted(.keyboard) : .originRefused(.keyboard)
+                XCTAssertEqual(verdict(click, list), expected, "\(base) main=\(frame.isMainFrame)")
             }
         }
     }

@@ -121,7 +121,7 @@ enum PanelLinkOriginSettings {
               components.user == nil, components.password == nil,
               components.query == nil, components.fragment == nil,
               components.path.isEmpty || components.path == "/",
-              var host = components.percentEncodedHost else { return nil }
+              var host = components.encodedHost else { return nil }
         if host.contains(":"), !host.hasPrefix("[") { host = "[\(host)]" }
         guard isHost(host) else { return nil }
         if let port = components.port, !(1...65535).contains(port) { return nil }
@@ -140,17 +140,36 @@ enum PanelLinkOriginSettings {
         Set(origins(rawValue: defaults.string(forKey: key)))
     }
 
-    /// A DNS name or IP literal as WebKit reports one: ASCII letters, digits,
-    /// hyphens and dots, or a bracketed IPv6 literal. Unicode names arrive in
-    /// punycode, so they are written that way.
+    /// A host spelled the way WebKit reports it, so a line can match: a DNS
+    /// name of ASCII letters, digits and hyphens (Unicode names arrive here
+    /// IDNA-encoded), a dotted-quad IPv4 address, or a bracketed IPv6 address
+    /// in its compressed form. Other spellings of a number (`0x7f.1`,
+    /// `2130706433`, `[2001:0db8::1]`) are refused rather than never matching.
     private static func isHost(_ host: String) -> Bool {
         guard !host.isEmpty else { return false }
         if host.hasPrefix("[") {
-            let inner = host.dropFirst().dropLast()
-            return host.hasSuffix("]") && !inner.isEmpty &&
-                inner.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "0123456789abcdef:.").contains($0) }
+            guard host.hasSuffix("]") else { return false }
+            let inner = String(host.dropFirst().dropLast())
+            guard !inner.contains(".") else { return false }
+            var address = in6_addr()
+            var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_pton(AF_INET6, inner, &address) == 1,
+                  inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil else { return false }
+            return String(cString: buffer) == inner
         }
-        return host.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-.").contains($0) }
+        guard host.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-.").contains($0) })
+        else { return false }
+        var labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        if labels.count > 1, labels.last?.isEmpty == true { labels.removeLast() } // a trailing dot is its own origin
+        guard !labels.contains(where: \.isEmpty), let last = labels.last else { return false }
+        // A host ending in a number is an IPv4 address to WebKit: only the
+        // canonical dotted quad is written the way WebKit reports it.
+        let endsInNumber = last.allSatisfy(\.isNumber) || last.hasPrefix("0x")
+        guard endsInNumber else { return true }
+        return labels.count == 4 && host.last != "." && labels.allSatisfy { label in
+            guard label.allSatisfy(\.isASCII), label.allSatisfy(\.isNumber), let value = Int(label), value <= 255 else { return false }
+            return String(value) == label
+        }
     }
 }
 
@@ -247,6 +266,18 @@ struct PanelLinkWebClick {
             pageURL: pageURL, originScheme: originScheme, originHost: originHost, originPort: originPort,
             isMainFrame: policy.isMainFrame, listedOrigins: listedOrigins)
         return admitted ? .admitted(kind) : .originRefused(kind)
+    }
+}
+
+extension PanelLinkWebClick {
+    /// The handler's reading of a real frame: the origin exactly as WebKit
+    /// reports it (a default port is 0), and the page the web view shows.
+    @MainActor
+    init(policy: PanelLinkActivationPolicy, kind: PanelLinkNativeIntent.Kind?, intent: PanelLinkNativeIntent?,
+         point: CGPoint?, now: TimeInterval, frame: WKFrameInfo, pageURL: URL?) {
+        let origin = frame.securityOrigin
+        self.init(policy: policy, kind: kind, intent: intent, point: point, now: now,
+                  originScheme: origin.protocol, originHost: origin.host, originPort: origin.port, pageURL: pageURL)
     }
 }
 
@@ -378,9 +409,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         }
         let click = PanelLinkWebClick(
             policy: policy, kind: kind, intent: intent, point: point,
-            now: ProcessInfo.processInfo.systemUptime,
-            originScheme: origin.protocol, originHost: origin.host, originPort: origin.port,
-            pageURL: webView.url
+            now: ProcessInfo.processInfo.systemUptime, frame: message.frameInfo, pageURL: webView.url
         )
         let activation: String
         switch click.verdict(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,

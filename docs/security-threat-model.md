@@ -48,7 +48,8 @@ this taxonomy:
   browser panel. Cannot reach the c11 socket (no JS bridge from web
   content to socket). Can request camera and microphone through
   WebKit's own prompt (the UI delegate answers `.prompt`), which the
-  operator approves per origin. c11 declares no location usage string,
+  operator approves per origin; a viewer of a linked machine's show is
+  denied outright (section 6). c11 declares no location usage string,
   location entitlement or geolocation delegate.
 
 - **External local processes (gated).** Other processes on the same
@@ -310,7 +311,7 @@ selected workspace, so it is gated on native operator input:
   and a matching native mouse-up (within 2 points) or Return recorded by the
   web view within one second. A recent input alone never grants navigation.
   Known fail-closed gap: the listener's pattern
-  (`PanelLinkActivation.swift:275`) matches `c11://` but not the `c11h://`
+  (`PanelLinkActivation.swift:283`) matches `c11://` but not the `c11h://`
   alias, so a `c11h://` anchor in a web view never activates and its
   navigation is cancelled like any other panel link.
 - Browser origins are limited to main-frame `file://` pages and HTTP(S) on
@@ -635,12 +636,12 @@ Sources/PanelLinkActivation.swift:283                  (isolated-world listener 
 Sources/PanelLinkActivation.swift                      (PanelLinkPress: held press, held plain click, click sequence)
 Sources/GhosttyTerminalView.swift                      (terminal link press, hold and replay; plain_click open and cancel)
 Sources/Panels/BrowserPageGuards.swift:13-31           (operator activation windows)
-Sources/Panels/BrowserPageGuards.swift:43-112          (download policy; downloads cancelled and removed on close)
-Sources/Panels/BrowserPageGuards.swift:116-129         (popup policy)
-Sources/Panels/BrowserPageGuards.swift:131-140         (new-panel policy: the popup rule for every panel a page opens)
-Sources/Panels/BrowserPageGuards.swift:144-325         (JS dialog policy, rate limit and gate)
-Sources/Panels/BrowserPageGuards.swift:334-469         (c11-focus world, c11FocusState handler)
-Sources/Panels/BrowserPageGuards.swift:482             (script message handler lease)
+Sources/Panels/BrowserPageGuards.swift:43-122          (download policy; downloads cancelled and removed on close)
+Sources/Panels/BrowserPageGuards.swift:126-141         (popup policy)
+Sources/Panels/BrowserPageGuards.swift:143-152         (new-panel policy: the popup rule for every panel a page opens)
+Sources/Panels/BrowserPageGuards.swift:156-337         (JS dialog policy, rate limit and gate)
+Sources/Panels/BrowserPageGuards.swift:346-481         (c11-focus world, c11FocusState handler)
+Sources/Panels/BrowserPageGuards.swift:494             (script message handler lease)
 Sources/Panels/BrowserPanel.swift:2845                 (a replaced web view's waiting dialog answers its safe default)
 Sources/Panels/BrowserPanel.swift:3392                 (focus tracking installed in every browser configuration)
 Sources/Panels/BrowserPanel.swift:8140                 (download decision)
@@ -916,7 +917,7 @@ Sources/WorkspaceBlueprintStore.swift:278-287          (builtInEntry and reserve
 Sources/WorkspaceBlueprintStore.swift:291-307          (resolveLayoutReference: saved URL and name precedence)
 Sources/WorkspaceManager.swift:2354-2416               (workspace git probe, hardened status)
 Sources/Metadata/GitContextResolver.swift:198-266      (ProcessGitRunner via UntrustedRepositoryGit)
-Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:295-315   (markdown socket methods)
+Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:286-313   (markdown socket methods)
 Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:460-517   (markdown.navigate, agentCLI origin)
 Sources/SocketHandlers/MarkdownFeedbackHandlers.swift:860-902   (markdown.open_external)
 Resources/markdown-viewer/viewer.js:28-33              (markdown-it config)
@@ -1385,6 +1386,8 @@ Changes in 2.0.2 to 2.0.4:
   Grok, OpenCode, Pi, omp). The kind is what detection sees in the
   panel's foreground, else its declared `terminal_type`. A value the panel
   set wins, and `mailbox.delivery=off` or `mailbox.doorbell=off` opts out.
+  Since 2.0.5 an opt-out lasts while the agent it was set under holds the
+  panel (see "Changes in 2.0.5" below).
   The default only makes a panel eligible: every ring check still applies
   (the agent holds the terminal's foreground, and for the typed line no
   operator draft, holds, flags, the rate cap), and the doorbell still
@@ -1425,10 +1428,84 @@ Changes in 2.0.2 to 2.0.4:
   `server.restart`, opens no terminal channel through it, and restarts it
   into this build's verified helper.
 
-The connection reader buffers a request until its newline with no size
-cap, as it did before 1.0. That exposes app memory to any client that can
-open the socket (in every mode but `allowAll`, only processes running as
-the operator): a denial-of-service, not a privilege boundary.
+Changes in 2.0.5:
+
+- Mailbox identity follows the agent (C11-586). The five keys an agent
+  gives its panel so mail reaches it (`mailbox.address`, `mailbox.role`,
+  `mailbox.subscribe`, `mailbox.delivery`, `mailbox.doorbell`) belong to
+  that agent's conversation, not to the panel.
+  - In a workspace an address names one open panel, and the newest claim
+    holds it. A write that sets `mailbox.address` removes that address
+    from every other open panel of the same workspace, whether or not
+    the value changed, and its reply lists the panels it was taken from
+    (`mailbox_address_taken_from`). Panels of other workspaces keep
+    theirs. This is the agent-to-agent channel of the semi-trusted tier
+    (section 1), not a boundary: a caller the socket admits can set any
+    panel's metadata. A linked machine's panel cannot take an identity
+    this way: the relay refuses a `mailbox.address` or `mailbox.role`
+    that another live panel on this Mac answers to (as its address, role
+    or title) or that c11 itself speaks as (`relay_identity_taken`,
+    `relay_identity_reserved`).
+  - The keys leave the panel when another agent process takes it, or
+    when recovery does not resume its conversation and no agent is
+    running there by then: they stay when the panel holds another
+    conversation, or when that conversation's agent is alive or has
+    reported since. c11 holds them with the conversation and puts them
+    back when it is in its panel again: c11 typed its resume and the
+    terminal took it, or the agent itself reports live. A key the panel
+    has set since stays as it is, and so does an address another open
+    panel of the workspace holds by then. When recovery skips a panel
+    that has no exact conversation on record (none, or only a launch's
+    placeholder), there is nothing to hold the keys with and they are
+    dropped. An agent whose recorded process is still running is not
+    displaced; a first conversation moves nothing, and neither does a
+    guess read from the screen.
+  - No precedence applies to that move, and c11 does not ask who set a
+    key. An opt-out (`mailbox.delivery=off`, `mailbox.doorbell=off`)
+    therefore leaves with the agent that held the panel when it was set:
+    a key set before the next agent's time in the panel goes and one
+    set after it stays (all five go when c11 cannot tell that time), and
+    a skipped resume takes all five. The panel is then on the default
+    above (mail on, for an agent kind that takes it) until the key is
+    set again.
+  - Each move writes one `metadata.changed` event per key to the events
+    log, with its reason (`mailbox_address_taken`, `mailbox_new_agent`,
+    `mailbox_resume_skipped`, `mailbox_conversation_returned`), the value
+    taken or given back, and the taking panel or the conversation.
+  - What tells c11 the agent changed comes from socket callers, as the
+    conversation id itself does: `conversation.push` takes `agent_pid`,
+    `session_source` and `transcript_path` as given and does not compare
+    them with the socket peer. c11 pairs the PID with the kernel's start
+    time for it, so a PID used again after a restart is not taken for
+    the same agent. These fields carry the trust of the tier that sends
+    them (section 1), whose callers can set the same keys directly.
+  - A Claude Code conversation kept outside the default config folder
+    resumes there: the `claude` command c11 types may be prefixed with
+    `CLAUDE_CONFIG_DIR=<folder>`, taken from the hook's
+    `transcript_path`. c11 keeps that path only when it is absolute, at
+    most 4096 bytes, free of control bytes and shaped
+    `<config>/projects/<folder>/<id>.jsonl` for that conversation's own
+    id, and types the folder single-quoted, as it does the folder the
+    line changes into. That folder decides which Claude settings the
+    resumed session loads; it is named by the same tier, whose callers
+    can already send text to the panel.
+  - The bundled `claude` wrapper clears an inherited
+    `C11_AGENT_INTERACTIVE_PID` and `C11_AGENT_PARENT_PID` and exports
+    the first only for a launch that reads its terminal. A launch that
+    does not (`-p`, `--bg`), started under another agent, gets
+    `C11_AGENT_PARENT_PID` with that agent's PID, and its hooks then do
+    not report its session as the panel's conversation. The first,
+    sent as `agent_pid`, is also how c11 knows the panel's agent is
+    still running. Both are variables in one terminal's process tree,
+    which the agent there already controls; neither carries more than
+    that tier's trust.
+
+The connection reader bounds each request line (see the reader bounds
+above): 64 MiB, and 1 MiB for a connection that would be refused. The
+bound is per connection, so a client that can open the socket (in every
+mode but `allowAll`, only processes running as the operator) can still
+make c11 hold memory by opening many connections: a denial-of-service,
+not a privilege boundary.
 
 Evidence:
 
@@ -1484,6 +1561,21 @@ Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an upd
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)
 Sources/Mailbox/MailboxLayout.swift:420-576            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
 Sources/Journal/JournalStorageLayout.swift:44-83       (adoption link resolved; other links refused)
+Sources/PanelMetadataStore.swift:1511-1524             (one address per workspace: the newest claim holds it)
+Sources/PanelMetadataStore.swift:1543-1633             (the five mailbox identity keys: taken off a panel, given back)
+Sources/Conversation/Store.swift:1833-1929             (MailboxIdentityTransition: when another agent took the panel)
+Sources/Conversation/Store.swift:1938-1978             (agent process token: PID with its start time; the alive check)
+Sources/Conversation/Store.swift:1985-2068             (held on a skipped resume; returned on a resume or a live report)
+Sources/Events/EventEmitter.swift:490-518              (mailbox identity move reasons and their event)
+Sources/TerminalController.swift:5311-5322             (set_metadata reply: mailbox_address_taken_from)
+Sources/Relay/C11RelayPolicy.swift:604-612             (a relayed write cannot take a held or reserved identity)
+Sources/Relay/C11RelayService.swift:386-400            (which identities count as held: address, role or title)
+Sources/SocketHandlers/ConversationHandlers.swift:375-381 (conversation.push: transcript_path, agent_pid, session_source)
+Sources/Conversation/Strategies/ClaudeCode.swift:59-63  (resume line under another config folder, shell-quoted)
+Sources/Conversation/Strategies/ClaudeCode.swift:139-161 (which transcript_path is kept)
+Sources/Journal/ClaudeHookMapping.swift:5-23           (a run under the panel's agent; the interactive agent PID)
+CLI/CMUXCLI+ClaudeHook.swift:249,608                   (such a run's hooks report no conversation for the panel)
+Resources/bin/claude:49-54,263-273                     (agent PID markers: cleared, then set per launch)
 c11Tests/TerminalControllerSocketSecurityTests.swift   (focus-policy negative tests)
 c11Tests/HCProcessAdmissionTests.swift                 (hc ownership walk tests)
 c11Tests/SocketControlSafetyTests.swift                (SocketPasswordModeTests, C11-347)
@@ -1572,8 +1664,10 @@ folder on it is on a volume that keeps no owners. Otherwise prompts are
 staged in a `0700` `launch-prompts` folder in c11's per-user folder
 (`$(getconf DARWIN_USER_TEMP_DIR)c11`) instead.
 
-On a volume that keeps no owners, owner, mode and ACL mean nothing. c11
-sets the mode of no folder there and takes a store file there as it is. A
+On a volume that keeps no owners, owner, mode and ACL mean nothing. Past
+a link of the operator's, c11 sets the mode of no folder there; a folder
+that is c11's own it still sets `0700`, there as anywhere. It takes a
+store file there as it is. A
 link that sits on such a volume is trusted only when the walk ends on such
 a volume too, and c11 makes no folder past one that does not. Nothing c11
 would run as the operator is taken from such a volume:
@@ -1819,8 +1913,10 @@ and nothing dragged out of it lands in another web view. The markdown
 link-check and open-externally methods treat it as unbound.
 
 **Restarts and plans.** A linked machine's viewer always comes back fenced.
-Its show record is written apart from its description, and a show whose
-record could not be kept is refused before any viewer closes. A show
+Its show record is written apart from its description. A show whose
+record is too large to keep is refused before any viewer closes; if the
+record still cannot be written once the viewer is placed, that viewer is
+closed and the show refused, after the viewer it replaced has closed. A show
 address is never taken as a local markdown path. Snapshots and blueprints
 leave the viewer's page, file and show record out, so a plan never rebuilds
 it as an ordinary panel.
@@ -1839,11 +1935,15 @@ back to that machine:
   document commits (a markdown file: when it is fetched), so nothing the
   page does afterwards moves the answer. No HTTP status, size, element
   count, script error count, refused asset count or reason goes back.
-- Every relayed reply passes one filter that names a linked machine's page
-  viewer by what was shown: wherever a reply describes that viewer, its
-  title and URL are the shown address, never the page's own title or where
-  the viewer went since. A reply the filter cannot read is answered with an
-  error instead.
+- Every relayed reply from a v2 socket method passes one filter that names
+  a linked machine's page viewer by what was shown: wherever a reply
+  describes that viewer, its title and URL are the shown address, never the
+  page's own title or where the viewer went since. A reply the filter
+  cannot read is answered with an error instead. The relay's own mail
+  methods, its fixed refusals and the v1 status, progress and log verbs do
+  not pass the filter. c11 writes nothing about a viewer into those
+  replies, with one exception that is the operator's own act: the mail
+  sent by Option-click names the page's address (see "Point and say").
 - No caller on this Mac drives the viewer either: the v1 navigate, back,
   forward and reload commands refuse it, as every v2 browser method does.
 
@@ -1884,7 +1984,7 @@ Sources/Show/ShowGuardProxy.swift:328-347              (SOCKS5 password check)
 Sources/Show/ShowPointAndSay.swift:5-26                (point and say: native Option-click only)
 Sources/Show/ShowPointAndSay.swift:55-90               (element read and embedded-content check scripts)
 Sources/Show/ShowPointAndSay.swift:348-349             (element read in .defaultClient world)
-Sources/Panels/BrowserPageGuards.swift:173-193         (a viewer shows no JS dialog)
+Sources/Panels/BrowserPageGuards.swift:185-205         (a viewer shows no JS dialog)
 Sources/Panels/BrowserPanel.swift:1280                 (viewer insecure-HTTP list excludes localtest.me)
 Sources/Panels/BrowserPanel.swift:3329                 (viewer never downloads)
 Sources/Panels/BrowserPanel.swift:3361-3380            (viewer store, scheme handler, probe, script off, peer connections off)
@@ -1894,7 +1994,7 @@ Sources/Panels/BrowserPanel.swift:3903-3928            (own-address list install
 Sources/Panels/BrowserPanel.swift:4675-4676            (no favicon fetch for a fenced viewer)
 Sources/Panels/BrowserPanel.swift:5249-5260            (c11-show addresses never searched)
 Sources/Panels/BrowserPanel.swift:7918-7934            (navigation and redirect rule; script per main-frame document)
-Sources/Panels/BrowserPanel.swift:8226-8233            (popup rule)
+Sources/Panels/BrowserPanel.swift:8248-8255            (popup rule)
 Sources/Show/ShowViewers.swift:996-1036                (operator link from a linked machine's markdown: rule, refusals, focus)
 Sources/Show/ShowViewers.swift:1061-1077               (menu items and drag sources a fence refuses)
 Sources/Show/ShowViewers.swift:451                     (a show whose record cannot be kept closes its viewer)
@@ -1921,7 +2021,7 @@ Sources/WorkspacePlanCapture.swift:264-276             (plans drop a linked mach
 Sources/SocketHandlers/ShowHandlers.swift:108-125      (show.open load reply)
 Sources/SocketHandlers/ShowHandlers.swift:201-245      (relayed-read filter)
 Sources/Relay/C11RelayHC.swift:130                     (every relayed v2 reply passes the filter)
-Sources/TerminalController.swift:8792-8796             (v1 browser verbs refuse a linked machine's viewer)
+Sources/TerminalController.swift:8989-8995             (v1 browser verbs refuse a linked machine's viewer)
 Sources/MarkdownAssetPolicy.swift:182                  (link scheme read from its text)
 ```
 

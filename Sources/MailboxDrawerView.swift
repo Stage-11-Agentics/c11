@@ -279,10 +279,13 @@ struct MailboxDrawerView: View {
             header
             if let held = MailboxHoldCopy.drawerBanner(heldBehindDraft: model.heldBehindDraft,
                                                        heldTurnUnknown: model.heldTurnUnknown) {
+                // Two rows: in a narrow panel one row cuts the line off before it says what c11 did.
                 Text(held)
                     .font(metaFont)
                     .foregroundColor(Color(nsColor: .systemOrange))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(held)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 6)
                     .accessibilityIdentifier("mailbox-draft-hold")

@@ -40,6 +40,16 @@ struct HCHostEndStatus: Equatable, Sendable {
         case kept(reason: String)
         /// The panel had no agent conversation to resume (a plain shell).
         case noConversation
+
+        /// C11-586: settled with no agent running the ended terminal's
+        /// conversation in this panel. `kept` is the opposite (an agent is
+        /// running there), and the phases before a verdict say nothing yet.
+        var leavesConversationNotRunning: Bool {
+            switch self {
+            case .notResumed, .failed, .interrupted, .noConversation: return true
+            case .deciding, .queued, .starting, .resuming, .resumed, .kept: return false
+            }
+        }
     }
 
     let endedKey: HCTerminalKey

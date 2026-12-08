@@ -48,8 +48,10 @@
 
 # C11_AGENT_INTERACTIVE_PID is the positive interactive-agent marker (set
 # below only for a launch that reads its terminal). Clear any inherited value
-# first so no early exec passes a parent's marker on.
-unset C11_AGENT_INTERACTIVE_PID
+# first so no early exec passes a parent's marker on. An inherited value names
+# the agent this launch was started under (C11_AGENT_PARENT_PID below).
+c11_parent_agent_pid="${C11_AGENT_INTERACTIVE_PID:-${C11_AGENT_PARENT_PID:-}}"
+unset C11_AGENT_INTERACTIVE_PID C11_AGENT_PARENT_PID
 
 # Keep c11 membership available to both the early reentry and normal paths.
 # A terminal an older build opened carries the retired names (hidden fallbacks).
@@ -262,7 +264,13 @@ done
 # machine, so a relayed launch carries none (the relay drops it as well).
 if [[ "$claude_interactive" == "1" && "$C11_RELAY_MODE" == "0" ]]; then
     export C11_AGENT_INTERACTIVE_PID=$$
+elif [[ "$claude_interactive" == "0" && "$c11_parent_agent_pid" =~ ^[0-9]+$ ]]; then
+    # C11-586: a run an agent started from its own tools (`claude -p` under
+    # another agent's seat). Its hooks say so, so its session is not reported
+    # as the conversation of the panel that agent runs in.
+    export C11_AGENT_PARENT_PID="$c11_parent_agent_pid"
 fi
+unset c11_parent_agent_pid
 
 # Declare agent identity via `c11 set-agent` (source=declare). Runs in the
 # background so startup latency is unaffected. Precedence at the store level

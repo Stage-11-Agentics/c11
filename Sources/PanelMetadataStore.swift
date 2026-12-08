@@ -625,6 +625,17 @@ final class PanelMetadataStore: @unchecked Sendable {
         /// Keys removed by clear-all, keyed clear, or replace semantics.
         /// Consumers use this to invalidate projections whose inputs disappeared.
         var removedKeys: Set<String> = []
+        /// C11-586: the open panels of this workspace that held the
+        /// `mailbox.address` this write set, and no longer do.
+        var mailboxAddressTakenFrom: [MailboxAddressHolder] = []
+    }
+
+    /// One panel that held a mailbox address, where its metadata lives.
+    struct MailboxAddressHolder: Equatable, Sendable {
+        let workspaceId: UUID
+        let surfaceId: UUID
+        /// The panel's `title` when the address left it, for the reply and the log.
+        let title: String?
     }
 
     /// Merge or replace a partial metadata object on a surface.
@@ -1458,6 +1469,11 @@ final class PanelMetadataStore: @unchecked Sendable {
             let isSameWrite = existing.map { sameJSONValue($0, v) } ?? false
                 && existingSource == source
             if isSameWrite {
+                // C11-586: mailbox identity is judged by when it was last
+                // declared. Declaring it again is a fresh declaration.
+                if source == .explicit, Self.mailboxIdentityKeys.contains(k) {
+                    sblob[k] = SourceRecord(source: source, ts: ts)
+                }
                 result.applied[k] = true
                 continue
             }
@@ -1492,6 +1508,21 @@ final class PanelMetadataStore: @unchecked Sendable {
         result.sources = sblob.mapValues { $0.toJSON() }
         if mutated { metadataStoreRevision &+= 1 }
 
+        // C11-586: in a workspace, one address names one open panel. The
+        // panel that sets an address last holds it, whether or not the value
+        // changed here: a seat re-declaring its address takes it from a
+        // stale holder too. Another workspace's panels keep theirs: a send
+        // prefers its own workspace, so one address per workspace works.
+        if result.applied[MetadataKey.mailboxAddress] == true,
+           let address = blob[MetadataKey.mailboxAddress] as? String, !address.isEmpty {
+            result.mailboxAddressTakenFrom = takeMailboxAddressLocked(address, for: surfaceId, in: workspaceId)
+            for holder in result.mailboxAddressTakenFrom {
+                EventEmitter.shared.emitMailboxIdentityMoved(
+                    workspace: holder.workspaceId, surface: holder.surfaceId, key: MetadataKey.mailboxAddress,
+                    value: nil, prior: address, reason: .addressTaken, otherPanel: surfaceId)
+            }
+        }
+
         // C11-163: publish canonical metadata changes now that the write has
         // committed (post size-guard). Off the store's serial queue; emit is
         // fire-and-forget and never blocks this path.
@@ -1507,6 +1538,98 @@ final class PanelMetadataStore: @unchecked Sendable {
             )
         }
         return result
+    }
+
+    // MARK: - Mailbox identity (C11-586)
+
+    /// The keys an agent gives its panel so mail reaches it: who it is
+    /// (`address`, `role`, the topics it follows) and how it takes mail.
+    /// They belong to the conversation that set them, not to the panel.
+    static let mailboxIdentityKeys: [String] = [
+        MetadataKey.mailboxAddress, "mailbox.role", "mailbox.subscribe",
+        MailboxDeliveryPolicy.deliveryKey, MailboxDeliveryPolicy.doorbellKey,
+    ]
+
+    /// Remove `address` from every panel of `workspaceId` but `claimant`.
+    /// Under the queue.
+    private func takeMailboxAddressLocked(_ address: String, for claimant: UUID, in workspaceId: UUID) -> [MailboxAddressHolder] {
+        var taken: [MailboxAddressHolder] = []
+        for (panelId, values) in metadata[workspaceId] ?? [:] where panelId != claimant {
+            guard values[MetadataKey.mailboxAddress] as? String == address else { continue }
+            var remaining = values
+            remaining.removeValue(forKey: MetadataKey.mailboxAddress)
+            notifyIdentityChange(workspaceId: workspaceId, from: values, to: remaining)
+            metadata[workspaceId]?[panelId] = remaining
+            sources[workspaceId]?[panelId]?.removeValue(forKey: MetadataKey.mailboxAddress)
+            taken.append(MailboxAddressHolder(workspaceId: workspaceId, surfaceId: panelId,
+                                              title: values[MetadataKey.title] as? String))
+        }
+        if !taken.isEmpty { metadataStoreRevision &+= 1 }
+        return taken.sorted { $0.surfaceId.uuidString < $1.surfaceId.uuidString }
+    }
+
+    /// Take a panel's mailbox identity off it and return what was there. No
+    /// precedence applies: the agent that set the keys is no longer the one
+    /// in the panel. Returns the workspace too, for the log.
+    @discardableResult
+    func takeMailboxIdentity(surfaceId: UUID, setBefore: Date? = nil) -> (workspaceId: UUID?, keys: [String: String]) {
+        queue.sync {
+            var removed: [String: String] = [:]
+            var home: UUID?
+            for (workspaceId, panels) in metadata {
+                guard let values = panels[surfaceId] else { continue }
+                var remaining = values
+                for key in Self.mailboxIdentityKeys {
+                    // A key set at or after the boundary is not the previous agent's.
+                    if let setBefore, let setAt = sources[workspaceId]?[surfaceId]?[key]?.ts,
+                       setAt >= setBefore.timeIntervalSince1970 { continue }
+                    guard let value = remaining.removeValue(forKey: key) else { continue }
+                    sources[workspaceId]?[surfaceId]?.removeValue(forKey: key)
+                    if let text = value as? String, !text.isEmpty { removed[key] = text }
+                    home = workspaceId
+                }
+                guard remaining.count != values.count else { continue }
+                notifyIdentityChange(workspaceId: workspaceId, from: values, to: remaining)
+                metadata[workspaceId]?[surfaceId] = remaining
+            }
+            if home != nil { metadataStoreRevision &+= 1 }
+            return (home, removed)
+        }
+    }
+
+    /// Put held mailbox identity back on its panel. A key the panel has set
+    /// since stays as it is, and an address another open panel of its
+    /// workspace holds now stays with that panel: both are newer claims than
+    /// the held one.
+    @discardableResult
+    func giveBackMailboxIdentity(surfaceId: UUID, keys: [String: String],
+                                 workspaceHint: UUID? = nil) -> (workspaceId: UUID?, given: [String: String]) {
+        queue.sync {
+            guard let workspaceId = metadata.first(where: { $0.value[surfaceId] != nil })?.key ?? workspaceHint else {
+                return (nil, [:])
+            }
+            let values = metadata[workspaceId]?[surfaceId] ?? [:]
+            var updated = values
+            var given: [String: String] = [:]
+            let now = Date().timeIntervalSince1970
+            for key in Self.mailboxIdentityKeys {
+                guard let value = keys[key], !value.isEmpty, updated[key] == nil else { continue }
+                if key == MetadataKey.mailboxAddress {
+                    let heldElsewhere = (metadata[workspaceId] ?? [:]).contains {
+                        $0.key != surfaceId && $0.value[MetadataKey.mailboxAddress] as? String == value
+                    }
+                    if heldElsewhere { continue }
+                }
+                updated[key] = value
+                sources[workspaceId, default: [:]][surfaceId, default: [:]][key] = SourceRecord(source: .explicit, ts: now)
+                given[key] = value
+            }
+            guard !given.isEmpty else { return (workspaceId, [:]) }
+            notifyIdentityChange(workspaceId: workspaceId, from: values, to: updated)
+            metadata[workspaceId, default: [:]][surfaceId] = updated
+            metadataStoreRevision &+= 1
+            return (workspaceId, given)
+        }
     }
 
     // MARK: - Edit time

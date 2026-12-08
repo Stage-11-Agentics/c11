@@ -184,6 +184,15 @@ final class TerminalPanel: Panel, ObservableObject {
             reportRecoveryDiagnostics()
             HCRestoreProgress.shared.update(panelID: id, workspaceID: workspaceId, status: hcHostEnd,
                                             carried: restoringCarriedHostEnd)
+            // C11-586: the terminal ended and its conversation was not brought
+            // back, so no agent here answers to the mailbox identity it set.
+            // A record carried over was acted on by the session that made it,
+            // and is restored before this launch's conversations are loaded.
+            if let status = hcHostEnd, status.phase.leavesConversationNotRunning, !restoringCarriedHostEnd,
+               status.phase != oldValue?.phase || status.endedKey != oldValue?.endedKey {
+                ConversationStore.holdMailboxIdentityAfterSkippedResume(
+                    panelID: id, conversationId: status.conversation?.id)
+            }
         }
     }
     /// The operator closed the host-end banner for this ended key.

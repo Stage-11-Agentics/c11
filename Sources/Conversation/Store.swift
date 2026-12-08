@@ -462,27 +462,48 @@ actor ConversationStore {
     /// Per-surface mapping. v1 uses one active ref + empty history.
     private var bySurface: [String: PanelConversations] = [:] {
         didSet {
-            guard self === Self.shared else { return }
+            let isShared = self === Self.shared
+            // C11-586: the metadata mailbox identity moves act on (a test
+            // store's own, when it set one).
+            let identityMetadata = ConversationStorePolicy.isDisabled ? nil : self.identityMetadata
+            guard isShared || identityMetadata != nil else { return }
             for key in Set(oldValue.keys).union(bySurface.keys) {
                 let ref = bySurface[key]?.active
-                ConversationStorePanelRefCache.shared.update(
-                    surfaceId: key,
-                    active: ref,
-                    authenticatedOpenCodeTuiPID: authenticatedOpenCodeTuiPIDBySurface[key],
-                    routeGeneration: openCodeRouteGenerationBySurface[key] ?? 0,
-                    routePending: openCodeRoutePendingBySurface.contains(key),
-                    boundRouteID: openCodeBoundRouteIDBySurface[key],
-                    mailboxAlias: openCodeMailboxAliasBySurface[key]
-                )
+                if isShared {
+                    ConversationStorePanelRefCache.shared.update(
+                        surfaceId: key,
+                        active: ref,
+                        authenticatedOpenCodeTuiPID: authenticatedOpenCodeTuiPIDBySurface[key],
+                        routeGeneration: openCodeRouteGenerationBySurface[key] ?? 0,
+                        routePending: openCodeRoutePendingBySurface.contains(key),
+                        boundRouteID: openCodeBoundRouteIDBySurface[key],
+                        mailboxAlias: openCodeMailboxAliasBySurface[key]
+                    )
+                }
                 guard oldValue[key]?.active != ref,
                       let panelID = UUID(uuidString: key) else { continue }
                 guard !ConversationStorePolicy.isDisabled else { continue }
+                // Another agent process in the panel: the mailbox identity
+                // on it was the previous agent's.
+                let move: MailboxIdentityTransition = suppressIdentityMoves
+                    ? .none : MailboxIdentityTransition.between(oldValue[key]?.active, ref)
+                if let identityMetadata, case .newAgent(let kind, let previous, _, _) = move {
+                    let taken = move.apply(panelID: panelID, metadata: identityMetadata)
+                    // Kept with the conversation that set them. A write to
+                    // this property inside its own observer does not run the
+                    // observer again.
+                    bySurface[key]?.hold(taken, kind: kind, id: previous)
+                }
+                guard isShared else { continue }
                 let owner = ref.flatMap { $0.isEligibleCausalOwner
                     ? JournalOwner(panelID: panelID, agentKind: $0.kind, sessionID: $0.id) : nil }
                 JournalCoordinator.shared.setOwner(panelID: panelID, owner: owner)
             }
         }
     }
+
+    /// C11-586: set while saved records are loaded; see `seed`.
+    private var suppressIdentityMoves = false
 
     /// Socket-authenticated wrapper claims only. Persisted PID metadata marks
     /// a v2 ref for conservative routing after restart, but it is not proof
@@ -503,6 +524,9 @@ actor ConversationStore {
     /// conversation but must never make a live agent eligible for the Quit
     /// and no-resume bulk mutations. Nil means the same as liveness.
     private var permitsRecoveryCommit: (@Sendable (String) -> Bool)?
+
+    /// C11-586 test seam; see `identityMetadata`.
+    fileprivate var testIdentityMetadata: PanelMetadataStore?
 
     private func commitsRecovery(_ surfaceId: String) -> Bool {
         (permitsRecoveryCommit ?? permitsDeadProcessRecovery)(surfaceId)
@@ -639,7 +663,10 @@ extension ConversationStore {
         self.permitsDeadProcessRecovery = permitsDeadProcessRecovery
         self.permitsRecoveryCommit = permitsRecoveryCommit
         openCodeMailboxAliasBySurface.removeAll()
+        // Loading saved records is not an agent arriving in a panel.
+        suppressIdentityMoves = true
         bySurface = records
+        suppressIdentityMoves = false
         return auditGlobalOwnership()
     }
 
@@ -857,7 +884,10 @@ extension ConversationStore {
         state: ConversationState = .alive,
         diagnosticReason: String? = nil,
         payload: [String: PersistedJSONValue]? = nil,
-        sessionEnded: Bool = false
+        sessionEnded: Bool = false,
+        transcriptPath: String? = nil,
+        agentRun: String? = nil,
+        sameAgentProcess: Bool = false
     ) -> ConversationRef? {
         guard source == .hook || source == .scrape || source == .manual else {
             return nil
@@ -895,7 +925,7 @@ extension ConversationStore {
             bySurface[surfaceId] = snapshot
             return ended
         }
-        let ref = ConversationRef(
+        var ref = ConversationRef(
             kind: kind,
             id: id,
             placeholder: false,
@@ -906,8 +936,36 @@ extension ConversationStore {
             diagnosticReason: diagnosticReason,
             payload: payload
         )
+        ref.transcriptPath = ClaudeCodeStrategy.acceptedTranscriptPath(transcriptPath, kind: kind, id: id)
+        ref.agentRun = agentRun
+        if let known = bySurface[surfaceId]?.active, known.isSameConversation(as: ref) {
+            ref.inheritFixedFacts(from: known)
+        } else if agentRun == nil, source.isCausal, state == .alive,
+                  let known = bySurface[surfaceId]?.active, !known.placeholder, known.kind == kind,
+                  Self.agentRunIsAlive(known.agentRun) {
+            // C11-586: a report that names no process, while the panel's
+            // agent of this kind is running: it is that agent.
+            ref.agentRun = known.agentRun
+        } else if sameAgentProcess, source.isCausal, state == .alive,
+                  var snapshot = bySurface[surfaceId], var known = snapshot.active,
+                  !known.placeholder, known.kind == kind,
+                  known.agentRun == nil || agentRun == nil {
+            // C11-586: the agent itself says this is the process already
+            // running here with a new conversation (Claude's `clear`). Both
+            // refs carry one token, so the panel's mailbox identity stays.
+            // Two different named processes are two agents whatever the
+            // report says: the panel's ref is then a stale one.
+            let run = known.agentRun ?? agentRun ?? "same-process:\(UUID().uuidString)"
+            if known.agentRun != run {
+                known.agentRun = run
+                snapshot.active = known
+                bySurface[surfaceId] = snapshot
+            }
+            ref.agentRun = run
+        }
         _ = reconcile(surfaceId: surfaceId, candidate: ref)
         _ = auditGlobalOwnership()
+        if source.isCausal, state == .alive { noteLiveReport(surfaceId: surfaceId, kind: kind, id: id) }
         return bySurface[surfaceId]?.active ?? ref
     }
 
@@ -951,13 +1009,22 @@ extension ConversationStore {
             bySurface[surfaceId] = snapshot
             return filled
         }
-        let ref = ConversationRef(kind: "claude-code", id: sessionID, placeholder: false, cwd: knownCwd,
+        var ref = ConversationRef(kind: "claude-code", id: sessionID, placeholder: false, cwd: knownCwd,
                                   capturedAt: Date(), capturedVia: .hook, state: .alive,
                                   diagnosticReason: "exact session recovered from its live SessionStart bridge")
+        if let existing, sameSession {
+            ref.inheritFixedFacts(from: existing)
+        } else if let existing, !existing.placeholder, existing.kind == "claude-code",
+                  Self.agentRunIsAlive(existing.agentRun) {
+            // C11-586: the panel's Claude is running and its bridge names
+            // another session: the same agent, after a cleared context.
+            ref.agentRun = existing.agentRun
+        }
         var snapshot = bySurface[surfaceId] ?? .empty
         snapshot.active = ref
         bySurface[surfaceId] = snapshot
         _ = auditGlobalOwnership()
+        noteLiveReport(surfaceId: surfaceId, kind: "claude-code", id: sessionID)
         return bySurface[surfaceId]?.active
     }
 
@@ -1066,6 +1133,7 @@ extension ConversationStore {
         openCodeBoundRouteIDBySurface[surfaceId] = id
         bySurface[surfaceId] = snap
         _ = auditGlobalOwnership()
+        noteLiveReport(surfaceId: surfaceId, kind: "opencode", id: id)
         return .accepted(bySurface[surfaceId]?.active ?? ref)
     }
 
@@ -1268,6 +1336,7 @@ extension ConversationStore {
             && existing?.state == .alive
 
         if isIdempotent, let existing {
+            noteLiveReport(surfaceId: surfaceId, kind: "codex", id: id)
             return RuntimeEnvCaptureResult(
                 outcome: .idempotent,
                 ref: existing,
@@ -1293,6 +1362,7 @@ extension ConversationStore {
         bySurface[surfaceId] = snap
 
         let audit = auditGlobalOwnership()
+        noteLiveReport(surfaceId: surfaceId, kind: "codex", id: id)
         let stored = bySurface[surfaceId]?.active ?? ref
         return RuntimeEnvCaptureResult(
             outcome: stored.isQuarantined ? .quarantinedConflict : .accepted,
@@ -1543,6 +1613,13 @@ extension ConversationStore {
         var restored = ref
         if restored.state != .alive, restored.state != .suspended { restored.state = .suspended }
         restored.diagnosticReason = "operator resume after host end"
+        // C11-586: the process that ran it is gone; the resume starts another.
+        restored.agentRun = nil
+        // The saved copy may predate what the store learned since.
+        if let current = bySurface[surfaceId]?.active, current.isSameConversation(as: restored),
+           restored.transcriptPath == nil {
+            restored.transcriptPath = current.transcriptPath
+        }
         var snapshot = bySurface[surfaceId] ?? .empty
         snapshot.active = restored
         bySurface[surfaceId] = snapshot
@@ -1742,3 +1819,252 @@ extension ConversationStore {
         return candidate.capturedVia.priority > existing.capturedVia.priority
     }
 }
+
+// MARK: - Mailbox identity follows the agent (C11-586)
+
+/// What a change of a panel's active conversation means for the mailbox
+/// identity on that panel. `mailbox.address` and the keys beside it are set
+/// by an agent, so they belong to that agent. Left on the panel, they hand
+/// its mail to whichever agent starts there next.
+///
+/// The question is whether the agent changed, not whether the conversation
+/// id did: an agent that clears its context is the same seat and keeps its
+/// mail.
+enum MailboxIdentityTransition: Equatable, Sendable {
+    case none
+    /// Another agent process took the panel. The keys the previous agent set
+    /// are held with its conversation, and the new agent sets its own.
+    /// `keysSetBefore` is where the previous agent's time in the panel ends:
+    /// a key set later (by the new agent, or for it) stays.
+    case newAgent(previousKind: String, previous: String, current: String?, keysSetBefore: Date?)
+    /// The conversation the keys were held for is back in its panel: they
+    /// go back.
+    case returned(keys: [String: String], conversation: String)
+
+    /// Kinds whose wrapper replaces the panel's ref with a placeholder at
+    /// every interactive launch. For them an exact id following an exact id
+    /// with no placeholder between is one process changing conversation.
+    static let kindsWhoseLaunchAlwaysClaims: Set<String> = ["codex", "opencode"]
+
+    /// A new agent process is a wrapper's claim that replaces the panel's
+    /// conversation (the launch itself, before the agent runs), or a causal
+    /// report (a hook, the agent's own runtime) of another conversation from
+    /// another process. An inferred guess from a scrape never moves
+    /// identity, and neither does a first conversation: a panel may be given
+    /// its address before its agent reports.
+    static func between(_ old: ConversationRef?, _ new: ConversationRef?) -> MailboxIdentityTransition {
+        guard let old, let new else { return .none }
+        // An agent that is still running has not been replaced, whatever
+        // else was launched or reported in its panel (a run from its own
+        // tools, an agent nested in its terminal).
+        if ConversationStore.agentRunIsAlive(old.agentRun) { return .none }
+        if old.placeholder {
+            // After a launch's placeholder the keys on the panel are the new
+            // agent's; what the previous one set was held at the launch.
+            // The other placeholder is an agent that let go of its
+            // conversation without ending (OpenCode showing no session):
+            // it still names that conversation, and the next launch or
+            // another kind of agent is a new process.
+            guard old.capturedVia != .wrapperClaim,
+                  case .string(let previous)? = old.payload?[ConversationLifecyclePayloadKey.invalidatedConversationID],
+                  !previous.isEmpty else { return .none }
+            if new.placeholder {
+                guard new.capturedVia == .wrapperClaim, new.capturedAt > old.capturedAt else { return .none }
+                return .newAgent(previousKind: old.kind, previous: previous, current: nil, keysSetBefore: new.capturedAt)
+            }
+            guard !new.id.isEmpty, new.capturedVia.isCausal, new.kind != old.kind else { return .none }
+            return .newAgent(previousKind: old.kind, previous: previous, current: new.id,
+                             keysSetBefore: ConversationStore.agentRunStart(new.agentRun))
+        }
+        guard !old.id.isEmpty else { return .none }
+        if new.placeholder {
+            guard new.capturedVia == .wrapperClaim else { return .none }
+            return .newAgent(previousKind: old.kind, previous: old.id, current: nil,
+                             keysSetBefore: old.sessionEndedAt ?? new.capturedAt)
+        }
+        guard !new.id.isEmpty, new.capturedVia.isCausal,
+              old.kind != new.kind || old.id.lowercased() != new.id.lowercased() else { return .none }
+        if old.kind == new.kind {
+            // One agent process, another conversation.
+            if ConversationStore.isSameAgentRun(old.agentRun, new.agentRun) { return .none }
+            if kindsWhoseLaunchAlwaysClaims.contains(new.kind) { return .none }
+            // The panel's conversation was recorded without its process (an
+            // older build, a report that named none), and the process now
+            // reporting was already running then.
+            if old.agentRun == nil, let started = ConversationStore.agentRunStart(new.agentRun),
+               started <= old.identityCaptureTime { return .none }
+        }
+        return .newAgent(previousKind: old.kind, previous: old.id, current: new.id,
+                         keysSetBefore: old.sessionEndedAt ?? ConversationStore.agentRunStart(new.agentRun))
+    }
+
+    /// Carry the transition out on the panel's metadata and log each key.
+    /// Returns the keys taken off the panel, for the caller to keep.
+    @discardableResult
+    func apply(panelID: UUID, metadata: PanelMetadataStore) -> [String: String] {
+        switch self {
+        case .none:
+            return [:]
+        case .newAgent(_, let previous, _, let keysSetBefore):
+            let taken = metadata.takeMailboxIdentity(surfaceId: panelID, setBefore: keysSetBefore)
+            guard let workspace = taken.workspaceId else { return [:] }
+            for (key, prior) in taken.keys.sorted(by: { $0.key < $1.key }) {
+                EventEmitter.shared.emitMailboxIdentityMoved(
+                    workspace: workspace, surface: panelID, key: key, value: nil, prior: prior,
+                    reason: .newAgent, conversationId: previous)
+            }
+            return taken.keys
+        case .returned(let keys, let conversation):
+            let result = metadata.giveBackMailboxIdentity(
+                surfaceId: panelID, keys: keys, workspaceHint: JournalCoordinator.shared.target(panelID: panelID))
+            guard let workspace = result.workspaceId else { return [:] }
+            for (key, value) in result.given.sorted(by: { $0.key < $1.key }) {
+                EventEmitter.shared.emitMailboxIdentityMoved(
+                    workspace: workspace, surface: panelID, key: key, value: value, prior: nil,
+                    reason: .conversationReturned, conversationId: conversation)
+            }
+            return [:]
+        }
+    }
+}
+
+extension ConversationStore {
+    /// The panel metadata this store's mailbox identity moves act on: the
+    /// app's for the shared store, a test's own otherwise.
+    fileprivate var identityMetadata: PanelMetadataStore? {
+        self === Self.shared ? .shared : testIdentityMetadata
+    }
+
+    /// The token for one agent process: its PID and, when the kernel still
+    /// knows the process, its start time, so a PID used again after a
+    /// restart is not taken for the same agent.
+    nonisolated static func agentRunToken(pid: Int) -> String? {
+        guard pid > 1, pid <= Int(Int32.max) else { return nil }
+        let started = JournalOwnerRecovery.processInfo(pid: Int32(pid))?.startTime ?? 0
+        return started > 0 ? "pid:\(pid):\(started)" : "pid:\(pid)"
+    }
+
+    private nonisolated static func agentRunParts(_ token: String?) -> (pid: Int32, started: UInt64)? {
+        guard let parts = token?.split(separator: ":"), parts.count == 3, parts[0] == "pid",
+              let pid = Int32(parts[1]), pid > 1, let started = UInt64(parts[2]), started > 0 else { return nil }
+        return (pid, started)
+    }
+
+    /// Whether two tokens name one agent process. A token whose start time
+    /// could not be read (`pid:<n>`) matches the same PID with one.
+    nonisolated static func isSameAgentRun(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        if a == b { return true }
+        func pid(_ token: String) -> (Substring, Substring?)? {
+            let parts = token.split(separator: ":")
+            guard (2...3).contains(parts.count), parts[0] == "pid" else { return nil }
+            return (parts[1], parts.count == 3 ? parts[2] : nil)
+        }
+        guard let x = pid(a), let y = pid(b), x.0 == y.0 else { return false }
+        return x.1 == nil || y.1 == nil
+    }
+
+    /// When the agent process a token names started, if the token says.
+    nonisolated static func agentRunStart(_ token: String?) -> Date? {
+        agentRunParts(token).map { Date(timeIntervalSince1970: Double($0.started) / 1_000_000) }
+    }
+
+    /// Whether the agent process a token names is still running: the same
+    /// PID with the same start time.
+    nonisolated static func agentRunIsAlive(_ token: String?) -> Bool {
+        guard let parts = agentRunParts(token),
+              let info = JournalOwnerRecovery.processInfo(pid: parts.pid) else { return false }
+        return !info.isZombie && info.startTime == parts.started
+    }
+
+    /// Test seam: the metadata a store that is not the shared one acts on.
+    func setIdentityMetadataForTesting(_ metadata: PanelMetadataStore?) {
+        testIdentityMetadata = metadata
+    }
+
+    /// Recovery did not resume this panel's conversation, so no agent in the
+    /// panel answers to the identity it set. Take the keys off the panel and
+    /// keep them with the conversation, in one actor turn: a report that
+    /// lands meanwhile sees either all of it or none.
+    ///
+    /// Held, not dropped: a skipped resume is often resumed in place a moment
+    /// later (the banner's Resume conversation, `c11 restore run`), and that
+    /// agent still believes it holds its address.
+    ///
+    /// `skippedConversationId` is the conversation recovery decided on. When
+    /// the panel holds another exact conversation by now (an agent started
+    /// there since), the keys on it are that agent's and stay.
+    ///
+    /// A conversation whose agent is running is not skipped, whatever the
+    /// verdict said when it was reached: its process is alive, or it has
+    /// reported live since `decidedAt` (the operator resumed it by hand
+    /// first). Its keys stay.
+    @discardableResult
+    func holdMailboxIdentity(surfaceId: String, skippedConversationId: String?,
+                             decidedAt: Date = Date()) -> [String: String] {
+        guard !ConversationStorePolicy.isDisabled,
+              let metadata = identityMetadata, let panelID = UUID(uuidString: surfaceId) else { return [:] }
+        var holder: ConversationRef?
+        if let active = bySurface[surfaceId]?.active, !active.placeholder, !active.id.isEmpty {
+            guard let skippedConversationId, active.id.lowercased() == skippedConversationId.lowercased() else { return [:] }
+            let reportedSince = active.state == .alive && active.capturedVia.isCausal && active.capturedAt >= decidedAt
+            if reportedSince || Self.agentRunIsAlive(active.agentRun) { return [:] }
+            holder = active
+        }
+        // What is kept is exactly what was taken off the panel.
+        let taken = metadata.takeMailboxIdentity(surfaceId: panelID)
+        if let holder, !taken.keys.isEmpty, var snapshot = bySurface[surfaceId] {
+            snapshot.hold(taken.keys, kind: holder.kind, id: holder.id)
+            bySurface[surfaceId] = snapshot
+        }
+        if let workspace = taken.workspaceId {
+            for (key, prior) in taken.keys.sorted(by: { $0.key < $1.key }) {
+                EventEmitter.shared.emitMailboxIdentityMoved(
+                    workspace: workspace, surface: panelID, key: key, value: nil, prior: prior,
+                    reason: .resumeSkipped, conversationId: holder?.id)
+            }
+        }
+        return taken.keys
+    }
+
+    /// Fire-and-forget from the main actor's recovery decisions.
+    nonisolated static func holdMailboxIdentityAfterSkippedResume(panelID: UUID, conversationId: String?) {
+        let decidedAt = Date()
+        Task {
+            await shared.holdMailboxIdentity(surfaceId: panelID.uuidString, skippedConversationId: conversationId,
+                                             decidedAt: decidedAt)
+        }
+    }
+
+    /// c11 typed the resume of this panel's conversation and the terminal
+    /// took it. Agents that never report their conversation (and a resumed
+    /// one that has no reason to report again) get their identity back here.
+    nonisolated static func returnMailboxIdentityAfterTypedResume(panelID: UUID) {
+        Task { await shared.returnHeldMailboxIdentity(surfaceId: panelID.uuidString) }
+    }
+
+    /// Give the panel's conversation the identity held for it.
+    func returnHeldMailboxIdentity(surfaceId: String) {
+        guard var snapshot = bySurface[surfaceId],
+              let active = snapshot.active, !active.placeholder,
+              // Two panels claiming one conversation: neither is believed yet.
+              !active.isQuarantined,
+              let held = snapshot.releaseHeld(for: active) else { return }
+        bySurface[surfaceId] = snapshot
+        guard let metadata = identityMetadata, let panelID = UUID(uuidString: surfaceId) else { return }
+        MailboxIdentityTransition.returned(keys: held.keys, conversation: active.id)
+            .apply(panelID: panelID, metadata: metadata)
+    }
+
+    /// After a live report from an agent itself (a hook, its runtime): if
+    /// the panel's conversation is the one that reported and identity is
+    /// held for it, give the keys back. A scrape's guess and a report the
+    /// store did not take change nothing, and what is held for other
+    /// conversations stays held.
+    func noteLiveReport(surfaceId: String, kind: String, id: String) {
+        guard let active = bySurface[surfaceId]?.active, !active.placeholder, active.capturedVia.isCausal,
+              active.kind == kind, active.id.lowercased() == id.lowercased(), active.state == .alive else { return }
+        returnHeldMailboxIdentity(surfaceId: surfaceId)
+    }
+}
+

@@ -238,6 +238,37 @@ The dispatcher only sees files that match `*.msg` and do not start with `.`. Alw
 
 > **Raw writers are workspace-local.** `outbox-dir` prints *your own* workspace's outbox, and a dispatcher only resolves names within its own workspace. So a raw file write reaches only recipients in your workspace. To deliver across workspaces, use `c11 mailbox send` (which resolves globally and routes for you) — or write into the recipient workspace's outbox directly. A raw envelope whose `to` matches nobody in that workspace is **rejected**, not silently dropped (see below).
 
+### One address, one open panel in a workspace
+
+In a workspace, the panel that sets a `mailbox.address` last holds it. c11 removes that address from every other open panel of the workspace and says so in the reply:
+
+```
+$ c11 set-metadata --key mailbox.address --value captain --type string
+OK panel:14
+  mailbox.address: applied
+  mailbox.address: taken from panel:9 (Old seat), which no longer answers to it
+```
+
+`--json` carries the same as `mailbox_address_taken_from` (`panel_id`, `panel_ref`, `workspace_id`, `workspace_ref`, `title`). This is how a seat's address moves to its replacement: the new seat claims it, and mail to the address reaches the new seat alone. Only the address moves; the older panel keeps its other keys. Another workspace may hold the same address for its own seat (a send prefers its own workspace, below), and `mailbox.role` and titles are never claimed this way. A panel moved into a workspace, or restored from a saved session, claims nothing: if that leaves two holders, the next seat to declare the address takes it. An agent on another machine (through the machine relay) cannot take an address a live panel holds; its `set-metadata` is refused instead.
+
+### Identity follows the agent
+
+`mailbox.address`, `mailbox.role`, `mailbox.subscribe`, `mailbox.delivery` and `mailbox.doorbell` are set by an agent, so they belong to that agent rather than to the panel it runs in.
+
+- **The same agent keeps them.** `/clear`, a compaction, a session picked inside the agent and a resume in place leave the keys alone: the same agent process with another conversation id is the same seat. A run the agent starts from its shell tool (`claude -p`) is not the panel's conversation, and an agent whose process is still running is never taken for replaced, whatever else is launched in its panel.
+- **Another agent process starts in the panel**: the keys the previous agent set leave the panel and are kept with its conversation; the new agent sets its own. A key set (or declared again) after the previous agent ended, or after the new one started, is not the previous agent's and stays. The first agent a panel ever has takes nothing, so a panel can be given its address before its agent starts. In a panel that had an agent whose end c11 never saw (a killed process, an agent that reports no end), give the address after the new agent starts, or have the agent declare it.
+- **Recovery does not resume the panel's conversation** (after a restart or a lost terminal host): the keys leave the panel and are kept with that conversation. A conversation whose agent is still running, or that reported after the verdict, keeps them.
+- **A kept conversation is back in that panel** (c11 typed its resume for the banner's Resume conversation or `c11 restore run`, or the agent of a resume typed there reports): its keys go back, except a key the panel has set since and an address another panel of the workspace has claimed since. `c11 conversation get --json` lists what is kept as `held_mailbox_identities`.
+- A session resumed by hand in a different panel declares its address again there.
+
+c11 tells one agent process from another by the PID its wrapper exported (`C11_AGENT_INTERACTIVE_PID`, sent as `agent_pid` on `conversation.push`) and, for Claude, by a `SessionStart` whose source is `clear`. Codex and OpenCode claim the panel at every launch: that claim is the new process, and a new id with no launch between is the same one. A Claude run that does not read its terminal and was started under an agent carries `C11_AGENT_PARENT_PID`, and is never reported as the panel's conversation. Pi and Copilot report no conversation of their own, so c11 cannot see one of them replace another agent in a panel. Neither can it for an agent on another machine: conversation reports do not cross the machine relay, so identity there stays with the panel.
+
+Each move is one `metadata.changed` event per key, with `reason` set to `mailbox_address_taken`, `mailbox_resume_skipped`, `mailbox_new_agent` or `mailbox_conversation_returned`:
+
+```bash
+c11 events tail --filter type=metadata.changed --since 1h
+```
+
 ---
 
 ## Cross-workspace routing
@@ -249,7 +280,7 @@ Resolution precedence is deterministic:
 1. **Local-first.** If the name matches a panel in *your* workspace, it is delivered there — a same-workspace send never reaches into another workspace, even if a same-named panel exists elsewhere. Existing same-workspace behavior is unchanged.
 2. Otherwise, among the other workspaces: exactly one match → delivered there; **more than one workspace** has the name → the send fails with an *ambiguous* error listing the candidate workspaces; no match anywhere → the send fails *unresolved* with a non-zero exit (the message is not written).
 
-**Name collisions across workspaces** (two panels both named `Builder` in different workspaces) are resolved by qualifying with `--to-workspace <ref>`:
+**Name collisions across workspaces** (two panels both named `Builder`, or holding the same address, in different workspaces) are resolved by qualifying with `--to-workspace <ref>`:
 
 ```bash
 c11 mailbox send --to Builder --to-workspace workspace:4 --body "go"

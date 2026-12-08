@@ -246,7 +246,7 @@ extension CMUXCLI {
                 // continues to recognise it for one-release backcompat
                 // (snapshots from 0.43.0/0.44.0-pre).
                 let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmedSessionId.isEmpty, !surfaceId.isEmpty {
+                if !trimmedSessionId.isEmpty, !surfaceId.isEmpty, !ClaudeHookMapping.isRunUnderPanelAgent() {
                     var pushParams: [String: Any] = [
                         "panel_id": surfaceId,
                         "kind": "claude-code",
@@ -256,6 +256,19 @@ extension CMUXCLI {
                     ]
                     if let cwd = parsedInput.cwd, !cwd.isEmpty {
                         pushParams["cwd"] = cwd
+                    }
+                    // C11-586: where Claude says the transcript is. Recovery
+                    // stats this file first; the app drops a value that
+                    // cannot name this session's transcript.
+                    if let transcript = parsedInput.transcriptPath, !transcript.isEmpty {
+                        pushParams["transcript_path"] = transcript
+                    }
+                    // Which agent process this is, and how the session began
+                    // (`clear` is the running process with a new session), so
+                    // a cleared context is not taken for a new agent.
+                    if let agent = ClaudeHookMapping.interactiveAgentPID() { pushParams["agent_pid"] = Int(agent) }
+                    if let began = parsedInput.object?["source"] as? String, !began.isEmpty {
+                        pushParams["session_source"] = began
                     }
                     do {
                         _ = try client.sendV2(method: "conversation.push", params: pushParams)
@@ -592,7 +605,7 @@ extension CMUXCLI {
                 let isTerminating = isAppCurrentlyTerminating(client: client, telemetry: telemetry)
                 if isTerminating {
                     telemetry.breadcrumb("claude-hook.session-end.skipped-during-shutdown")
-                } else if let sessionId = parsedInput.sessionId, !surfaceId.isEmpty {
+                } else if let sessionId = parsedInput.sessionId, !surfaceId.isEmpty, !ClaudeHookMapping.isRunUnderPanelAgent() {
                     let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
                         var params: [String: Any] = [

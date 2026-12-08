@@ -1405,16 +1405,23 @@ Changes in 2.0.2 to 2.0.4:
   clicked nothing and left no unsent text-box text since the ring, and no
   other writer's input has gone to the panel since the line, is being
   written or is waiting to be.
+  An agent's send, a Feed answer, a launch line, a resume and the
+  operator's own input are never cleared this way. After a confirmed
+  clear the mail stays unread and rings again at the agent's next idle
+  period; a line that stays in the composer holds the mail as a draft
+  does, and no later look presses Return on it.
 - The doorbell is not typed into an agent whose turn c11 does not know
   unless the same screen read shows that agent idle at its prompt
   (C11-712). An empty composer alone is not evidence: a working agent
-  shows one.
+  shows one. c11 can read an idle screen for Claude Code and Codex only;
+  any other agent whose turn it does not know is not rung on the typed
+  line until its next turn report.
 - `c11 send` to an agent in a panel with no screen reads the composer from
-  the terminal's own paint first and refuses a draft, a dialog, or a
-  composer it cannot read (C11-724), unless `--allow-unguarded` is passed.
-  A pause from an agent's send, a Feed answer, a launch line or the
-  operator's input is never lifted this way. The mail stays unread and
-  rings again at the agent's next idle period.
+  the terminal's own paint first, where c11 has a reader for that agent's
+  composer, and refuses a draft or a dialog (C11-724). A composer it
+  cannot read is refused too, unless the agent is idle in a terminal c11
+  started in this run that has never had a screen and in which c11 itself
+  has left no unsent text. `--allow-unguarded` skips the check.
 - Refused input is logged by shape (2.0.3, C11H-443). While a terminal
   reconnects, the first eight refused native writes per input-port
   binding log one line each (`com.stage11.c11`, category `hc.input`) with
@@ -1559,7 +1566,7 @@ Sources/Workspace.swift:10320-10368                    (recovery: look, other wr
 Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
 Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)
-Sources/Mailbox/MailboxLayout.swift:420-576            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
+Sources/Mailbox/MailboxLayout.swift:448-604            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
 Sources/Journal/JournalStorageLayout.swift:44-83       (adoption link resolved; other links refused)
 Sources/PanelMetadataStore.swift:1511-1524             (one address per workspace: the newest claim holds it)
 Sources/PanelMetadataStore.swift:1543-1633             (the five mailbox identity keys: taken off a panel, given back)

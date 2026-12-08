@@ -4734,6 +4734,7 @@ struct SettingsView: View {
     private var browserExternalOpenPatterns = BrowserLinkOpenSettings.defaultBrowserExternalOpenPatterns
     @AppStorage(BrowserExternalSchemeSettings.allowlistKey)
     private var browserExternalSchemeAllowlist = ""
+    @AppStorage(PanelLinkOriginSettings.key) private var browserPanelLinkOrigins = ""
     @AppStorage(BrowserInsecureHTTPSettings.allowlistKey) private var browserInsecureHTTPAllowlist = BrowserInsecureHTTPSettings.defaultAllowlistText
     @AppStorage(NotificationSoundSettings.key) private var notificationSound = NotificationSoundSettings.defaultValue
     // C11H-319: the needs-you sound, apart from the turn-end sound.
@@ -4813,6 +4814,7 @@ struct SettingsView: View {
     @State private var detectedImportBrowsers: [InstalledBrowserCandidate] = []
     @State private var browserInsecureHTTPAllowlistDraft = BrowserInsecureHTTPSettings.defaultAllowlistText
     @State private var browserExternalSchemeAllowlistDraft = BrowserExternalSchemeAllowlistDraft(saved: "")
+    @State private var browserPanelLinkOriginsDraft = PanelLinkOriginsDraft(saved: "")
     @State private var socketPasswordDraft = ""
     @State private var socketPasswordStatusMessage: String?
     @State private var socketPasswordStatusIsError = false
@@ -5108,6 +5110,7 @@ struct SettingsView: View {
             browserHistoryEntryCount = BrowserHistoryStore.shared.entries.count
             browserInsecureHTTPAllowlistDraft = browserInsecureHTTPAllowlist
             browserExternalSchemeAllowlistDraft = BrowserExternalSchemeAllowlistDraft(saved: browserExternalSchemeAllowlist)
+            browserPanelLinkOriginsDraft = PanelLinkOriginsDraft(saved: browserPanelLinkOrigins)
             refreshDetectedImportBrowsers()
         }
         // C11H-319: playback copies follow the sounds in use.
@@ -5116,6 +5119,10 @@ struct SettingsView: View {
         .onChange(of: flagNotificationSound) { _, _ in NotificationSoundPlayback.syncInBackground() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             browserExternalSchemeAllowlistDraft.settingsWindowWillClose(notification, stored: browserExternalSchemeAllowlist)
+            browserPanelLinkOriginsDraft.settingsWindowWillClose(notification, stored: browserPanelLinkOrigins)
+        }
+        .onChange(of: browserPanelLinkOrigins) { _, newValue in
+            browserPanelLinkOriginsDraft.storedValueChanged(to: newValue)
         }
         .onChange(of: browserExternalSchemeAllowlist) { _, newValue in
             // "Always allow" adds a line while Settings is open; unsaved edits win.
@@ -5962,6 +5969,54 @@ struct SettingsView: View {
 
             SettingsCardDivider()
 
+            VStack(alignment: .leading, spacing: 6) {
+                SettingsCardRow(
+                    String(localized: "settings.browser.panelLinkOrigins", defaultValue: "Sites Allowed to Open c11 Links"),
+                    subtitle: String(localized: "settings.browser.panelLinkOrigins.subtitle", defaultValue: "c11://panel and c11://workspace links open from local pages. Pages of the sites listed here open them too, on a real click in the page itself, never from a frame inside it. One https origin per line, matched exactly (for example: https://mail.example.com or https://mail.example.com:8443). No wildcards, subdomains or http.")
+                ) {
+                    EmptyView()
+                }
+
+                TextEditor(text: $browserPanelLinkOriginsDraft.text)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(minHeight: 60, maxHeight: 120)
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .cornerRadius(6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color(nsColor: .separatorColor), lineWidth: 0.5)
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                    .accessibilityIdentifier("SettingsBrowserPanelLinkOriginsField")
+
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    if let invalid = browserPanelLinkOriginsDraft.invalidLine {
+                        Text(String(localized: "settings.browser.panelLinkOrigins.invalidLine", defaultValue: "Line \(invalid.number) can never match: \(invalid.text). Write one https origin, with no path (for example: https://mail.example.com)."))
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("SettingsBrowserPanelLinkOriginsInvalidLine")
+                    }
+
+                    Spacer(minLength: 0)
+
+                    Button(String(localized: "settings.browser.panelLinkOrigins.save", defaultValue: "Save")) {
+                        saveBrowserPanelLinkOrigins()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!browserPanelLinkOriginsDraft.canSave)
+                    .accessibilityIdentifier("SettingsBrowserPanelLinkOriginsSaveButton")
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+
+            SettingsCardDivider()
+
             VStack(alignment: .leading, spacing: 8) {
                 Text(String(localized: "settings.browser.httpAllowlist", defaultValue: "HTTP Hosts Allowed in Embedded Browser"))
                     .font(.system(size: 13, weight: .semibold))
@@ -6791,6 +6846,8 @@ struct SettingsView: View {
         browserExternalOpenPatterns = BrowserLinkOpenSettings.defaultBrowserExternalOpenPatterns
         browserExternalSchemeAllowlist = ""
         browserExternalSchemeAllowlistDraft = BrowserExternalSchemeAllowlistDraft(saved: "")
+        browserPanelLinkOrigins = ""
+        browserPanelLinkOriginsDraft = PanelLinkOriginsDraft(saved: "")
         browserInsecureHTTPAllowlist = BrowserInsecureHTTPSettings.defaultAllowlistText
         browserInsecureHTTPAllowlistDraft = BrowserInsecureHTTPSettings.defaultAllowlistText
         notificationSound = NotificationSoundSettings.defaultValue
@@ -6854,6 +6911,10 @@ struct SettingsView: View {
 
     private func saveBrowserExternalSchemeAllowlist() {
         browserExternalSchemeAllowlistDraft.save()
+    }
+
+    private func saveBrowserPanelLinkOrigins() {
+        browserPanelLinkOriginsDraft.save()
     }
 
     private func saveBrowserInsecureHTTPAllowlist() {

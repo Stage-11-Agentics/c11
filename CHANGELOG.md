@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Added
+
+- **A `c11://panel` or `c11://workspace` link can work on a website you choose.** These links worked only on local pages. List a site's exact https address under Settings > Browser > Sites Allowed to Open c11 Links (for example `https://mail.example.com`), and a link you click on that site's own pages opens the panel or workspace just as it would from a local page. Links inside a frame on the page, pages the site sends you elsewhere, `http`, and any other site or port still show the notice they did before. The list is empty until you add to it. (C11-735)
+
 ### Fixed
 
 - **c11 no longer types its mail line into an agent that is working.** When c11 has no report of where an agent's turn stands (its lifecycle reports are unavailable, or two minutes passed with nothing behind a working state), it used to ring on an empty composer alone. A working Claude Code or Codex keeps an empty composer for its whole turn, so a turn longer than two minutes had `c11 mail waiting: run c11 mailbox recv --ack` typed into it. c11 now rings such an agent only when its screen also shows it idle at its prompt. An agent that has simply sat idle is rung on arrival as before. Otherwise the mail waits as `turn_unknown`, `c11 mailbox status` and `c11 fleet` say why, and once it has waited 10 minutes the panel's mailbox cell and drawer say that c11 cannot tell the agent is idle and has not rung it. Limit: c11 can read an idle screen for Claude Code and Codex only, so Grok, OpenCode and Pi on the typed line now wait for their next turn report when c11 does not know their turn (their native mail routes are unchanged). The mail is in the inbox for `c11 mailbox recv` throughout. (C11-712)

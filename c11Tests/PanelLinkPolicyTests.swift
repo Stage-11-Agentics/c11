@@ -525,6 +525,163 @@ final class PanelLinkPolicyTests: XCTestCase {
     }
 }
 
+/// C11-735: web origins the operator lists in Settings may open panel links
+/// from their top-level pages, on the same native click a local page needs.
+final class PanelLinkListedOriginTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suiteName: String!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "PanelLinkListedOriginTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
+    private func listed(_ raw: String) -> Set<String> {
+        defaults.set(raw, forKey: PanelLinkOriginSettings.key)
+        return PanelLinkOriginSettings.listedOrigins(defaults: defaults)
+    }
+
+    /// A real, trusted pointer click whose native mouse-up matches; only the
+    /// frame and the page's origin vary.
+    private func click(_ scheme: String, _ host: String, port: Int = 0, page: String?,
+                       isMainFrame: Bool = true, kind: PanelLinkNativeIntent.Kind = .pointer) -> PanelLinkWebClick {
+        let point: CGPoint? = kind == .pointer ? CGPoint(x: 40, y: 12) : nil
+        return PanelLinkWebClick(
+            policy: PanelLinkActivationPolicy(trusted: true, supported: true, isMainFrame: isMainFrame,
+                                              isSocketCommand: false, isKeyWindow: true, isVisible: true,
+                                              sameDocument: true),
+            kind: kind, intent: PanelLinkNativeIntent(kind: kind, uptime: 10, point: point), point: point,
+            now: 10.2, originScheme: scheme, originHost: host, originPort: port,
+            pageURL: page.flatMap(URL.init(string:)))
+    }
+
+    private func verdict(_ click: PanelLinkWebClick, _ listed: Set<String>,
+                         markdown: Bool = false) -> PanelLinkWebClick.Verdict {
+        click.verdict(isMarkdownRenderer: markdown, refusesPanelLinks: false, listedOrigins: listed)
+    }
+
+    func testAListedOriginsTopLevelClickOpensThePanel() {
+        let list = listed(" HTTPS://Mail.Example.com \nhttps://tools.example.net:8443\nhttps://hub.example.org:443/")
+        XCTAssertEqual(list, ["https://mail.example.com", "https://tools.example.net:8443", "https://hub.example.org"])
+        XCTAssertEqual(verdict(click("https", "mail.example.com", page: "https://mail.example.com/inbox?id=4"), list),
+                       .admitted(.pointer))
+        XCTAssertEqual(verdict(click("https", "mail.example.com", page: "https://mail.example.com/", kind: .keyboard), list),
+                       .admitted(.keyboard))
+        XCTAssertEqual(verdict(click("https", "tools.example.net", port: 8443, page: "https://tools.example.net:8443/a"), list),
+                       .admitted(.pointer))
+        XCTAssertEqual(verdict(click("https", "hub.example.org", page: "https://hub.example.org/"), list), .admitted(.pointer))
+        // The same verdict a localhost page gets: what follows is the one
+        // navigation-only open, with no extra prompt.
+        XCTAssertEqual(verdict(click("http", "localhost", port: 3000, page: "http://localhost:3000/"), list),
+                       verdict(click("https", "mail.example.com", page: "https://mail.example.com/"), list))
+    }
+
+    func testAnUnlistedOriginIsRefused() {
+        let list = listed("https://mail.example.com")
+        for (host, page) in [("other.example.com", "https://other.example.com/"),
+                             ("example.org", "https://example.org/mail.example.com")] {
+            XCTAssertEqual(verdict(click("https", host, page: page), list), .originRefused(.pointer), host)
+        }
+        // A real input is still needed: a synthetic click on a listed page is
+        // refused before its origin is read, exactly as on a local page.
+        var synthetic = click("https", "mail.example.com", page: "https://mail.example.com/")
+        synthetic.policy.trusted = false
+        XCTAssertEqual(verdict(synthetic, list), .refused("untrusted_event"))
+        // The markdown renderer never takes the list.
+        XCTAssertEqual(verdict(click("https", "mail.example.com", page: "https://mail.example.com/"), list, markdown: true),
+                       .originRefused(.pointer))
+    }
+
+    func testAPageTheListedOriginRedirectedToIsRefused() {
+        let list = listed("https://mail.example.com")
+        // After a redirect the page and its origin are the new site's.
+        XCTAssertEqual(verdict(click("https", "elsewhere.example.net", page: "https://elsewhere.example.net/"), list),
+                       .originRefused(.pointer))
+        // The frame's origin and the page shown must both be the listed origin.
+        XCTAssertEqual(verdict(click("https", "mail.example.com", page: "https://elsewhere.example.net/"), list),
+                       .originRefused(.pointer))
+        XCTAssertEqual(verdict(click("https", "mail.example.com", page: "blob:https://mail.example.com/1"), list),
+                       .originRefused(.pointer))
+        XCTAssertEqual(verdict(click("https", "mail.example.com", page: nil), list), .originRefused(.pointer))
+    }
+
+    func testAListedOriginInASubframeIsRefused() {
+        let list = listed("https://mail.example.com")
+        XCTAssertEqual(verdict(click("https", "mail.example.com", page: "https://mail.example.com/", isMainFrame: false), list),
+                       .refused("subframe"))
+        XCTAssertFalse(PanelLinkOriginPolicy.allowsListed(scheme: "https", host: "mail.example.com", port: 0,
+                                                          pageURL: URL(string: "https://mail.example.com/"),
+                                                          isMainFrame: false, listed: list))
+    }
+
+    func testHTTPAndNearMissOriginsAreRefused() {
+        let list = listed("https://mail.example.com\nhttps://tools.example.net:8443\nhttp://plain.example.com")
+        XCTAssertEqual(list, ["https://mail.example.com", "https://tools.example.net:8443"])
+        let refused: [(String, String, Int)] = [
+            ("http", "mail.example.com", 0), ("http", "plain.example.com", 0),
+            ("https", "mail.example.com.attacker.test", 0), ("https", "evilmail.example.com", 0),
+            ("https", "sub.mail.example.com", 0), ("https", "example.com", 0), ("https", "mail.example.co", 0),
+            ("https", "mail.example.com", 8443), ("https", "tools.example.net", 0), ("https", "tools.example.net", 8444)
+        ]
+        for (scheme, host, port) in refused {
+            let page = "\(scheme)://\(host)\(port > 0 ? ":\(port)" : "")/"
+            XCTAssertEqual(verdict(click(scheme, host, port: port, page: page), list), .originRefused(.pointer), page)
+        }
+        // An http entry that reached the store by hand still admits nothing.
+        XCTAssertFalse(PanelLinkOriginPolicy.allowsListed(scheme: "http", host: "plain.example.com", port: 0,
+                                                          pageURL: URL(string: "http://plain.example.com/"),
+                                                          isMainFrame: true, listed: ["http://plain.example.com"]))
+        for line in ["http://mail.example.com", "mail.example.com", "https://*.example.com", "*.example.com",
+                     "https://mail.example.com/inbox", "https://user@mail.example.com", "https://mail.example.com?a=1",
+                     "https://mail.example.com#top", "https://mail.example.com:0", "https://mail.example.com:70000",
+                     "wss://mail.example.com", "https://", "https:mail.example.com", "https://mail example.com",
+                     "https://m%61il.example.com"] {
+            XCTAssertNil(PanelLinkOriginSettings.canonicalOrigin(line), line)
+        }
+    }
+
+    func testTheEmptyDefaultChangesNothing() {
+        XCTAssertTrue(PanelLinkOriginSettings.listedOrigins(defaults: defaults).isEmpty)
+        let cases: [(String, String, Int, String?)] = [
+            ("file", "", 0, "file:///tmp/page.html"), ("http", "localhost", 3000, "http://localhost:3000/"),
+            ("https", "127.0.0.1", 8443, "https://127.0.0.1:8443/"), ("http", "::1", 0, "http://[::1]/"),
+            ("https", "mail.example.com", 0, "https://mail.example.com/"), ("http", "example.com", 0, "http://example.com/"),
+            ("data", "", 0, nil)
+        ]
+        for list in [PanelLinkOriginSettings.listedOrigins(defaults: defaults), listed(""), listed("\n  \n")] {
+            XCTAssertTrue(list.isEmpty)
+            for (scheme, host, port, page) in cases {
+                let expected: PanelLinkWebClick.Verdict =
+                    PanelLinkOriginPolicy.allows(scheme: scheme, host: host, isMainFrame: true) ? .admitted(.pointer) : .originRefused(.pointer)
+                XCTAssertEqual(verdict(click(scheme, host, port: port, page: page), list), expected, "\(scheme)://\(host)")
+            }
+        }
+    }
+
+    func testSettingsAddsAndRemovesOriginsAndRefusesALineThatCanNeverMatch() {
+        var draft = PanelLinkOriginsDraft(saved: "")
+        draft.text = "https://mail.example.com\nhttp://mail.example.com"
+        XCTAssertEqual(draft.invalidLine, PanelLinkOriginsDraft.InvalidLine(number: 2, text: "http://mail.example.com"))
+        XCTAssertFalse(draft.canSave)
+        XCTAssertFalse(draft.save(to: defaults))
+        XCTAssertTrue(PanelLinkOriginSettings.listedOrigins(defaults: defaults).isEmpty)
+        draft.text = "https://mail.example.com\n\nhttps://tools.example.net:8443"
+        XCTAssertTrue(draft.save(to: defaults))
+        XCTAssertEqual(PanelLinkOriginSettings.listedOrigins(defaults: defaults),
+                       ["https://mail.example.com", "https://tools.example.net:8443"])
+        draft.text = "https://tools.example.net:8443"
+        XCTAssertTrue(draft.save(to: defaults))
+        XCTAssertEqual(PanelLinkOriginSettings.listedOrigins(defaults: defaults), ["https://tools.example.net:8443"])
+    }
+}
+
 @MainActor
 final class ExternalPanelLinkRequestTests: XCTestCase {
     private let panelID = UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF")!

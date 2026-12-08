@@ -90,6 +90,164 @@ enum PanelLinkOriginPolicy {
         default: return false
         }
     }
+
+    /// C11-735: a web origin the operator listed in Settings. Only a main
+    /// frame whose security origin is exactly a listed `https://host[:port]`,
+    /// showing a page of that same origin (so a listed page that redirected
+    /// elsewhere no longer counts). An empty list admits nothing.
+    static func allowsListed(scheme: String, host: String, port: Int, pageURL: URL?,
+                             isMainFrame: Bool, listed: Set<String>) -> Bool {
+        guard isMainFrame, scheme.lowercased() == "https",
+              let key = BrowserExternalOpenOrigin(scheme: scheme, host: host, port: port).allowKey,
+              listed.contains(key) else { return false }
+        return BrowserExternalOpenOrigin(pageURL: pageURL).allowKey == key
+    }
+}
+
+/// C11-735: the web origins whose top-level pages may open panel links, one
+/// `https://host[:port]` per line, edited in Settings > Browser. Empty by
+/// default. A line that is not exactly an https origin never matches.
+enum PanelLinkOriginSettings {
+    static let key = "browserPanelLinkOrigins"
+
+    /// The canonical origin a line names (lowercase, default port dropped),
+    /// or nil when it is anything but `https://host[:port]`: no other scheme,
+    /// path, user, query, fragment or wildcard.
+    static func canonicalOrigin(_ line: String) -> String? {
+        let text = line.trimmingCharacters(in: .whitespaces).lowercased()
+        guard text.hasPrefix("https://"), !text.contains("*"),
+              let components = URLComponents(string: text),
+              components.scheme == "https",
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.path.isEmpty || components.path == "/",
+              var host = components.percentEncodedHost else { return nil }
+        if host.contains(":"), !host.hasPrefix("[") { host = "[\(host)]" }
+        guard isHost(host) else { return nil }
+        if let port = components.port, !(1...65535).contains(port) { return nil }
+        return BrowserExternalOpenOrigin(scheme: "https", host: host, port: components.port).allowKey
+    }
+
+    static func origins(rawValue: String?) -> [String] {
+        var seen = Set<String>()
+        return (rawValue ?? "").split(whereSeparator: \.isNewline).compactMap { line in
+            guard let origin = canonicalOrigin(String(line)) else { return nil }
+            return seen.insert(origin).inserted ? origin : nil
+        }
+    }
+
+    static func listedOrigins(defaults: UserDefaults = .standard) -> Set<String> {
+        Set(origins(rawValue: defaults.string(forKey: key)))
+    }
+
+    /// A DNS name or IP literal as WebKit reports one: ASCII letters, digits,
+    /// hyphens and dots, or a bracketed IPv6 literal. Unicode names arrive in
+    /// punycode, so they are written that way.
+    private static func isHost(_ host: String) -> Bool {
+        guard !host.isEmpty else { return false }
+        if host.hasPrefix("[") {
+            let inner = host.dropFirst().dropLast()
+            return host.hasSuffix("]") && !inner.isEmpty &&
+                inner.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "0123456789abcdef:.").contains($0) }
+        }
+        return host.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-.").contains($0) }
+    }
+}
+
+/// The Settings editor for the panel-link origin list: the operator edits a
+/// draft, and nothing reaches UserDefaults until Save. Save refuses while a
+/// line can never match, so a typo is reported instead of silently ignored.
+struct PanelLinkOriginsDraft: Equatable {
+    struct InvalidLine: Equatable {
+        /// 1-based, as the editor shows it.
+        let number: Int
+        let text: String
+    }
+
+    var text: String
+    private(set) var saved: String
+
+    init(saved: String) {
+        self.text = saved
+        self.saved = saved
+    }
+
+    var hasUnsavedChanges: Bool { text != saved }
+
+    var invalidLine: InvalidLine? { Self.firstInvalidLine(in: text) }
+
+    var canSave: Bool { hasUnsavedChanges && invalidLine == nil }
+
+    /// The stored value changed outside the editor (an agent's `defaults
+    /// write`): follow it unless the operator has unsaved edits.
+    mutating func storedValueChanged(to value: String) {
+        if !hasUnsavedChanges { text = value }
+        saved = value
+    }
+
+    /// Closing Settings abandons unsaved edits, as the other allowlists do.
+    @MainActor
+    mutating func settingsWindowWillClose(_ notification: Notification, stored: String) {
+        guard (notification.object as? NSUserInterfaceItemIdentification)?.identifier?.rawValue
+                == BrowserExternalSchemeAllowlistDraft.settingsWindowIdentifier else { return }
+        self = PanelLinkOriginsDraft(saved: stored)
+    }
+
+    @discardableResult
+    mutating func save(to defaults: UserDefaults = .standard) -> Bool {
+        guard invalidLine == nil else { return false }
+        defaults.set(text, forKey: PanelLinkOriginSettings.key)
+        saved = text
+        return true
+    }
+
+    static func firstInvalidLine(in text: String) -> InvalidLine? {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if PanelLinkOriginSettings.canonicalOrigin(trimmed) == nil {
+                return InvalidLine(number: index + 1, text: trimmed)
+            }
+        }
+        return nil
+    }
+}
+
+/// C11-735: everything one web-view panel-link click is judged on, read once
+/// by the isolated-world handler. `verdict` is the whole decision: the native
+/// input policy first (a subframe, synthetic event or stale input is refused
+/// there), then the page's origin.
+struct PanelLinkWebClick {
+    enum Verdict: Equatable {
+        /// The input policy refused the click, with its log reason.
+        case refused(String)
+        /// A real click on a page whose origin may not open panel links.
+        case originRefused(PanelLinkNativeIntent.Kind)
+        case admitted(PanelLinkNativeIntent.Kind)
+    }
+
+    var policy: PanelLinkActivationPolicy
+    var kind: PanelLinkNativeIntent.Kind?
+    var intent: PanelLinkNativeIntent?
+    var point: CGPoint?
+    var now: TimeInterval
+    var originScheme: String
+    var originHost: String
+    var originPort: Int
+    var pageURL: URL?
+
+    func verdict(isMarkdownRenderer: Bool, refusesPanelLinks: Bool, listedOrigins: Set<String>) -> Verdict {
+        if let reason = policy.refusalReason(kind: kind, intent: intent, point: point, now: now) {
+            return .refused(reason)
+        }
+        guard let kind else { return .refused("invalid_activation_kind") }
+        let admitted = PanelLinkActivation.admits(
+            isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
+            pageURL: pageURL, originScheme: originScheme, originHost: originHost, originPort: originPort,
+            isMainFrame: policy.isMainFrame, listedOrigins: listedOrigins)
+        return admitted ? .admitted(kind) : .originRefused(kind)
+    }
 }
 
 /// One native input can match one trusted link event in this web view. The
@@ -218,17 +376,25 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         let point = (body["x"] as? Double).flatMap { x in
             (body["y"] as? Double).map { CGPoint(x: x, y: $0) }
         }
-        if let reason = policy.refusalReason(kind: kind, intent: intent, point: point, now: ProcessInfo.processInfo.systemUptime) {
+        let click = PanelLinkWebClick(
+            policy: policy, kind: kind, intent: intent, point: point,
+            now: ProcessInfo.processInfo.systemUptime,
+            originScheme: origin.protocol, originHost: origin.host, originPort: origin.port,
+            pageURL: webView.url
+        )
+        let activation: String
+        switch click.verdict(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
+                             listedOrigins: isMarkdownRenderer ? [] : PanelLinkOriginSettings.listedOrigins()) {
+        case .refused(let reason):
             if policy.trusted { showNotice(.activation) }
             Self.log(target: href, origin: source, activation: "refused", result: reason)
             return
-        }
-        guard let kind else { return } // The policy above requires a recognized kind.
-        let activation = "native_\(kind.rawValue)"
-        guard admitsLink(pageURL: webView.url, originScheme: origin.protocol, originHost: origin.host) else {
+        case .originRefused(let kind):
             showNotice(.localOnly)
-            Self.log(target: href, origin: source, activation: activation, result: "origin_refused")
+            Self.log(target: href, origin: source, activation: "native_\(kind.rawValue)", result: "origin_refused")
             return
+        case .admitted(let kind):
+            activation = "native_\(kind.rawValue)"
         }
         guard let target = PanelLinkTarget(href) else {
             showNotice(.invalid)
@@ -242,10 +408,22 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
 
     /// Whether the page now in this web view may open a panel link: the
     /// bundled markdown renderer's own page (unless it shows a linked
-    /// machine's file), or a local file or localhost page.
-    func admitsLink(pageURL: URL?, originScheme: String, originHost: String) -> Bool {
-        if isMarkdownRenderer { return !refusesPanelLinks && pageURL == MarkdownAssetPolicy.entryURL }
-        return PanelLinkOriginPolicy.allows(scheme: originScheme, host: originHost, isMainFrame: true)
+    /// machine's file), a local file or localhost page, or (C11-735) a page
+    /// of an https origin the operator listed in Settings.
+    func admitsLink(pageURL: URL?, originScheme: String, originHost: String, originPort: Int = 0,
+                    listedOrigins: Set<String> = []) -> Bool {
+        Self.admits(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
+                    pageURL: pageURL, originScheme: originScheme, originHost: originHost, originPort: originPort,
+                    isMainFrame: true, listedOrigins: listedOrigins)
+    }
+
+    nonisolated static func admits(isMarkdownRenderer: Bool, refusesPanelLinks: Bool, pageURL: URL?,
+                                   originScheme: String, originHost: String, originPort: Int,
+                                   isMainFrame: Bool, listedOrigins: Set<String>) -> Bool {
+        if isMarkdownRenderer { return isMainFrame && !refusesPanelLinks && pageURL == MarkdownAssetPolicy.entryURL }
+        return PanelLinkOriginPolicy.allows(scheme: originScheme, host: originHost, isMainFrame: isMainFrame)
+            || PanelLinkOriginPolicy.allowsListed(scheme: originScheme, host: originHost, port: originPort,
+                                                  pageURL: pageURL, isMainFrame: isMainFrame, listed: listedOrigins)
     }
 
     func showNotice(_ notice: PanelLinkNotice) {

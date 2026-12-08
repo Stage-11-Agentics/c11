@@ -161,10 +161,14 @@ final class HCDisconnectedInput: ObservableObject {
     /// C11-710: programmatic writes this policy has handed to a port, ever. With `hasSubmitInFlight`, lets the
     /// mailbox tell whether another writer wrote, or is writing, since it lifted a pause.
     private(set) var submitsStarted: UInt64 = 0
-    /// C11-722: the same count without the mailbox doorbell's own writes, so the doorbell can tell another
-    /// writer's send from its own line and Return.
-    private(set) var submitsStartedByOthers: UInt64 = 0
+    /// C11-722: writes by anyone but the mailbox doorbell that put input out through this policy, ever. A
+    /// write that was refused sent nothing and is not counted. With `hasSubmitInFlightByOthers`, the doorbell
+    /// can tell another writer's input from its own line and Return.
+    private(set) var writesByOthers: UInt64 = 0
+    private var pendingSubmitsByOthers = 0
     var hasSubmitInFlight: Bool { pendingSubmits > 0 }
+    /// Another writer's input is at the port now. Its text may not be on screen yet.
+    var hasSubmitInFlightByOthers: Bool { pendingSubmitsByOthers > 0 }
     private var staged: (attachment: any HCAttachment, display: HCDisplayState)?
     private let clearFault: ClearFault
     /// The owner's current display for the bound port. Display changes reach this
@@ -331,8 +335,14 @@ final class HCDisconnectedInput: ObservableObject {
         guard !isFaulted else { return refuse(.inputFault, from: from) }
         pendingSubmits += 1
         submitsStarted &+= 1
-        if request.source != .mailbox { submitsStartedByOthers &+= 1 }
+        let byOther = request.source != .mailbox
+        if byOther { pendingSubmitsByOthers += 1 }
         let outcome = await attachment.submit(request)
+        if byOther {
+            // One step: a write is in flight until it is counted, and a refused one is neither.
+            pendingSubmitsByOthers -= 1
+            if case .refused = outcome {} else { writesByOthers &+= 1 }
+        }
         // C11-710: the mailbox's own line, whole, with its Return withheld by its own check. The pause latches
         // below as for any cut write; the bar waits while the mailbox undoes its line. Set before the latch
         // publishes its notice, so no frame draws the bar.

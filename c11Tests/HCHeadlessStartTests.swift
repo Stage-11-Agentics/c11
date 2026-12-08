@@ -424,6 +424,41 @@ final class HCHeadlessSendDecisionTests: XCTestCase {
             foreground: HCForeground(name: agent ? "claude" : "zsh", argv: agent ? ["claude"] : ["zsh"]), status: status)
     }
 
+    /// C11-724: "nobody has had anywhere to type" must also mean c11 itself left nothing there. Text c11 wrote
+    /// with no Return after it (an unsubmitted send, a mail line whose Return was held back, a cut write) ends
+    /// the witness until a Return is written.
+    func testTextC11LeftWithoutAReturnEndsTheNobodyHasTypedWitness() {
+        XCTAssertTrue(HCHeadless.launchedUnseen(startedThisRun: true, everHadScreen: false, textLeftUnsubmitted: false))
+        XCTAssertFalse(HCHeadless.launchedUnseen(startedThisRun: true, everHadScreen: false, textLeftUnsubmitted: true))
+        XCTAssertFalse(HCHeadless.launchedUnseen(startedThisRun: false, everHadScreen: false, textLeftUnsubmitted: false))
+        XCTAssertFalse(HCHeadless.launchedUnseen(startedThisRun: true, everHadScreen: true, textLeftUnsubmitted: false))
+
+        func receipt(body: Int, returned: Bool) -> HCWriteReceipt {
+            HCWriteReceipt(operationID: UUID(), attachmentGeneration: 1, bodyBytesWritten: body, returnWritten: returned)
+        }
+        func left(_ before: Bool, _ text: String, _ outcome: HCInputOutcome) -> Bool {
+            HCHeadless.textLeftUnsubmitted(before: before, text: text, outcome: outcome)
+        }
+        XCTAssertTrue(left(false, "half a thought", .written(receipt(body: 14, returned: false))), "an unsubmitted send")
+        XCTAssertFalse(left(false, "run the tests", .written(receipt(body: 13, returned: true))))
+        XCTAssertFalse(left(true, "", .written(receipt(body: 0, returned: true))), "the Return alone ends it")
+        XCTAssertFalse(left(true, "\r", .written(receipt(body: 1, returned: false))), "a Return sent as a key")
+        XCTAssertTrue(left(false, "abc", .uncertain(receipt(body: 2, returned: false))), "a cut write")
+        XCTAssertFalse(left(false, "abc", .refused(.guardRefused)), "a refused write sent nothing")
+        XCTAssertTrue(left(true, "abc", .refused(.guardRefused)))
+        XCTAssertFalse(left(false, "\u{15}", .written(receipt(body: 1, returned: false))), "a clear key carries no text")
+        XCTAssertTrue(left(true, "\u{15}", .written(receipt(body: 1, returned: false))))
+    }
+
+    /// C11-724: the composer reads use part of a send's time. The write that follows waits for its turn only
+    /// as long as leaves it room to finish before the send gives up; with too little left it is not started.
+    func testASendsWriteIsNotStartedWithTooLittleTimeLeftToFinish() {
+        XCTAssertEqual(HCHeadless.sendWriteWaitSeconds(remaining: 5), HCInputReadyQueue.socketWaitSeconds)
+        XCTAssertEqual(HCHeadless.sendWriteWaitSeconds(remaining: 2) ?? -1, 2 - HCHeadless.sendWriteRoomSeconds, accuracy: 0.001)
+        XCTAssertNil(HCHeadless.sendWriteWaitSeconds(remaining: 0.9))
+        XCTAssertNil(HCHeadless.sendWriteWaitSeconds(remaining: -3), "the send has already given up")
+    }
+
     func testWithASurfaceTheScreenGuardIsUnchangedAndWithoutOneHCStatusDecides() {
         XCTAssertEqual(HCHeadless.sendRoute(hasSurface: true, hasHeadlessBridge: false), .screenGuard)
         XCTAssertEqual(HCHeadless.sendRoute(hasSurface: true, hasHeadlessBridge: true), .screenGuard)

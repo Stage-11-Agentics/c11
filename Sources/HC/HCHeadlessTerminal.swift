@@ -126,6 +126,36 @@ enum HCHeadless {
     static let sendComposerReads = 3
     static let sendComposerReadGapNanoseconds: UInt64 = 250_000_000
     static let sendComposerBudgetSeconds: TimeInterval = 1.5
+    /// C11-724: the witness that no draft can be waiting in a terminal whose composer cannot be read. c11
+    /// started it in this run, so nothing was typed before a relaunch; it has never had a screen, so nobody
+    /// has had anywhere to type; and c11 itself has left no text there without a Return.
+    static func launchedUnseen(startedThisRun: Bool, everHadScreen: Bool, textLeftUnsubmitted: Bool) -> Bool {
+        startedThisRun && !everHadScreen && !textLeftUnsubmitted
+    }
+
+    /// Whether c11's own writes have left text in a terminal with no Return after it, once `text` was written
+    /// with `outcome`. A written Return ends it. A refused write sent nothing. A write that was cut may have
+    /// left anything. Keys that carry no text (a clear, an escape) change nothing.
+    static func textLeftUnsubmitted(before: Bool, text: String, outcome: HCInputOutcome) -> Bool {
+        switch outcome {
+        case .refused: return before
+        case .uncertain: return true
+        case .written(let receipt):
+            if receipt.returnWritten { return false }
+            if !text.isEmpty, text.unicodeScalars.allSatisfy({ $0 == "\r" || $0 == "\n" }) { return false }
+            return before || text.unicodeScalars.contains { $0.value >= 0x20 && $0.value != 0x7f }
+        }
+    }
+
+    /// The room a send's write is left to finish in once it has its turn (a paste, then its Return).
+    static let sendWriteRoomSeconds: TimeInterval = 0.75
+
+    /// How long a send's write may wait for its turn at the panel's input with `remaining` seconds before the
+    /// send gives up and cancels it. Nil when too little is left to start a write that could finish whole.
+    static func sendWriteWaitSeconds(remaining: TimeInterval) -> TimeInterval? {
+        let wait = min(HCInputReadyQueue.socketWaitSeconds, remaining - sendWriteRoomSeconds)
+        return wait >= 0.25 ? wait : nil
+    }
 
     /// Whether a send reads the composer first: only for an agent in front (a shell has no composer), only a
     /// composer c11 has a reader for (it sees no draft in any other, with a screen or without), and never

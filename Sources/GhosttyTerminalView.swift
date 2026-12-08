@@ -2916,10 +2916,14 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// Nobody has had anywhere to type a draft into it.
     @MainActor var hcLaunchedUnseen: Bool {
         guard let seam = hcLaunchedUnseenForTesting else {
-            return hcSession?.identity.origin == .fresh && !hasEverHadNativeSurface
+            return HCHeadless.launchedUnseen(startedThisRun: hcSession?.identity.origin == .fresh,
+                everHadScreen: hasEverHadNativeSurface, textLeftUnsubmitted: hcTextLeftUnsubmitted)
         }
         return seam
     }
+    /// C11-724: c11 itself wrote text into this terminal with no Return after it (an unsubmitted send, a mail
+    /// line whose Return was held back, a write that was cut), and has written no Return since.
+    @MainActor private(set) var hcTextLeftUnsubmitted = false
     /// Test seam.
     @MainActor var hcLaunchedUnseenForTesting: Bool?
     /// Collapses redundant `ghostty_surface_set_display_id` traffic. See
@@ -5333,6 +5337,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
                  "pendingBusy=\(hcPendingInput.isBusy) surface=\(surface != nil) lifecycle=\(runtime.lifecycle) everBound=\(!runtime.isAwaitingFirstAttachment)")
         }
         #endif
+        hcTextLeftUnsubmitted = HCHeadless.textLeftUnsubmitted(before: hcTextLeftUnsubmitted, text: text, outcome: outcome)
         return outcome
     }
 

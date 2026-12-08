@@ -290,22 +290,97 @@ final class HCInputAdmissionTests: XCTestCase {
     @MainActor
     private func doorbellRing(freshRing: Bool = true, lineAllowed: Bool = true, returnAllowed: Bool,
                               writer: HCAdmissionReturnWriter, input: HCInputCoordinator)
-        async -> (result: MailboxDoorbellRing.Result, writes: [MailboxDoorbellRing.Write], looks: Int) {
+        async -> (result: MailboxDoorbellRing.Result, writes: [MailboxDoorbellRing.Write], looks: Int, openThroughout: Bool) {
         let panel = panel, key = key
         var writes: [MailboxDoorbellRing.Write] = []
         var looks = 0
-        let result = await MailboxDoorbellRing.run(freshRing: freshRing, MailboxDoorbellRing.Effects(
+        var open = true
+        let result = await MailboxDoorbellRing.run(panelID: panel, freshRing: freshRing, MailboxDoorbellRing.Effects(
             write: { write, needsComposer in
                 writes.append(write)
+                open = open && MailboxDoorbellRing.isOpen(panel)
                 return await input.submit(HCInputRequest(operationID: UUID(), panelID: panel, key: key,
                     attachmentGeneration: 3, source: .mailbox, payload: Data(write.text.utf8),
                     submitReturn: write.submit, screenGuard: { _ in needsComposer ? returnAllowed : lineAllowed }))
             },
-            look: { looks += 1; return returnAllowed },
+            look: { looks += 1; open = open && MailboxDoorbellRing.isOpen(panel); return returnAllowed },
             lookAgain: { true },
-            settle: {},
+            settle: { open = open && MailboxDoorbellRing.isOpen(panel) },
             sleep: { _ in }))
-        return (result, writes, looks)
+        return (result, writes, looks, open)
+    }
+
+    /// C11-713: from before the line is written until its Return is settled, the panel is marked: a send in
+    /// that gap could be joined to the line, so `c11 send` reports busy while the mark stands. A ring that
+    /// ends with its Return written or with no line out clears the mark; one whose Return was withheld keeps
+    /// it until the caller has finished with the line.
+    @MainActor
+    func testAPanelIsMarkedWhileADoorbellLineIsOutAndUnsettled() async {
+        XCTAssertFalse(MailboxDoorbellRing.isOpen(panel))
+        let writer = HCAdmissionReturnWriter()
+        let rung = await doorbellRing(returnAllowed: true, writer: writer,
+                                      input: coordinator(writer, encoder: HCAdmissionDoorbellEncoder()))
+        XCTAssertTrue(rung.openThroughout, "marked for the line, the settle, the look and the Return")
+        XCTAssertFalse(MailboxDoorbellRing.isOpen(panel), "the Return is written: the gap is closed")
+
+        let refusedWriter = HCAdmissionReturnWriter()
+        _ = await doorbellRing(lineAllowed: false, returnAllowed: true, writer: refusedWriter,
+                               input: coordinator(refusedWriter, encoder: HCAdmissionDoorbellEncoder()))
+        XCTAssertFalse(MailboxDoorbellRing.isOpen(panel), "no line went out")
+
+        let withheldWriter = HCAdmissionReturnWriter()
+        let withheld = await doorbellRing(returnAllowed: false, writer: withheldWriter,
+                                          input: coordinator(withheldWriter, encoder: HCAdmissionDoorbellEncoder()))
+        XCTAssertTrue(withheld.result.returnWithheld)
+        XCTAssertTrue(MailboxDoorbellRing.isOpen(panel), "the line is still there, and c11 is about to undo it")
+        MailboxDoorbellRing.settled(panel)
+        XCTAssertFalse(MailboxDoorbellRing.isOpen(panel))
+    }
+
+    /// C11-722: the question asked before the doorbell's Return and before it clears its own line. Input that
+    /// another writer has put out since the line, has at the port, or has queued for it may not be on screen
+    /// yet. From inside c11's own write, which is itself what holds the port, only input already out counts.
+    func testAnotherWritersInputIsSeenBeforeItReachesTheScreen() {
+        func wrote(before: UInt64? = 4, now: UInt64 = 4, inFlight: Bool = false, waiting: Bool = false,
+                   keys: Bool = false, own: Bool = false) -> Bool {
+            MailboxDoorbellRing.othersWrote(countedBefore: before, countedNow: now, inFlight: inFlight,
+                                            waiting: waiting, keyTransaction: keys, duringOwnWrite: own)
+        }
+        XCTAssertFalse(wrote())
+        XCTAssertTrue(wrote(now: 5), "input went out since the line")
+        XCTAssertTrue(wrote(inFlight: true))
+        XCTAssertTrue(wrote(waiting: true))
+        XCTAssertTrue(wrote(keys: true))
+        XCTAssertTrue(wrote(before: nil), "a panel c11 cannot count for")
+        XCTAssertFalse(wrote(inFlight: true, waiting: true, own: true), "c11's own Return is what is at the port")
+        XCTAssertTrue(wrote(now: 5, own: true))
+        XCTAssertTrue(wrote(keys: true, own: true))
+    }
+
+    /// A screen that repainted between the Return's screen read and its byte refuses that write with nothing
+    /// sent. That says nothing about the prompt: the Return is asked for once more, and only once.
+    @MainActor
+    func testAReturnRefusedByARepaintIsAskedForOnceMore() async {
+        for refusals in [1, 2] {
+            var returns = 0
+            var looks = 0
+            let result = await MailboxDoorbellRing.run(panelID: panel, freshRing: true, MailboxDoorbellRing.Effects(
+                write: { write, _ in
+                    let receipt = HCWriteReceipt(operationID: UUID(), attachmentGeneration: 3,
+                        bodyBytesWritten: write.text.utf8.count, returnWritten: write.submit)
+                    guard write.submit else { return .written(receipt) }
+                    returns += 1
+                    return returns <= refusals ? .refused(.screenUnavailable) : .written(receipt)
+                },
+                look: { looks += 1; return true },
+                lookAgain: { false },
+                settle: {},
+                sleep: { _ in }))
+            XCTAssertEqual(looks, 1)
+            XCTAssertEqual(returns, 2, "asked for twice at most")
+            XCTAssertEqual(result.returnWithheld, refusals == 2, "\(refusals) refusals")
+            MailboxDoorbellRing.settled(panel)
+        }
     }
 
     /// C11-713: the doorbell's line and its Return are two writes with the check between them. A check that

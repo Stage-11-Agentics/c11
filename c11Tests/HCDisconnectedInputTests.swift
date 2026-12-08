@@ -26,35 +26,48 @@ final class HCDisconnectedInputTests: XCTestCase {
         XCTAssertTrue(policy.noticeIsOperators)
     }
 
-    /// C11-722: what the doorbell's recovery asks before it clears its own line. Another writer's input handed
-    /// to this panel is counted from the moment it is handed over, and reads as in flight while it is being
-    /// written: its text may not be on screen yet, so no look at the composer can see it. The mailbox's own
-    /// writes are not another writer.
-    func testAnotherWritersInputIsCountedAndSeenInFlightAndTheMailboxsOwnIsNot() async {
+    /// C11-722: what the doorbell asks before its Return and before it clears its own line. Another writer's
+    /// input reads as in flight while it is at the port, and is counted once it has put anything out: its text
+    /// may not be on screen yet, so no look at the composer can see it. A write that was refused sent nothing
+    /// and is not counted (a send refused over c11's own line must not stop c11 clearing that line). The
+    /// mailbox's own writes are not another writer.
+    func testAnotherWritersInputIsSeenInFlightAndCountedOnceWrittenAndTheMailboxsOwnIsNot() async {
         let f = HCReconnectFixture()
         let policy = HCDisconnectedInput(panelID: f.panelID, setAdmission: HCReconnectTestAttachment.setAdmission,
                                          resetFault: { _, _ in true }, changed: { _ in })
         policy.bind(f.attachment, display: f.display(1))
-        let before = policy.submitsStartedByOthers
-        XCTAssertFalse(policy.hasSubmitInFlight)
-        _ = await policy.submit(f.request(source: .mailbox))
-        XCTAssertEqual(policy.submitsStartedByOthers, before, "the doorbell's own line is not another writer")
+        let before = policy.writesByOthers
+        XCTAssertFalse(policy.hasSubmitInFlightByOthers)
 
-        var countedWhileWriting: [UInt64] = []
         var inFlightWhileWriting: [Bool] = []
-        f.attachment.submitHandler = { request in
-            countedWhileWriting.append(policy.submitsStartedByOthers)
-            inFlightWhileWriting.append(policy.hasSubmitInFlight)
-            return .written(HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
-                                           bodyBytesWritten: request.payload.count, returnWritten: request.submitReturn))
+        var outcome: (HCInputRequest) -> HCInputOutcome = { request in
+            .written(HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
+                                    bodyBytesWritten: request.payload.count, returnWritten: request.submitReturn))
         }
+        f.attachment.submitHandler = { request in
+            inFlightWhileWriting.append(policy.hasSubmitInFlightByOthers)
+            return outcome(request)
+        }
+        _ = await policy.submit(f.request(source: .mailbox))
+        XCTAssertEqual(policy.writesByOthers, before, "the doorbell's own line is not another writer")
+        XCTAssertEqual(inFlightWhileWriting, [false], "nor is it another writer in flight")
+
+        inFlightWhileWriting = []
         let others: [HCInputSource] = [.socket, .feed, .textBox]
         for source in others { _ = await policy.submit(f.request(source: source)) }
-        XCTAssertEqual(policy.submitsStartedByOthers, before + UInt64(others.count))
-        XCTAssertEqual(countedWhileWriting, [before + 1, before + 2, before + 3],
-                       "counted before the write begins, not once it has landed")
         XCTAssertEqual(inFlightWhileWriting, [true, true, true])
-        XCTAssertFalse(policy.hasSubmitInFlight, "nothing is in flight once the writes have ended")
+        XCTAssertEqual(policy.writesByOthers, before + UInt64(others.count))
+        XCTAssertFalse(policy.hasSubmitInFlightByOthers, "nothing is in flight once the writes have ended")
+
+        outcome = { _ in .refused(.guardRefused) }
+        _ = await policy.submit(f.request(source: .socket))
+        XCTAssertEqual(policy.writesByOthers, before + UInt64(others.count), "a refused send wrote nothing")
+        outcome = { request in
+            .uncertain(HCWriteReceipt(operationID: request.operationID, attachmentGeneration: 1,
+                                      bodyBytesWritten: 3, returnWritten: false))
+        }
+        _ = await policy.submit(f.request(source: .socket))
+        XCTAssertEqual(policy.writesByOthers, before + UInt64(others.count) + 1, "a cut write put text out")
     }
 
     func testInterruptedCompleteBodyPreservesTransportReceiptAndRequiresNewAttachment() async {

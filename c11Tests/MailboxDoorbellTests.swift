@@ -3667,6 +3667,45 @@ final class MailboxTurnUnknownTests: XCTestCase {
         XCTAssertEqual(MailboxIdleScreen.verdict(region: region(cursor: idle), harness: "grok"), .unread)
     }
 
+    /// A long task list can sit between a working agent's spinner row and its composer, outside the rows the
+    /// composer read takes, and a narrow panel cuts `esc to interrupt` off the last row. Rows that read as idle
+    /// are checked against the foot of the whole screen before the agent is called idle.
+    func testATaskListBetweenTheWorkingRowAndTheComposerIsStillALiveTurn() {
+        let tasks = (1...24).map { "  ⎿  ☐ task \($0)" }
+        let composer = ["────────────────────", "❯ ", "────────────────────", "  ⏵⏵ bypass permissions on (shift+tab"]
+        let working = ["⏺ Bash(make)", "", "✢ Beboppin'… (9m 20s · ↓ 33.4k tokens)"] + tasks + composer + ["", ""]
+        let near = Array(working.suffix(18))
+        XCTAssertEqual(MailboxIdleScreen.verdict(lines: near, complete: true, harness: "claude-code"), .idle,
+                       "the rows around the composer alone do not show the turn")
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: working), .liveTurn)
+        let finished = ["⏺ Done.", "", "✻ Cooked for 9m 20s"] + tasks + composer
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: finished), .idle)
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: nil), .unread, "a screen that could not be read")
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .liveTurn, screen: finished), .liveTurn)
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .unread, screen: finished), .unread)
+        // Only the foot is asked: a working row that has scrolled far up the screen is an old one.
+        let old = ["✢ Beboppin'… (9m 20s)"] + (1...60).map { "line \($0)" } + composer
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: old), .idle)
+    }
+
+    /// The hold keeps the time it began through the rows written between its looks (a ring that started and
+    /// was refused, a busy read), so a hold that flickers still reaches the ceiling. A taken ring or a known
+    /// turn ends it, and a hold for other mail starts afresh.
+    func testAHoldThatFlickersKeepsTheTimeItBegan() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+        var clock = MailboxIdleScreen.holdClock(nil, row: .held, queuedIds: ["a"], now: t0)
+        XCTAssertEqual(clock?.began, t0)
+        clock = MailboxIdleScreen.holdClock(clock, row: .other, queuedIds: ["a"], now: at(100))
+        clock = MailboxIdleScreen.holdClock(clock, row: .held, queuedIds: ["a", "b"], now: at(700))
+        XCTAssertEqual(clock?.began, t0, "the row between the two holds did not restart it")
+        XCTAssertTrue(MailboxIdleScreen.pastCeiling(since: clock?.began, now: at(700)))
+        XCTAssertEqual(clock?.ids, ["a"], "mail that arrived later does not hold the clock open")
+        XCTAssertEqual(MailboxIdleScreen.holdClock(clock, row: .held, queuedIds: ["b"], now: at(800))?.began, at(800),
+                       "the mail the hold began for is gone: a hold for other mail starts afresh")
+        XCTAssertNil(MailboxIdleScreen.holdClock(clock, row: .ended, queuedIds: ["a"], now: at(900)))
+    }
+
     /// A hold that outlasts the ceiling shows a line on the panel: in the mailbox cell's help and label, and
     /// in the drawer. Before it, and for any other hold, there is none.
     func testAHoldPastTheCeilingShowsALineOnThePanel() {

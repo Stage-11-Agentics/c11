@@ -854,6 +854,23 @@ enum MailboxIdleScreen {
         return sawRows ? .idle : .unread
     }
 
+    /// How many rows up from the foot of the screen the second read looks.
+    static let tallFoot = 40
+
+    /// The verdict once the rows around the composer read as idle (`near`), from the foot of the whole screen
+    /// (`screen`, top to bottom; nil when it could not be read). A long task list can sit between an agent's
+    /// working row and its composer, out of the composer read's rows, and a narrow panel cuts `esc to
+    /// interrupt` off the last row. `WaitingCheckScreen.isBusy` reads a 20-row foot, so the 20 rows above it
+    /// are asked too.
+    static func verdict(near: Verdict, screen: [String]?) -> Verdict {
+        guard near == .idle else { return near }
+        guard var screen else { return .unread }
+        while let last = screen.last, last.allSatisfy(\.isWhitespace) { screen.removeLast() }
+        let foot = Array(screen.suffix(tallFoot))
+        let upper = Array(foot.dropLast(tallFoot / 2))
+        return showsLiveTurn(foot) || (!upper.isEmpty && showsLiveTurn(upper)) ? .liveTurn : .idle
+    }
+
     /// Each row's text. Nil when a row or cell points outside the capture.
     static func rowTexts(rows: [PromptRegionRow], cells: [PromptRegionCell], text: Data) -> [String]? {
         let bytes = [UInt8](text)
@@ -871,6 +888,39 @@ enum MailboxIdleScreen {
             lines.append(line)
         }
         return lines
+    }
+
+    /// When a panel's turn-unknown hold began, and the mail it began for.
+    struct HoldClock: Equatable {
+        var began: Date
+        var ids: Set<String>
+    }
+
+    /// What one row written for a panel's waiting mail says about that hold.
+    enum HoldRow: Equatable {
+        /// Held again as turn-unknown.
+        case held
+        /// A ring was taken, or the turn is known again: the hold is over.
+        case ended
+        /// Anything else (a ring that started and was then refused, a busy read, the operator typing). The
+        /// hold may resume at the next look, so its clock keeps running.
+        case other
+    }
+
+    /// The hold's clock after one more row. A hold that flickers through other rows keeps the time it began,
+    /// so the panel's line still comes up at the ceiling. A hold for mail that has all gone starts afresh.
+    static func holdClock(_ clock: HoldClock?, row: HoldRow, queuedIds: [String], now: Date) -> HoldClock? {
+        switch row {
+        case .ended: return nil
+        case .other: return clock
+        case .held:
+            let queued = Set(queuedIds)
+            if let clock {
+                let still = clock.ids.intersection(queued)
+                if !still.isEmpty { return HoldClock(began: clock.began, ids: still) }
+            }
+            return HoldClock(began: now, ids: queued)
+        }
     }
 
     /// Whether a turn-unknown hold that began at `since` has outlasted the ceiling.
@@ -1034,8 +1084,41 @@ enum MailboxDoorbellRing {
         var returnWithheld = false
     }
 
+    /// How long the Return waits for its turn at the panel's input. Another writer's input that is about to
+    /// be refused can be ahead of it for a moment; without a wait the Return would be refused in its place.
+    static let returnWaitSeconds: TimeInterval = 1.5
+
+    /// Panels with a doorbell line out and unsettled: from before the line is written until its Return has
+    /// been written or refused, or, when the Return was withheld, until the caller has finished with the line
+    /// (`settled`). `c11 send` reports busy for such a panel: text sent in that gap would be joined to the
+    /// line, or submitted by its Return.
+    /// C11-722: whether another writer's input has gone to the panel since c11 wrote its line, or is on its
+    /// way. `countedBefore` is the panel's count of other writers' writes before the line (nil when c11 could
+    /// not count: the panel is then not c11's to type into); `inFlight` and `waiting` are another writer's
+    /// input at the panel's input port or queued for it. Asked from inside c11's own write (`duringOwnWrite`),
+    /// which holds the port, only what has already gone out counts: what queues behind goes out after c11's
+    /// bytes, and c11's own write is itself what is at the port.
+    static func othersWrote(countedBefore: UInt64?, countedNow: UInt64, inFlight: Bool, waiting: Bool,
+                            keyTransaction: Bool, duringOwnWrite: Bool) -> Bool {
+        guard let countedBefore else { return true }
+        if countedNow != countedBefore || keyTransaction { return true }
+        return !duringOwnWrite && (inFlight || waiting)
+    }
+
+    @MainActor private static var open: Set<UUID> = []
+    @MainActor static func isOpen(_ panelID: UUID) -> Bool { open.contains(panelID) }
+    @MainActor static func settled(_ panelID: UUID) { open.remove(panelID) }
+
     @MainActor
-    static func run(freshRing: Bool, _ effects: Effects) async -> Result {
+    static func run(panelID: UUID, freshRing: Bool, _ effects: Effects) async -> Result {
+        open.insert(panelID)
+        let result = await sequence(freshRing: freshRing, effects)
+        if !result.returnWithheld { open.remove(panelID) }
+        return result
+    }
+
+    @MainActor
+    private static func sequence(freshRing: Bool, _ effects: Effects) async -> Result {
         var result = Result()
         if freshRing { result.line = await effects.write(line, false) }
         var lineWritten = !freshRing
@@ -1058,6 +1141,9 @@ enum MailboxDoorbellRing {
             return result
         }
         result.submit = await effects.write(bareReturn, true)
+        // A repaint between the screen read and the byte refuses the write with nothing sent. That says
+        // nothing about the prompt, so the Return is asked for once more.
+        if case .refused(.screenUnavailable)? = result.submit { result.submit = await effects.write(bareReturn, true) }
         // Refused before any byte, by that check or by the panel's input: the line is there with no Return.
         if freshRing, case .refused? = result.submit { result.returnWithheld = true }
         return result

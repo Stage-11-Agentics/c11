@@ -604,8 +604,10 @@ final class HCNativePasteEncoder: HCInputEncoder, @unchecked Sendable {
                     // line's burst and read the composer. With no body there is nothing more to wait for, so its
                     // screen check and its byte stay together. Every other source keeps its delay.
                     let bare = capture.body.isEmpty && request.source == .mailbox
-                    frames.append(.submitReturnAfter(capture.submit,
-                        delayNanoseconds: bare ? 0 : returnDelayNanoseconds(request.source)))
+                    // Asked for either way: a debug build's one-shot hold for this panel is used up by this
+                    // Return, not left for the next writer.
+                    let delay = returnDelayNanoseconds(request.source)
+                    frames.append(.submitReturnAfter(capture.submit, delayNanoseconds: bare ? 0 : delay))
                 }
                 return .success(frames)
             case .keys(let events):

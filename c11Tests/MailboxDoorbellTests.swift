@@ -33,11 +33,13 @@ final class MailboxDoorbellTests: XCTestCase {
     }
 
     /// The screen shows an empty composer whenever the ring asks for it.
-    private func emptyScreen(_ captures: Box<[Bool]>) -> (Bool) -> MailboxDoorbell.Input {
+    private func emptyScreen(_ captures: Box<[Bool]>,
+                             idle: MailboxIdleScreen.Verdict = .idle) -> (Bool) -> MailboxDoorbell.Input {
         { capture in
             captures.value.append(capture)
             var input = MailboxDoorbell.Input()
             input.prompt = capture ? .empty : nil
+            input.idleScreen = capture ? idle : nil
             return input
         }
     }
@@ -525,9 +527,10 @@ final class MailboxDoorbellTests: XCTestCase {
     }
 
     /// A working edge with no journal turn behind it holds the mail until the
-    /// decay deadline, reports that deadline for the recheck, and rings once
-    /// it has passed.
-    func testUnsupportedWorkingHoldsUntilTheDecayThenRings() {
+    /// decay deadline and reports that deadline for the recheck. Past it the
+    /// turn is unknown, and (C11-712) an empty composer is not enough: a
+    /// working Claude Code or Codex shows one. Only a screen read as idle rings.
+    func testUnsupportedWorkingHoldsUntilTheDecayThenRingsOnlyAnIdleScreen() {
         let state = MailboxStdinBufferStore()
         let surface = UUID()
         state.buffer.noteAgentTurn(surfaceId: surface, atPrompt: false, at: Date(timeIntervalSince1970: 10))
@@ -545,6 +548,22 @@ final class MailboxDoorbellTests: XCTestCase {
         XCTAssertNil(MailboxStdinDelivery.heldUntil(state: state, surfaceId: surface,
                                                     gate: gateAt(70, journalTurnOpen: true)))
 
+        // Two minutes on, the turn is still running and nothing reported it. The composer is empty, and the
+        // rows around it show the spinner, or cannot say: the line is not typed.
+        for screen in [MailboxIdleScreen.Verdict.liveTurn, .unread] {
+            var noted: [MailboxDoorbell.Arrival] = []
+            let working = MailboxStdinDelivery.deliver(
+                state: state, surfaceId: surface, entry: entry(id: "mid-turn-\(screen.rawValue)"), gate: gateAt(130),
+                logEvicted: { _ in }, ringInput: emptyScreen(captures, idle: screen),
+                noteRing: { _, effect in noted.append(effect) },
+                noteHeldUntil: { held.append($0) }
+            )
+            guard case .buffered = working else { return XCTFail("expected the mail to wait, got \(working)") }
+            XCTAssertEqual(noted, [.keep(reason: MailboxIdleScreen.hold)], "\(screen)")
+        }
+        XCTAssertEqual(Array(captures.value.suffix(2)), [false, true], "the screen is read; it is what decides")
+
+        // The same panel once its screen shows it idle at an empty prompt.
         let late = MailboxStdinDelivery.deliver(
             state: state, surfaceId: surface, entry: entry(id: "late"), gate: gateAt(130),
             logEvicted: { _ in }, ringInput: emptyScreen(captures),
@@ -3088,35 +3107,29 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
 
     @MainActor
     private final class Panel {
-        var paused = true
         var composer: Recovery.Composer = .line
         /// What the next looks read before the composer's truth (a busy read, then the screen).
         var readings: [Recovery.Composer] = []
         var sameTarget = true
         var owns = true
         var untouched = true
-        var screenComes = true
-        var resumeAllowed = true
         var canPress = true
         var clearWorks = true
         /// What the composer holds once the clear key has gone out, when someone types right after it.
         var typedAfterClear: Recovery.Composer?
         /// What the looks after the clear key read first (a look that lands mid-redraw).
         var afterKeyReadings: [Recovery.Composer] = []
-        /// Another writer's send went into the panel, or is going in, since the pause lifted.
+        /// Another writer's send went to the panel, is going in, or is waiting to, since c11 wrote its line.
         var othersWrote = false
+        /// Runs after each look, before anything else: a send that arrives just then.
+        var afterLook: (() -> Void)?
         /// Every effect in the order it ran.
         var events: [String] = []
         var keys: [String] = []
         var looks = 0
-        var resumes = 0
-        var pausedAgain = 0
-        /// Runs once the pause has lifted, before the next look.
-        var afterResume: (() -> Void)?
 
         var effects: Recovery.Effects {
             Recovery.Effects(
-                freshScreen: { self.screenComes },
                 look: {
                     self.looks += 1
                     self.events.append("look")
@@ -3126,85 +3139,70 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
                     } else {
                         composer = self.readings.isEmpty ? self.composer : self.readings.removeFirst()
                     }
+                    self.afterLook?()
                     return Recovery.Look(sameTarget: self.sameTarget, agentOwnsTerminal: self.owns,
                                          operatorUntouched: self.untouched, composer: composer)
                 },
-                resume: {
-                    self.resumes += 1
-                    self.events.append("resume")
-                    guard self.resumeAllowed else { return false }
-                    self.paused = false
-                    self.afterResume?()
-                    return true
-                },
                 pressClear: {
-                    // A paused panel drops keys; so does one with no terminal.
-                    guard self.canPress, !self.paused else { return false }
+                    guard self.canPress else { return false }
                     self.events.append("press")
                     self.keys.append(Recovery.clearKey)
                     if self.clearWorks { self.composer = self.typedAfterClear ?? .empty }
                     return true
                 },
-                pauseAgain: { self.pausedAgain += 1; self.paused = true },
-                othersWrote: { self.othersWrote },
+                othersWrote: {
+                    self.events.append("others")
+                    return self.othersWrote
+                },
                 sleep: { [weak self] _ in await MainActor.run { self?.events.append("sleep") } })
         }
     }
 
-    private func withheld(_ cause: String? = "prompt_changed", body: Int = 56, returnWritten: Bool = false) -> HCWriteReceipt {
-        HCWriteReceipt(operationID: UUID(), attachmentGeneration: 3, bodyBytesWritten: body,
-                       returnWritten: returnWritten, returnWithheld: cause)
+    private func receipt(body: Int, returned: Bool) -> HCWriteReceipt {
+        HCWriteReceipt(operationID: UUID(), attachmentGeneration: 1, bodyBytesWritten: body, returnWritten: returned)
     }
 
-    /// The whole recovery: the composer reads as exactly the line, the pause lifts, one Ctrl+U clears the line,
-    /// a look confirms it. No Return exists anywhere in the sequence.
-    func testALineWhoseReturnWasWithheldIsClearedAndThePauseLifted() async {
+    /// The whole recovery: the composer reads as exactly the line, one Ctrl+U clears it, two looks confirm it.
+    /// No Return exists anywhere in the sequence, and nothing is paused or lifted (C11-713).
+    func testALineWhoseReturnWasWithheldIsCleared() async {
         let panel = Panel()
         let outcome = await Recovery.run(panel.effects)
         XCTAssertEqual(outcome, .recovered)
-        XCTAssertFalse(panel.paused, "the panel takes input again")
         XCTAssertEqual(panel.keys, ["ctrl+u"], "one clear key, and never a Return")
         XCTAssertEqual(panel.composer, .empty)
-        XCTAssertEqual(panel.resumes, 1)
-        XCTAssertEqual(panel.pausedAgain, 0)
-        // The key follows the look that read the line with nothing between them: no wait, no other effect.
-        let press = panel.events.firstIndex(of: "press")!
-        XCTAssertEqual(panel.events[press - 1], "look")
-        XCTAssertEqual(Array(panel.events.prefix(press + 1)), ["look", "resume", "look", "press"])
+        // The key follows the look that read the line and the check for other writers, with no wait between.
+        XCTAssertEqual(Array(panel.events.prefix(3)), ["look", "others", "press"])
         // One empty look is not the proof: a look can land while the agent redraws its composer.
-        XCTAssertEqual(panel.events.filter { $0 == "look" }.count, 4, "two looks before the key, two empty looks after")
+        XCTAssertEqual(panel.looks, 3, "one look before the key, two empty looks after")
 
         // A busy read just before the key is taken again, and the key still follows a look directly.
         let busy = Panel()
-        busy.afterResume = { busy.readings = [.unread] }
+        busy.readings = [.unread]
         let again = await Recovery.run(busy.effects)
         XCTAssertEqual(again, .recovered)
-        let pressed = busy.events.firstIndex(of: "press")!
-        XCTAssertEqual(Array(busy.events[(pressed - 3)...pressed]), ["look", "sleep", "look", "press"])
+        XCTAssertEqual(Array(busy.events.prefix(5)), ["look", "sleep", "look", "others", "press"])
 
         // An empty look followed by the line again was a look mid-redraw: the clear is not confirmed.
         let torn = Panel()
         torn.clearWorks = false
         torn.afterKeyReadings = [.empty]
         let unconfirmed = await Recovery.run(torn.effects)
-        XCTAssertEqual(unconfirmed, .pausedAgain(.clearUnconfirmed))
-        XCTAssertTrue(torn.paused)
+        XCTAssertEqual(unconfirmed, .kept(.clearUnconfirmed))
+        XCTAssertEqual(torn.keys, ["ctrl+u"], "the key is pressed once, never again")
     }
 
-    /// Someone else's text is never touched: any composer that is not exactly the line keeps the pause, with no
-    /// key typed and the pause never lifted.
-    func testADraftADialogOrAMissingLineKeepsThePauseAndTypesNothing() async {
-        let cases: [(Recovery.Composer, Recovery.Stop)] = [
-            (.other, .lineChanged), (.dialog, .dialog), (.empty, .lineGone),
+    /// Someone else's text is never touched: any composer that is not exactly the line gets no key.
+    func testADraftADialogOrAMissingLineTypesNothing() async {
+        let cases: [(Recovery.Composer, Recovery.Stop, Int)] = [
+            (.other, .lineChanged, 1), (.dialog, .dialog, 1), (.empty, .lineGone, Recovery.looks),
         ]
-        for (composer, stop) in cases {
+        for (composer, stop, looks) in cases {
             let panel = Panel()
             panel.composer = composer
             let outcome = await Recovery.run(panel.effects)
             XCTAssertEqual(outcome, .kept(stop), "\(composer)")
-            XCTAssertTrue(panel.paused, "\(composer)")
             XCTAssertEqual(panel.keys, [], "\(composer)")
-            XCTAssertEqual(panel.resumes, 0, "the pause is not touched before the line is read: \(composer)")
+            XCTAssertEqual(panel.looks, looks, "\(composer)")
         }
         // The line plus one character an operator typed is other text, not the line.
         XCTAssertEqual(Recovery.composer(state: .draft, text: MailboxDoorbell.text + "x"), .other)
@@ -3222,8 +3220,8 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(Recovery.composer(state: nil, text: nil), .unread)
     }
 
-    /// A screen that cannot be read is not the line. One busy read is taken again; three keep the pause.
-    func testAnUnreadableScreenIsReadAgainAndThenKeepsThePause() async {
+    /// A screen that cannot be read is not the line. One busy read is taken again; three type nothing.
+    func testAnUnreadableScreenIsReadAgainAndThenTypesNothing() async {
         let busyOnce = Panel()
         busyOnce.readings = [.unread]
         let recovered = await Recovery.run(busyOnce.effects)
@@ -3235,7 +3233,6 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(outcome, .kept(.screenUnread))
         XCTAssertEqual(busy.looks, Recovery.looks)
         XCTAssertEqual(busy.keys, [])
-        XCTAssertTrue(busy.paused)
 
         // A line that lands a moment late is read again too.
         let late = Panel()
@@ -3245,8 +3242,8 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
     }
 
     /// The operator's keys, a click, text in the text box, a panel that is no longer the one rung, or an agent
-    /// that left the foreground: each keeps the pause, whatever the composer reads.
-    func testTheOperatorsInputOrAChangedTargetKeepsThePause() async {
+    /// that left the foreground: nothing is typed, whatever the composer reads.
+    func testTheOperatorsInputOrAChangedTargetTypesNothing() async {
         let edits: [((Panel) -> Void, Recovery.Stop)] = [
             ({ $0.untouched = false }, .operatorInput),
             ({ $0.sameTarget = false }, .targetChanged),
@@ -3258,115 +3255,82 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
             let outcome = await Recovery.run(panel.effects)
             XCTAssertEqual(outcome, .kept(stop))
             XCTAssertEqual(panel.keys, [])
-            XCTAssertTrue(panel.paused)
             XCTAssertEqual(panel.looks, 1, "nothing a later look could change")
         }
-    }
-
-    /// The composer is read again, with the operator's stamps, in the same step as the key. If it changed while
-    /// the pause was lifting, with nobody else writing, no key is typed and the panel is paused again.
-    func testAComposerThatChangedWhileThePauseLiftedGetsNoKeyAndIsPausedAgain() async {
-        let typed = Panel()
-        typed.afterResume = { typed.composer = .other }
-        let outcome = await Recovery.run(typed.effects)
-        XCTAssertEqual(outcome, .pausedAgain(.lineChanged))
-        XCTAssertEqual(typed.keys, [])
-        XCTAssertTrue(typed.paused)
-        XCTAssertEqual(typed.pausedAgain, 1)
-
         // No terminal to press the key in.
         let gone = Panel()
         gone.canPress = false
-        let third = await Recovery.run(gone.effects)
-        XCTAssertEqual(third, .pausedAgain(.clearRefused))
-        XCTAssertTrue(gone.paused)
+        let refused = await Recovery.run(gone.effects)
+        XCTAssertEqual(refused, .kept(.clearRefused))
     }
 
-    /// Once the pause is lifted, other input is admitted again. If the operator touched the panel, or another
-    /// writer's send was written or is going out, pausing again would cut that input partway, where a pause
-    /// that had stood would have refused it whole. c11 then types nothing and leaves the port open.
-    func testTheRecoveryNeverPausesOverSomeoneElsesInput() async {
-        // The operator typed while the pause was lifting: no key over their text, and no pause over it.
-        let touched = Panel()
-        touched.afterResume = { touched.untouched = false }
-        let operators = await Recovery.run(touched.effects)
-        XCTAssertEqual(operators, .overtaken)
-        XCTAssertEqual(touched.keys, [])
-        XCTAssertFalse(touched.paused)
-        XCTAssertEqual(touched.pausedAgain, 0)
-
-        // Another writer's transaction is under way when the key is due: it is not typed into, nor paused.
-        let busy = Panel()
-        busy.canPress = false
-        busy.othersWrote = true
-        let underWay = await Recovery.run(busy.effects)
-        XCTAssertEqual(underWay, .overtaken)
-        XCTAssertEqual(busy.keys, [])
-        XCTAssertEqual(busy.pausedAgain, 0)
-
-        // The composer changed under another writer's send before the key.
+    /// C11-722: a send another writer handed to the port, or that is waiting for it, may not be on screen when
+    /// the look reads exactly c11's line. The clear key would wipe that text before its own Return. With any
+    /// such write since c11's line, the key is never pressed.
+    func testASendThatHasNotReachedTheScreenIsNeverCleared() async {
+        // The composer still reads as exactly the line; the other write is known only by its count.
         let sent = Panel()
-        sent.afterResume = { sent.composer = .other; sent.othersWrote = true }
-        let before = await Recovery.run(sent.effects)
-        XCTAssertEqual(before, .overtaken)
-        XCTAssertEqual(sent.pausedAgain, 0)
+        sent.othersWrote = true
+        let outcome = await Recovery.run(sent.effects)
+        XCTAssertEqual(outcome, .kept(.otherWriter))
+        XCTAssertEqual(sent.keys, [], "their text is not c11's to clear")
+        XCTAssertEqual(sent.events, ["look", "others"], "asked in the same step as the look, and nothing after it")
 
-        // The key went out, and a send got in during the looks that follow: an unreadable look there is the
-        // other writer's redraw, not a reason to cut their write.
-        let during = Panel()
-        during.typedAfterClear = .unread
-        during.afterResume = { during.othersWrote = true }
-        let after = await Recovery.run(during.effects)
-        XCTAssertEqual(after, .overtaken)
-        XCTAssertEqual(during.keys, ["ctrl+u"])
-        XCTAssertFalse(during.paused)
-        XCTAssertEqual(during.pausedAgain, 0)
+        // It arrives between the look and the key: the check is after the look, so it is still caught.
+        let racing = Panel()
+        racing.afterLook = { racing.othersWrote = true }
+        let raced = await Recovery.run(racing.effects)
+        XCTAssertEqual(raced, .kept(.otherWriter))
+        XCTAssertEqual(racing.keys, [])
 
-        // With nobody else in the panel the same looks pause it again, as before.
-        let alone = Panel()
-        alone.typedAfterClear = .unread
-        let paused = await Recovery.run(alone.effects)
-        XCTAssertEqual(paused, .pausedAgain(.clearUnconfirmed))
-        XCTAssertEqual(alone.pausedAgain, 1)
+        // Nothing typed, so it does not count toward the limit, and the line stays marked.
+        var ledger = MailboxDoorbell.Ledger()
+        ledger.strandedPending = true
+        ledger.withheldLine = true
+        Recovery.record(outcome, in: &ledger)
+        XCTAssertEqual(ledger.withheldRecoveries, 0)
+        XCTAssertTrue(ledger.strandedPending && ledger.withheldLine)
     }
 
-    /// The pause stays lifted only once a look reads the composer empty. A line that is still there after the
-    /// key, or a screen that cannot be read, is not a clear c11 can vouch for: the panel is paused again.
-    func testAClearThatNoLookConfirmsPausesThePanelAgain() async {
+    /// The clear is vouched for only once two looks read the composer empty. A line that is still there after
+    /// the key, or a screen that cannot be read, leaves the line marked; the key is not pressed again.
+    func testAClearThatNoLookConfirmsLeavesTheLineMarked() async {
         let panel = Panel()
         panel.clearWorks = false
         let outcome = await Recovery.run(panel.effects)
-        XCTAssertEqual(outcome, .pausedAgain(.clearUnconfirmed))
+        XCTAssertEqual(outcome, .kept(.clearUnconfirmed))
         XCTAssertEqual(panel.keys, ["ctrl+u"], "the key is pressed once, never again")
-        XCTAssertTrue(panel.paused)
-        XCTAssertEqual(panel.looks, 2 + Recovery.confirmLooks)
+        XCTAssertEqual(panel.looks, 1 + Recovery.confirmLooks)
 
         let dark = Panel()
         dark.typedAfterClear = .unread
         let unread = await Recovery.run(dark.effects)
-        XCTAssertEqual(unread, .pausedAgain(.clearUnconfirmed))
-        XCTAssertTrue(dark.paused)
+        XCTAssertEqual(unread, .kept(.clearUnconfirmed))
     }
 
-    /// Once the pause is lifted, an agent's send or the operator's keys go through again. Text that appears
-    /// after the clear key is theirs: c11 does not pause over input it did not make, and it presses nothing more.
-    func testSomeoneTypingAfterTheClearIsNotPausedOver() async {
+    /// Text that appears after the clear key is someone else's: c11 presses nothing more.
+    func testSomeoneTypingAfterTheClearIsLeftAlone() async {
         for theirs in [Recovery.Composer.other, .dialog] {
             let panel = Panel()
             panel.typedAfterClear = theirs
             let outcome = await Recovery.run(panel.effects)
             XCTAssertEqual(outcome, .overtaken, "\(theirs)")
-            XCTAssertFalse(panel.paused, "their input is not cut: \(theirs)")
-            XCTAssertEqual(panel.pausedAgain, 0)
             XCTAssertEqual(panel.keys, ["ctrl+u"])
         }
+        // A send that got in during the looks after the key: an unreadable look there is their redraw.
+        let during = Panel()
+        during.typedAfterClear = .unread
+        during.afterLook = { if !during.keys.isEmpty { during.othersWrote = true } }
+        let after = await Recovery.run(during.effects)
+        XCTAssertEqual(after, .overtaken)
+        XCTAssertEqual(during.keys, ["ctrl+u"])
     }
 
-    /// The withheld Return is never sent late. A cut line that is still in the composer when the pause lifts
-    /// (the recovery stopped and the operator pressed Retry, a composer whose clear key is not proven, the
-    /// limit) is exactly the line the stranded look submits. Marked, it holds like a draft in every look: in
-    /// the idle period that rang, at the 5-minute re-ring, and after a turn edge.
-    func testACutLineNeverGetsItsReturnFromALaterLook() {
+    /// The withheld Return is never sent late. A line whose Return was withheld and that is still in the
+    /// composer (a composer whose clear key is not proven, the limit, a clear no look confirmed) is exactly
+    /// the line the stranded look submits. Marked, it holds like a draft in every look: in the idle period
+    /// that rang, at the 5-minute re-ring, and after a turn edge.
+    func testAWithheldLineNeverGetsItsReturnFromALaterLook() {
         var input = MailboxDoorbell.Input()
         input.unreadIds = ["a"]
         input.prompt = .draft
@@ -3396,28 +3360,28 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         emptied.prompt = .empty
         emptied.withheldLine = true
         XCTAssertEqual(MailboxDoorbell.decide(emptied), .ring)
+    }
 
-        // What sets and ends the mark is how a ring's write ended, never one read of the screen.
-        func receipt(body: Int, returned: Bool, withheld: String? = nil) -> HCWriteReceipt {
-            HCWriteReceipt(operationID: UUID(), attachmentGeneration: 1, bodyBytesWritten: body,
-                           returnWritten: returned, returnWithheld: withheld)
+    /// C11-713: the line and its Return are two writes. What sets and ends the mark is how those writes ended,
+    /// never one read of the screen.
+    func testTheMarkFollowsTheLinesWriteAndItsReturnsWrite() {
+        func after(_ before: Bool, fresh: Bool = true, line: HCInputOutcome?, submit: HCInputOutcome? = nil) -> Bool {
+            MailboxDoorbellSequence.withheldLineAfterRing(before: before, freshRing: fresh, line: line, submit: submit)
         }
-        func after(_ before: Bool, fresh: Bool = true, _ outcome: HCInputOutcome) -> Bool {
-            MailboxDoorbellSequence.withheldLineAfterRing(before: before, freshRing: fresh, outcome: outcome)
-        }
-        XCTAssertTrue(after(false, .uncertain(receipt(body: 56, returned: false, withheld: "prompt_changed"))),
-                      "the Return was withheld")
-        XCTAssertTrue(after(false, .uncertain(receipt(body: 20, returned: false))), "the write was interrupted mid-line")
-        XCTAssertFalse(after(false, .uncertain(receipt(body: 0, returned: false))), "no byte of a line went out")
-        XCTAssertFalse(after(false, .refused(.guardRefused)))
-        // An older cut line may still be there when a ring writes nothing.
-        XCTAssertTrue(after(true, .refused(.guardRefused)))
-        XCTAssertTrue(after(true, .uncertain(receipt(body: 0, returned: false))))
+        let line = HCInputOutcome.written(receipt(body: 44, returned: false))
+        XCTAssertTrue(after(false, line: line), "the line went out and its Return was never asked for")
+        XCTAssertTrue(after(false, line: line, submit: .refused(.guardRefused)), "the Return's own check refused it")
+        XCTAssertTrue(after(false, line: line, submit: .uncertain(receipt(body: 0, returned: false))))
+        XCTAssertTrue(after(false, line: .uncertain(receipt(body: 20, returned: false))), "interrupted mid-line")
+        XCTAssertFalse(after(false, line: .uncertain(receipt(body: 0, returned: false))), "no byte of a line went out")
+        XCTAssertFalse(after(false, line: .refused(.guardRefused)))
+        // An older withheld line may still be there when a ring writes nothing.
+        XCTAssertTrue(after(true, line: .refused(.guardRefused)))
         // A fresh ring whose Return was written read the composer empty first: no older line is left.
-        XCTAssertFalse(after(true, .written(receipt(body: 56, returned: true))))
+        XCTAssertFalse(after(true, line: line, submit: .written(receipt(body: 0, returned: true))))
         // A Return pressed on a stranded line is not a fresh ring and changes nothing.
-        XCTAssertTrue(after(true, fresh: false, .written(receipt(body: 0, returned: true))))
-        XCTAssertFalse(after(false, fresh: false, .uncertain(receipt(body: 56, returned: false))))
+        XCTAssertTrue(after(true, fresh: false, line: nil, submit: .written(receipt(body: 0, returned: true))))
+        XCTAssertFalse(after(false, fresh: false, line: nil, submit: .refused(.guardRefused)))
         // A submitted ring ends it too.
         var ledger = MailboxDoorbell.Ledger()
         ledger.withheldLine = true
@@ -3425,8 +3389,7 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertFalse(ledger.withheldLine)
     }
 
-    /// A no that another look cannot change is not asked again: the Return check does not hold the operator's
-    /// own keys behind it for the remaining looks.
+    /// A no that another look cannot change is not asked again.
     func testOnlyANoALookCouldChangeIsWorthAnotherLook() {
         let note = MailboxDoorbellCheckNote()
         for why in ["read_busy", "screen_unread", "line_not_shown"] {
@@ -3434,7 +3397,7 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
             XCTAssertTrue(note.worthAnotherLook, why)
         }
         for why in ["operator_input", "target_changed", "not_foreground", "dialog", "composer_changed", "turn_open",
-                    "interruption_settling", "debug_refusal"] {
+                    "interruption_settling", "debug_refusal", "turn_working", MailboxIdleScreen.hold] {
             note.why = why
             XCTAssertFalse(note.worthAnotherLook, why)
         }
@@ -3442,61 +3405,34 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertFalse(note.worthAnotherLook)
     }
 
-    /// A screen that never settles after the pause, or a reset that refuses, leaves the pause exactly as any
-    /// cut write leaves it.
-    func testNoFreshScreenOrARefusedResetKeepsThePause() async {
-        let dark = Panel()
-        dark.screenComes = false
-        let first = await Recovery.run(dark.effects)
-        XCTAssertEqual(first, .kept(.screenNotSettled))
-        XCTAssertEqual(dark.looks, 0)
-
-        let stuck = Panel()
-        stuck.resumeAllowed = false
-        let second = await Recovery.run(stuck.effects)
-        XCTAssertEqual(second, .kept(.resumeRefused))
-        XCTAssertEqual(stuck.keys, [])
-        XCTAssertTrue(stuck.paused)
-        XCTAssertEqual(stuck.pausedAgain, 0, "it was never lifted")
-    }
-
-    /// Only a fresh ring, whole, with its Return withheld by its own check. A Return on an already stranded
-    /// line and a doorbell write cut some other way keep their pause. (Only the doorbell asks at all: an agent's
-    /// send or the operator's input never reaches the recovery, and the pause policy's test shows their bar.)
-    func testOnlyTheDoorbellsOwnWithheldReturnIsUndone() {
-        func refusal(fresh: Bool = true, receipt: HCWriteReceipt? = nil, harness: String? = "codex",
-                     recoveries: Int = 0) -> Recovery.Stop? {
-            Recovery.refusal(freshRing: fresh, receipt: receipt ?? withheld(), harness: harness, recoveries: recoveries)
-        }
-        XCTAssertNil(refusal())
-        XCTAssertNil(refusal(harness: "claude-code"))
-        XCTAssertNil(refusal(harness: " Codex "))
-        XCTAssertEqual(refusal(fresh: false), .notWithheld, "a Return pressed on a stranded line typed nothing")
-        XCTAssertEqual(refusal(receipt: withheld(nil)), .notWithheld, "cut by a cancel, a closed gate or a lost connection")
-        XCTAssertEqual(refusal(receipt: withheld(body: 0)), .notWithheld)
-        XCTAssertEqual(refusal(receipt: withheld(returnWritten: true)), .notWithheld)
-        // Composers whose clear key is not proven keep the pause.
+    /// Only composers whose clear key is proven are cleared. (Only the doorbell asks at all: an agent's send or
+    /// the operator's input never reaches the recovery.)
+    func testOnlyAComposerWhoseClearKeyIsProvenIsCleared() {
+        XCTAssertNil(Recovery.refusal(harness: "codex", recoveries: 0))
+        XCTAssertNil(Recovery.refusal(harness: "claude-code", recoveries: 0))
+        XCTAssertNil(Recovery.refusal(harness: " Codex ", recoveries: 0))
         for harness in ["grok", "opencode", "pi", "omp", "copilot", ""] {
-            XCTAssertEqual(refusal(harness: harness), .harness, harness)
+            XCTAssertEqual(Recovery.refusal(harness: harness, recoveries: 0), .harness, harness)
         }
-        XCTAssertEqual(refusal(harness: nil), .harness)
+        XCTAssertEqual(Recovery.refusal(harness: nil, recoveries: 0), .harness)
     }
 
-    /// A panel that keeps withholding cannot loop: three recoveries in a row, then the pause stays. A submitted
+    /// A panel that keeps withholding cannot loop: three clears in a row, then the line is left. A submitted
     /// ring is the agent taking a doorbell, and starts the count again.
-    func testThreeRecoveriesInARowThenThePauseStaysUntilARingIsSubmitted() {
+    func testThreeClearsInARowThenTheLineIsLeftUntilARingIsSubmitted() {
         var ledger = MailboxDoorbell.Ledger()
         ledger.strandedPending = true
         ledger.withheldLine = true
         func allowed() -> Recovery.Stop? {
-            Recovery.refusal(freshRing: true, receipt: withheld(), harness: "codex", recoveries: ledger.withheldRecoveries)
+            Recovery.refusal(harness: "codex", recoveries: ledger.withheldRecoveries)
         }
         // Each recovery that pressed the clear key counts, confirmed or not; one that typed nothing does not.
-        let counted: [Recovery.Outcome] = [.recovered, .overtaken, .pausedAgain(.clearUnconfirmed)]
+        let counted: [Recovery.Outcome] = [.recovered, .overtaken, .kept(.clearUnconfirmed)]
         for (done, outcome) in counted.enumerated() {
             XCTAssertNil(allowed(), "recovery \(done + 1)")
             Recovery.record(.kept(.screenUnread), in: &ledger)
-            Recovery.record(.pausedAgain(.lineChanged), in: &ledger)
+            Recovery.record(.kept(.lineChanged), in: &ledger)
+            Recovery.record(.kept(.otherWriter), in: &ledger)
             Recovery.record(outcome, in: &ledger)
         }
         XCTAssertEqual(Recovery.limit, 3)
@@ -3507,7 +3443,7 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertNil(allowed())
 
         // Only a confirmed clear ends the stranded belief and the mark.
-        for outcome in [Recovery.Outcome.overtaken, .pausedAgain(.clearUnconfirmed), .kept(.dialog), .pausedAgain(.lineChanged)] {
+        for outcome in [Recovery.Outcome.overtaken, .kept(.clearUnconfirmed), .kept(.dialog), .kept(.lineChanged)] {
             var kept = MailboxDoorbell.Ledger()
             kept.strandedPending = true
             kept.withheldLine = true
@@ -3519,10 +3455,6 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         cleared.withheldLine = true
         Recovery.record(.recovered, in: &cleared)
         XCTAssertFalse(cleared.strandedPending || cleared.withheldLine)
-
-        // The pause policy's bar backstop outlasts the longest recovery, so the bar cannot show just before a
-        // recovery that succeeds.
-        XCTAssertGreaterThan(HCDisconnectedInput.ownWriteHoldBackstopSeconds, Recovery.longestSeconds + 1)
     }
 
     #if DEBUG
@@ -3545,4 +3477,293 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertTrue(refusal.refuses(panelID: other))
     }
     #endif
+}
+
+/// C11-712: c11 never types its doorbell line into an agent whose turn state it does not know, unless the
+/// screen shows that agent idle at an empty prompt.
+final class MailboxTurnUnknownTests: XCTestCase {
+    private func input(prompt: PromptInputState? = .empty, unknown: Bool = true,
+                       idle: MailboxIdleScreen.Verdict? = nil) -> MailboxDoorbell.Input {
+        var input = MailboxDoorbell.Input()
+        input.unreadIds = ["a"]
+        input.prompt = prompt
+        input.turnUnknown = unknown
+        input.idleScreen = idle
+        return input
+    }
+
+    /// The rule. An empty composer alone rings only when a report says the agent is at its prompt.
+    func testAnUnknownTurnRingsOnlyAScreenReadAsIdle() {
+        for prompt in [PromptInputState.empty, .suggestion] {
+            XCTAssertEqual(MailboxDoorbell.decide(input(prompt: prompt, idle: .idle)), .ring, "\(prompt)")
+            for screen in [MailboxIdleScreen.Verdict.liveTurn, .unread, nil] {
+                XCTAssertEqual(MailboxDoorbell.decide(input(prompt: prompt, idle: screen)),
+                               .skip(reason: MailboxIdleScreen.hold), "\(prompt) \(String(describing: screen))")
+            }
+        }
+        // A turn c11 knows is at its prompt needs only the composer, as before: a stale spinner row in the
+        // scrollback above the composer must not hold mail the agent's own report admits.
+        for screen in [MailboxIdleScreen.Verdict.liveTurn, .unread, .idle, nil] {
+            XCTAssertEqual(MailboxDoorbell.decide(input(unknown: false, idle: screen)), .ring)
+        }
+        // The composer's own holds come first and keep their names.
+        XCTAssertEqual(MailboxDoorbell.decide(input(prompt: .draft, idle: .liveTurn)), .skip(reason: "draft"))
+        XCTAssertEqual(MailboxDoorbell.decide(input(prompt: .dialog, idle: .idle)), .skip(reason: "dialog"))
+        // A native route queues inside the agent and types nothing: the rule is about the typed line.
+        var native = input(prompt: nil, idle: nil)
+        native.nativeRoute = true
+        XCTAssertEqual(MailboxDoorbell.decide(native), .ring)
+    }
+
+    /// The screen is still read when the turn is unknown (the read is what decides), and the hold looks
+    /// again on the held series, since no turn edge may ever come.
+    func testTheHoldReadsTheScreenAndLooksAgain() {
+        XCTAssertTrue(MailboxDoorbell.needsPrompt(input(prompt: nil)))
+        let now = Date(timeIntervalSince1970: 10_000)
+        let first = MailboxDoorbellSequence.plan(decision: .skip(reason: MailboxIdleScreen.hold), attempts: [],
+            now: now, busyExhausted: false, strandedDoorbell: false, epoch: "e", unreadIds: ["a"])
+        XCTAssertEqual(first.arrival, .keep(reason: MailboxIdleScreen.hold))
+        XCTAssertEqual(first.rearm, .after(5))
+        XCTAssertEqual(first.relook, MailboxIdleScreen.hold)
+        var watch = first.draftWatch
+        var gaps: [TimeInterval] = []
+        var clock = now
+        for _ in 0..<14 {
+            let next = MailboxDoorbellSequence.plan(decision: .skip(reason: MailboxIdleScreen.hold), attempts: [],
+                now: clock, busyExhausted: false, strandedDoorbell: false, draftWatch: watch, epoch: "e", unreadIds: ["a"])
+            guard case .after(let gap) = next.rearm else { return XCTFail("the hold stopped looking") }
+            gaps.append(gap)
+            clock = clock.addingTimeInterval(gap)
+            watch = next.draftWatch
+        }
+        XCTAssertEqual(Array(gaps.prefix(3)), [15, 30, 60])
+        XCTAssertEqual(gaps.last, 60, "past ten minutes it still looks once a minute")
+    }
+
+    /// The gate's reader sets the flag: unknown only when no report closes or opens the turn, and never for a
+    /// panel with no screen, which is rung only on hc's own word that its agent is idle.
+    func testTheGateSaysWhenTheTurnIsUnknown() {
+        var plain = MailboxDoorbell.Input()
+        XCTAssertTrue(MailboxStdinDelivery.turnUnknown(.unknown, input: plain))
+        XCTAssertFalse(MailboxStdinDelivery.turnUnknown(.open, input: plain))
+        XCTAssertFalse(MailboxStdinDelivery.turnUnknown(.closed, input: plain))
+        plain.headless = true
+        XCTAssertFalse(MailboxStdinDelivery.turnUnknown(.unknown, input: plain))
+
+        // The last check before any byte re-reads the gate: a ring decided at an open prompt whose turn clock
+        // has since been forgotten (a new agent in front) needs the idle screen too.
+        let state = MailboxStdinBufferStore()
+        let surface = UUID()
+        let gate = MailboxStdinDelivery.Gate(isAgentKind: true, ownsTerminal: true, now: Date(timeIntervalSince1970: 500))
+        XCTAssertEqual(MailboxStdinDelivery.typedDecision(state: state, surfaceId: surface, gate: gate,
+                                                          input: input(unknown: false, idle: .liveTurn)),
+                       .skip(reason: MailboxIdleScreen.hold))
+        XCTAssertEqual(MailboxStdinDelivery.typedDecision(state: state, surfaceId: surface, gate: gate,
+                                                          input: input(unknown: false, idle: .idle)), .ring)
+        state.buffer.noteAgentTurn(surfaceId: surface, atPrompt: true, at: Date(timeIntervalSince1970: 400))
+        XCTAssertEqual(MailboxStdinDelivery.typedDecision(state: state, surfaceId: surface, gate: gate,
+                                                          input: input(unknown: true, idle: .liveTurn)), .ring,
+                       "an at-prompt report is a known turn")
+    }
+
+    /// A line c11 left in the composer is not given its Return while the turn is unknown and the screen does
+    /// not show the agent idle.
+    func testAStrandedLineGetsNoReturnWhileTheTurnIsUnknown() {
+        var stranded = input(prompt: .draft, idle: .liveTurn)
+        stranded.rungThisEpoch = true
+        stranded.strandedPending = true
+        XCTAssertFalse(MailboxDoorbellSequence.submitsStranded(stranded, composer: .matches))
+        XCTAssertEqual(MailboxDoorbellSequence.look(stranded, composer: .matches, busyExhausted: false),
+                       .decide(.skip(reason: MailboxIdleScreen.hold)))
+        stranded.idleScreen = .idle
+        XCTAssertTrue(MailboxDoorbellSequence.submitsStranded(stranded, composer: .matches))
+        // The look that finds the line is still asked for before the screen has been read.
+        var unread = stranded
+        unread.prompt = nil
+        unread.idleScreen = nil
+        XCTAssertTrue(MailboxDoorbellSequence.needsStrandedLook(unread))
+    }
+
+    /// What the screen says. The rows are the ones the composer read takes: a working Claude Code or Codex
+    /// draws its spinner row above an empty composer.
+    func testAWorkingScreenIsNotAnIdleScreen() {
+        let claudeWorking = [
+            "⏺ Bash(sleep 600)",
+            "  ⎿  Running…",
+            "",
+            "✢ Beboppin'… (9m 20s · ↓ 33.4k tokens · thought for 2s)",
+            "",
+            "────────────────────────────────────────",
+            "❯ ",
+            "────────────────────────────────────────",
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt",
+        ]
+        let claudeIdle = [
+            "⏺ Done.",
+            "",
+            "✻ Cooked for 2m 5s",
+            "",
+            "────────────────────────────────────────",
+            "❯ ",
+            "────────────────────────────────────────",
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+        ]
+        let codexWorking = ["• Working (2m 04s • esc to interrupt)", "", "› ", "", "  gpt-5 · 84% context left"]
+        let codexClipped = ["• Waiting for background terminal (2m 04s • esc", "", "› "]
+        let codexIdle = ["• Done.", "", "› ", "", "  gpt-5 · 84% context left"]
+        func verdict(_ lines: [String]?, _ harness: String?, complete: Bool = true) -> MailboxIdleScreen.Verdict {
+            MailboxIdleScreen.verdict(lines: lines, complete: complete, harness: harness)
+        }
+        XCTAssertEqual(verdict(claudeWorking, "claude-code"), .liveTurn)
+        XCTAssertEqual(verdict(claudeIdle, "claude-code"), .idle)
+        XCTAssertEqual(verdict(codexWorking, "codex"), .liveTurn)
+        XCTAssertEqual(verdict(codexClipped, "codex"), .liveTurn, "a working row cut short by a narrow panel")
+        XCTAssertEqual(verdict(codexIdle, "codex"), .idle)
+        XCTAssertEqual(verdict(codexIdle, " Codex "), .idle)
+        // Nothing read, a clipped read, or an agent whose working screen c11 does not know: never idle.
+        XCTAssertEqual(verdict(nil, "codex"), .unread)
+        XCTAssertEqual(verdict([], "codex"), .unread)
+        XCTAssertEqual(verdict(codexIdle, "codex", complete: false), .unread)
+        for harness in ["grok", "opencode", "pi", "omp", nil] {
+            XCTAssertEqual(verdict(codexIdle, harness), .unread, harness ?? "nil")
+        }
+    }
+
+    /// The same judgement on a captured region: the cursor's rows and the bottom rows, either one showing a
+    /// live turn. A clipped cursor window is judged from the bottom rows alone.
+    func testTheVerdictReadsTheRowsTheComposerReadTook() {
+        func rows(_ lines: [String]) -> PromptRegionRows {
+            var cells: [PromptRegionCell] = []
+            var regionRows: [PromptRegionRow] = []
+            var text = Data()
+            for (y, line) in lines.enumerated() {
+                let start = cells.count
+                for character in line {
+                    let bytes = Data(String(character).utf8)
+                    cells.append(PromptRegionCell(textOffset: text.count, textLength: bytes.count, faint: false))
+                    text.append(bytes)
+                }
+                regionRows.append(PromptRegionRow(screenY: y, cellRange: start..<cells.count, softWrap: false,
+                                                  wrapContinuation: false))
+            }
+            return PromptRegionRows(complete: true, rows: regionRows, cells: cells, text: text)
+        }
+        func region(cursor: [String], complete: Bool = true, bottom: [String]? = nil) -> PromptRegionSnapshot {
+            let window = rows(cursor)
+            return PromptRegionSnapshot(cursorX: 2, cursorY: 0, cursorPendingWrap: false, complete: complete,
+                                        rows: window.rows, cells: window.cells, text: window.text,
+                                        screenBottom: bottom.map(rows))
+        }
+        let working = ["✢ Beboppin'… (9m 20s)", "", "❯ ", "  esc to interrupt"]
+        let idle = ["✻ Cooked for 2m 5s", "", "❯ "]
+        XCTAssertEqual(MailboxIdleScreen.verdict(region: region(cursor: working), harness: "claude-code"), .liveTurn)
+        XCTAssertEqual(MailboxIdleScreen.verdict(region: region(cursor: idle), harness: "claude-code"), .idle)
+        XCTAssertEqual(MailboxIdleScreen.verdict(region: region(cursor: idle, bottom: working), harness: "claude-code"),
+                       .liveTurn, "the bottom rows show the turn the cursor's rows missed")
+        XCTAssertEqual(MailboxIdleScreen.verdict(region: region(cursor: working, complete: false, bottom: idle),
+                                                 harness: "claude-code"), .idle, "a clipped window is not judged")
+        XCTAssertEqual(MailboxIdleScreen.verdict(region: region(cursor: idle, complete: false), harness: "claude-code"),
+                       .unread)
+        XCTAssertEqual(MailboxIdleScreen.verdict(region: region(cursor: idle), harness: "grok"), .unread)
+    }
+
+    /// A long task list can sit between a working agent's spinner row and its composer, outside the rows the
+    /// composer read takes, and a narrow panel cuts `esc to interrupt` off the last row. Rows that read as idle
+    /// are checked against the foot of the whole screen before the agent is called idle.
+    func testATaskListBetweenTheWorkingRowAndTheComposerIsStillALiveTurn() {
+        let tasks = (1...24).map { "  ⎿  ☐ task \($0)" }
+        let composer = ["────────────────────", "❯ ", "────────────────────", "  ⏵⏵ bypass permissions on (shift+tab"]
+        let working = ["⏺ Bash(make)", "", "✢ Beboppin'… (9m 20s · ↓ 33.4k tokens)"] + tasks + composer + ["", ""]
+        let near = Array(working.suffix(18))
+        XCTAssertEqual(MailboxIdleScreen.verdict(lines: near, complete: true, harness: "claude-code"), .idle,
+                       "the rows around the composer alone do not show the turn")
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: working), .liveTurn)
+        let finished = ["⏺ Done.", "", "✻ Cooked for 9m 20s"] + tasks + composer
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: finished), .idle)
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: nil), .unread, "a screen that could not be read")
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .liveTurn, screen: finished), .liveTurn)
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .unread, screen: finished), .unread)
+        // Only the foot is asked: a working row that has scrolled far up the screen is an old one.
+        let old = ["✢ Beboppin'… (9m 20s)"] + (1...60).map { "line \($0)" } + composer
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: old), .idle)
+        // Above the lowest rows is what the agent last said. Words it quoted there are not a working row.
+        let quoted = ["The footer reads esc to interrupt while it works.", "Thinking… is what the row says."]
+            + (1...22).map { "line \($0)" } + composer
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: quoted), .idle)
+    }
+
+    /// Which rows keep the hold's clock, and which end it: a row that names the hold keeps it whatever kind of
+    /// row it is, a ring that only started changes nothing, and a taken ring or a turn c11 knows again ends it.
+    func testOnlyATakenRingOrAKnownTurnEndsTheHold() {
+        func row(_ reason: String, ring: Bool = false) -> MailboxIdleScreen.HoldRow {
+            MailboxIdleScreen.holdRow(ring: ring, reason: reason)
+        }
+        XCTAssertEqual(row(MailboxIdleScreen.hold), .held)
+        XCTAssertEqual(row("started", ring: true), .other, "a ring that started may yet be refused")
+        XCTAssertEqual(row("submitted", ring: true), .ended)
+        XCTAssertEqual(row("stranded_return", ring: true), .ended)
+        XCTAssertEqual(row("gate_closed"), .ended, "the turn is known again")
+        XCTAssertEqual(row("unavailable"), .other)
+        XCTAssertEqual(row("operator_active"), .other)
+    }
+
+    /// The hold keeps the time it began through the rows written between its looks (a ring that started and
+    /// was refused, a busy read), so a hold that flickers still reaches the ceiling. A taken ring or a known
+    /// turn ends it, and a hold for other mail starts afresh.
+    func testAHoldThatFlickersKeepsTheTimeItBegan() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+        var clock = MailboxIdleScreen.holdClock(nil, row: .held, queuedIds: ["a"], now: t0)
+        XCTAssertEqual(clock?.began, t0)
+        clock = MailboxIdleScreen.holdClock(clock, row: .other, queuedIds: ["a"], now: at(100))
+        clock = MailboxIdleScreen.holdClock(clock, row: .held, queuedIds: ["a", "b"], now: at(700))
+        XCTAssertEqual(clock?.began, t0, "the row between the two holds did not restart it")
+        XCTAssertTrue(MailboxIdleScreen.pastCeiling(since: clock?.began, now: at(700)))
+        XCTAssertEqual(clock?.ids, ["a"], "mail that arrived later does not hold the clock open")
+        XCTAssertEqual(MailboxIdleScreen.holdClock(clock, row: .held, queuedIds: ["b"], now: at(800))?.began, at(800),
+                       "the mail the hold began for is gone: a hold for other mail starts afresh")
+        XCTAssertNil(MailboxIdleScreen.holdClock(clock, row: .ended, queuedIds: ["a"], now: at(900)))
+    }
+
+    /// A hold that outlasts the ceiling shows a line on the panel: in the mailbox cell's help and label, and
+    /// in the drawer. Before it, and for any other hold, there is none.
+    func testAHoldPastTheCeilingShowsALineOnThePanel() {
+        let began = Date(timeIntervalSince1970: 1_000)
+        func count(after seconds: TimeInterval, covered: Set<String> = []) -> Int {
+            MailboxIdleScreen.panelCount(since: began, now: began.addingTimeInterval(seconds),
+                                                   queuedIds: ["a", "b"], coveredIds: covered)
+        }
+        XCTAssertEqual(MailboxIdleScreen.ceiling, 600)
+        XCTAssertEqual(count(after: 0), 0)
+        XCTAssertEqual(count(after: MailboxIdleScreen.ceiling - 1), 0)
+        XCTAssertEqual(count(after: MailboxIdleScreen.ceiling), 2)
+        XCTAssertEqual(count(after: 3_600, covered: ["a"]), 1, "mail a ring already covered is not waiting on this")
+        XCTAssertEqual(MailboxIdleScreen.panelCount(since: nil, now: began, queuedIds: ["a"], coveredIds: []), 0)
+
+        let one = MailboxHoldCopy.drawerBanner(heldBehindDraft: 0, heldTurnUnknown: 1)
+        let two = MailboxHoldCopy.drawerBanner(heldBehindDraft: 0, heldTurnUnknown: 2)
+        XCTAssertEqual(one, MailboxHoldNotice.turnUnknownLine(count: 1))
+        XCTAssertNotNil(one)
+        XCTAssertNotEqual(one, two)
+        XCTAssertNil(MailboxHoldCopy.drawerBanner(heldBehindDraft: 0, heldTurnUnknown: 0))
+        XCTAssertEqual(MailboxHoldCopy.cellHelp(linesBeforeHold: ["2 received"], heldBehindDraft: 0, heldTurnUnknown: 2),
+                       ["2 received", two!])
+        XCTAssertTrue(MailboxHoldCopy.cellAccessibility(unread: 2, received: 2, heldBehindDraft: 0, heldTurnUnknown: 2)
+            .hasSuffix(two!))
+        // A draft hold keeps its own line, first.
+        XCTAssertEqual(MailboxHoldCopy.drawerBanner(heldBehindDraft: 1, heldTurnUnknown: 2),
+                       MailboxHoldNotice.panelLine(count: 1))
+
+        // The cell's model carries it, and a receipt that takes the last unread mail ends it.
+        let model = MailboxBadgeModel(panelId: UUID())
+        model.apply(MailboxPanelMail.Summary(unread: 2, received: 2), now: began)
+        model.setTurnUnknownHold(2)
+        XCTAssertEqual(model.heldTurnUnknown, 2)
+        model.apply(.empty, now: began)
+        XCTAssertEqual(model.heldTurnUnknown, 0)
+
+        // `mailbox status` and the dispatch trace name the hold from its first look.
+        XCTAssertNotNil(MailboxHoldNotice.sentence(outcome: "doorbell_skipped", reason: MailboxIdleScreen.hold))
+        XCTAssertNotNil(MailboxHoldNotice.sentence(outcome: "doorbell_recheck", reason: MailboxIdleScreen.hold))
+    }
 }

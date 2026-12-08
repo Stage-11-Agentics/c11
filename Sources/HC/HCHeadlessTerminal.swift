@@ -108,6 +108,87 @@ enum HCHeadless {
         }
     }
 
+    /// C11-724: what a send to an agent in a terminal with no screen does once hc's paint of its composer has
+    /// been read. hc's status (`sendDecision`) says whether the agent is there to be typed at; it cannot see
+    /// text someone left in the composer, which the send would be spliced onto and submitted with.
+    enum ComposerSendDecision: Equatable {
+        /// `guardStatus` is the reply's `input_guard`: `checked` (the composer read as empty), or
+        /// `headless_unseen` (it could not be read; the agent is idle and nobody has had a screen to type in).
+        case deliver(guardStatus: String)
+        /// `draft`, `dialog` or `composer_unread`. Nothing is written.
+        case refuse(reason: String)
+        /// The read could not judge the composer, and another read may.
+        case readAgain
+    }
+
+    /// Reads of the composer for one send, the gap between them, and the time they may take together out of
+    /// the send's 5 s.
+    static let sendComposerReads = 3
+    static let sendComposerReadGapNanoseconds: UInt64 = 250_000_000
+    static let sendComposerBudgetSeconds: TimeInterval = 1.5
+    /// C11-724: the witness that no draft can be waiting in a terminal whose composer cannot be read. c11
+    /// started it in this run, so nothing was typed before a relaunch; it has never had a screen, so nobody
+    /// has had anywhere to type; and c11 itself has left no text there without a Return.
+    static func launchedUnseen(startedThisRun: Bool, everHadScreen: Bool, textLeftUnsubmitted: Bool) -> Bool {
+        startedThisRun && !everHadScreen && !textLeftUnsubmitted
+    }
+
+    /// Whether c11's own writes have left text in a terminal with no Return after it, once `text` was written
+    /// with `outcome`. A written Return ends it. A refused write sent nothing. A write that was cut may have
+    /// left anything. Keys that carry no text (a clear, an escape) change nothing.
+    static func textLeftUnsubmitted(before: Bool, text: String, outcome: HCInputOutcome) -> Bool {
+        switch outcome {
+        case .refused: return before
+        case .uncertain: return true
+        case .written(let receipt):
+            if receipt.returnWritten { return false }
+            if !text.isEmpty, text.unicodeScalars.allSatisfy({ $0 == "\r" || $0 == "\n" }) { return false }
+            return before || text.unicodeScalars.contains { $0.value >= 0x20 && $0.value != 0x7f }
+        }
+    }
+
+    /// The room a send's write is left to finish in once it has its turn: a paste, the pause before its
+    /// Return, and a turn behind another panel's write on the same connection.
+    static let sendWriteRoomSeconds: TimeInterval = 1.25
+
+    /// How long a send's write may wait for its turn at the panel's input with `remaining` seconds before the
+    /// send gives up and cancels it. Nil when too little is left to start a write that could finish whole.
+    static func sendWriteWaitSeconds(remaining: TimeInterval) -> TimeInterval? {
+        let wait = min(HCInputReadyQueue.socketWaitSeconds, remaining - sendWriteRoomSeconds)
+        return wait >= 0.25 ? wait : nil
+    }
+
+    /// Whether a send reads the composer first: only for an agent in front (a shell has no composer), only a
+    /// composer c11 has a reader for (it sees no draft in any other, with a screen or without), and never
+    /// under `--allow-unguarded`.
+    static func sendReadsComposer(record: HCTerminalRecord?, allowUnguarded: Bool, harnessHasReader: Bool) -> Bool {
+        !allowUnguarded && harnessHasReader && sendTargetsAgent(record)
+    }
+
+    /// Where the composer cannot be read, the turn state says whether the agent is at its prompt: the
+    /// journal's live row when there is one, else hc's own status.
+    static func sendTurnIdle(journalPhase: JournalPhase?, hcStatus: String?) -> Bool {
+        if let journalPhase { return journalPhase == .idle }
+        return hcStatus == "idle" || hcStatus == "done"
+    }
+
+    /// - readsLeft: another read fits in this send's count and time.
+    /// - turnIdle: `sendTurnIdle`.
+    /// - launchedUnseen: c11 started this terminal in this run and it has never had a screen, so nobody has
+    ///   had anywhere to type a draft into it. A turn state cannot see a draft; this is what rules one out.
+    static func sendComposerDecision(read: HCComposerObservation?, readsLeft: Bool, turnIdle: Bool,
+                                     launchedUnseen: Bool) -> ComposerSendDecision {
+        switch read?.state {
+        case .empty?, .suggestion?: return .deliver(guardStatus: "checked")
+        case .draft?: return .refuse(reason: "draft")
+        case .dialog?: return .refuse(reason: "dialog")
+        case .unknown?, .unavailable?, nil:
+            if readsLeft { return .readAgain }
+            return turnIdle && launchedUnseen ? .deliver(guardStatus: "headless_unseen")
+                                              : .refuse(reason: "composer_unread")
+        }
+    }
+
     /// C11H-298: whether a send to a terminal with no screen waits for an agent's turn after its Return: only
     /// when hc's foreground program is an agent. hc keeps a program's last OSC 7501 status until the terminal
     /// ends, so a status alone can be a stale word left by an agent that exited to a shell, an editor or a REPL.

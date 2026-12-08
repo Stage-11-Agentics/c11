@@ -562,7 +562,9 @@ final class HCDiagnosticRecorder: @unchecked Sendable {
         ], signature: nil)
     }
 
-    static let headlessSendStatuses: Set<String> = ["blocked", "no_current_status", "not_running"]
+    /// The last three are the composer check's (C11-724).
+    static let headlessSendStatuses: Set<String> = ["blocked", "no_current_status", "not_running",
+                                                    "draft", "dialog", "composer_unread"]
 
     /// C11H-176: a terminal on another machine whose relayed calls were
     /// refused for its credential, said once per panel and code by the relay

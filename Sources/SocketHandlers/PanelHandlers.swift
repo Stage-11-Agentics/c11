@@ -16,6 +16,25 @@ private final class HCSocketSendResult: @unchecked Sendable {
     private var agentOwned = false
     func setRefusalDetail(_ value: String) { lock.lock(); detail = value; lock.unlock() }
     var refusalDetail: String? { lock.lock(); defer { lock.unlock() }; return detail }
+    /// C11-724: why the composer check of a terminal with no screen refused the send.
+    private var composer: String?
+    func setComposerRefusal(_ value: String) { lock.lock(); composer = value; lock.unlock() }
+    var composerRefusal: String? { lock.lock(); defer { lock.unlock() }; return composer }
+    /// A mail doorbell's line is out in this panel and unsettled (`MailboxDoorbellRing.isOpen`): the send is
+    /// refused as busy, not as a draft.
+    private var doorbellOpen = false
+    func setDoorbellOpen() { lock.lock(); doorbellOpen = true; lock.unlock() }
+    var refusedForDoorbell: Bool { lock.lock(); defer { lock.unlock() }; return doorbellOpen }
+    /// C11-724: true while the send is still reading and has asked for no write. A send that runs out of time
+    /// in that state wrote nothing, and says so.
+    private var reading = false
+    func setOnlyReading(_ value: Bool) { lock.lock(); reading = value; lock.unlock() }
+    /// The outcome and guard status as they stand, in one step. A send still only reading has refused
+    /// nothing yet and written nothing: it reads as busy.
+    func readSettled() -> (HCInputOutcome?, String) {
+        lock.lock(); defer { lock.unlock() }
+        return (value ?? (reading ? .refused(.queueFull) : nil), status)
+    }
     func set(_ outcome: HCInputOutcome) { lock.lock(); value = outcome; lock.unlock() }
     func setGuardStatus(_ value: String) { lock.lock(); status = value; lock.unlock() }
     func read() -> (HCInputOutcome?, String) { lock.lock(); defer { lock.unlock() }; return (value, status) }
@@ -32,6 +51,9 @@ private final class HCSocketSendResult: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return (expectation, baseline, harness)
     }
 }
+
+/// How long a send to an hc panel waits for its outcome before it cancels the write.
+private let hcSendDeadlineSeconds: TimeInterval = 5
 
 private enum TerminalSelectionCapture {
     case success(bytes: Data, originalCount: Int, hasSelection: Bool, routing: [String: Any])
@@ -1423,6 +1445,9 @@ extension TerminalController {
         guard SendInputGuard.targetIsCurrent(expectedWorkspace: resolved.workspace,
                 currentWorkspaces: resolved.workspaceManager.workspaces, expectedPanel: resolved.terminalPanel,
                 currentPanel: resolved.workspace.terminalPanel(for: resolved.panelId)) else { return false }
+        // C11-713: a doorbell line is out with its Return still to come. The agent may not have drawn the
+        // line yet, so the composer can read as empty; text typed now would be joined to that line.
+        guard !MailboxDoorbellRing.isOpen(resolved.panelId) else { result.setDoorbellOpen(); return false }
         guard let native = terminal.surface else { return false }
         let harness: String? = resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId)
         guard let region = capturePromptInputRegion(surface: native, harness: harness) else { return false }
@@ -1482,7 +1507,7 @@ extension TerminalController {
     }
 
     @MainActor
-    private func hcSocketSend(delivery: SendTextDelivery, allowUnguarded: Bool,
+    private func hcSocketSend(delivery: SendTextDelivery, allowUnguarded: Bool, deadline: Date,
                               resolved: PanelSendPhaseAResolved, result: HCSocketSendResult) async {
         guard SendInputGuard.targetIsCurrent(expectedWorkspace: resolved.workspace,
             currentWorkspaces: resolved.workspaceManager.workspaces, expectedPanel: resolved.terminalPanel,
@@ -1505,30 +1530,83 @@ extension TerminalController {
                 result.setRefusalDetail(status)
                 result.set(.refused(.guardRefused))
             case .deliver:
-                result.setGuardStatus(allowUnguarded ? "unguarded_headless" : "headless_status")
-                // C11H-298: with no screen, only the agent's turn can confirm its Return.
-                let baseline = sendConfirmationFacts(panelID: resolved.panelId, record: record)
-                let isAgent = HCHeadless.sendTargetsAgent(record)
+                var guardStatus = allowUnguarded ? "unguarded_headless" : "headless_status"
+                // C11-724: hc's status cannot see text left in the composer (a draft typed before a relaunch,
+                // in a panel restored with no screen); the send would be spliced onto it and submitted. Read
+                // the composer from hc's paint first, as the mailbox doorbell does.
+                let harness: String? = resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId)
+                var waitSeconds = HCInputReadyQueue.socketWaitSeconds
+                if HCHeadless.sendReadsComposer(record: record, allowUnguarded: allowUnguarded,
+                        harnessHasReader: PromptInputClassifier.supportsComposer(harness: harness)) {
+                    result.setOnlyReading(true)
+                    let decision = await resolved.workspace.headlessSendComposerDecision(surfaceId: resolved.panelId)
+                    // The reads suspended. Before any byte: still this panel, still with no screen, and hc's
+                    // word and the doorbell's mark as the first decision found them. Anything else is busy
+                    // (nothing written; a send again takes the route the panel has by then).
+                    guard !Task.isCancelled,
+                          SendInputGuard.targetIsCurrent(expectedWorkspace: resolved.workspace,
+                              currentWorkspaces: resolved.workspaceManager.workspaces, expectedPanel: resolved.terminalPanel,
+                              currentPanel: resolved.workspace.terminalPanel(for: resolved.panelId)),
+                          HCHeadless.sendRoute(hasSurface: terminal.surface != nil,
+                                               hasHeadlessBridge: terminal.hcHeadlessBridge != nil) == .statusDecision,
+                          HCHeadless.sendDecision(record: terminal.hcLiveRecord, allowUnguarded: false,
+                              doorbellInFlight: FeedAnswerInFlight.isActive(panelID: resolved.panelId)) == .deliver else {
+                        result.set(.refused(.queueFull))
+                        return
+                    }
+                    switch decision {
+                    case .deliver(let status):
+                        guardStatus = status
+                    case .refuse(let reason):
+                        HCDiagnosticRecorder.shared.recordHeadlessSendRefused(panelID: resolved.panelId,
+                            terminal: record?.key.localAddress, status: reason, callerPanelID: resolved.callerPanelId)
+                        result.setComposerRefusal(reason)
+                        result.set(.refused(.guardRefused))
+                        return
+                    case .readAgain:
+                        result.set(.refused(.queueFull))
+                        return
+                    }
+                    // The reads used part of this send's time. The write waits for its turn only as long as
+                    // leaves it room to finish before the send gives up; with too little left, nothing is
+                    // written and the send is busy, safe to send again.
+                    guard let wait = HCHeadless.sendWriteWaitSeconds(remaining: deadline.timeIntervalSinceNow) else {
+                        result.set(.refused(.queueFull))
+                        return
+                    }
+                    waitSeconds = wait
+                    result.setOnlyReading(false)
+                }
+                result.setGuardStatus(guardStatus)
+                // C11H-298: with no screen, only the agent's turn can confirm its Return. hc's record as it
+                // stands now: the reads above may have taken a moment.
+                let current = terminal.hcLiveRecord
+                let baseline = sendConfirmationFacts(panelID: resolved.panelId, record: current)
+                let isAgent = HCHeadless.sendTargetsAgent(current)
                 let expectation = SendSubmitConfirmation.expectation(wantsReturn: delivery.wantsReturn,
                     bodyIsEmpty: delivery.body.isEmpty, screen: false, isAgent: isAgent,
                     unguarded: allowUnguarded, baseline: baseline,
                     localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body))
                 result.setConfirmation(expectation, baseline: baseline, harness: nil, agentOwned: isAgent)
                 let outcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn, source: .socket,
-                    screenGuard: nil, waitSeconds: HCInputReadyQueue.socketWaitSeconds)
+                    screenGuard: nil, waitSeconds: waitSeconds)
                 terminal.noteHCSocketSend(body: delivery.body, wantsReturn: delivery.wantsReturn, outcome: outcome)
                 result.set(outcome)
             }
             return
         }
+        // C11-713: busy while a doorbell line is out and unsettled, before this send takes a place in line
+        // (the check before any byte asks again).
+        guard !MailboxDoorbellRing.isOpen(resolved.panelId) else { result.set(.refused(.queueFull)); return }
         let screenGuard: HCInputGuard = { [self] receipt in
             hcSocketGuardAllows(receipt, terminal: terminal, allowUnguarded: allowUnguarded,
                                 wantsReturn: delivery.wantsReturn, bodyIsEmpty: delivery.body.isEmpty,
                                 localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body),
                                 resolved: resolved, result: result)
         }
-        let outcome: HCInputOutcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn,
+        var outcome: HCInputOutcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn,
             source: .socket, screenGuard: screenGuard, waitSeconds: HCInputReadyQueue.socketWaitSeconds)
+        if result.refusedForDoorbell, case .refused(.guardRefused) = outcome { outcome = .refused(.queueFull) }
         terminal.noteHCSocketSend(body: delivery.body, wantsReturn: delivery.wantsReturn, outcome: outcome)
         result.set(outcome)
     }
@@ -1541,19 +1619,22 @@ extension TerminalController {
         let result = HCSocketSendResult()
         let done = DispatchSemaphore(value: 0)
         let delivery = SendTextDelivery(text, submit: submit, preserveNewlines: preserveNewlines)
+        let deadline = Date().addingTimeInterval(hcSendDeadlineSeconds)
         let task = Task<Void, Never> { @MainActor in
             defer { done.signal() }
-            await self.hcSocketSend(delivery: delivery, allowUnguarded: allowUnguarded,
+            await self.hcSocketSend(delivery: delivery, allowUnguarded: allowUnguarded, deadline: deadline,
                                     resolved: resolved, result: result)
         }
-        if done.wait(timeout: .now() + 5) == .timedOut {
+        if done.wait(timeout: .now() + hcSendDeadlineSeconds) == .timedOut {
             task.cancel()
             // The cancellation handler revokes the writer reservation. Wait
             // for its actual receipt, including any body prefix already sent.
             _ = done.wait(timeout: .now() + 2)
         }
-        let (outcome, guardStatus) = result.read()
-        guard let outcome else {
+        // C11-724: out of time while still reading the composer of a panel with no screen, no write was asked
+        // for and the cancelled send asks for none: that is busy, not an interrupted write.
+        let (settled, guardStatus) = result.readSettled()
+        guard let outcome = settled else {
             return .err(code: "hc_input_unconfirmed", message: String(localized: "hc.input.interrupted",
                 defaultValue: "Input interrupted. Some input may have arrived. Previous input will not be sent again."),
                 data: ["retry_safe": false, "submitted": false, "delivered": false])
@@ -1568,6 +1649,13 @@ extension TerminalController {
                 refusal["headless_status"] = detail
                 message += " " + String(format: String(localized: "hc.headless.sendRefused",
                     defaultValue: "(terminal has no screen; hc status: %@. Use --allow-unguarded to send anyway.)"), detail)
+            }
+            if let composer = result.composerRefusal {
+                // C11-724: the composer check of a terminal with no screen. Nothing was written.
+                refusal["headless_composer"] = composer
+                refusal["reason"] = composer
+                refusal["retry_safe"] = true
+                message += " " + Self.headlessComposerRefusalMessage(reason: composer)
             }
             return .err(code: "hc_input_" + reason.rawValue, message: message, data: refusal)
         case .uncertain(let receipt):
@@ -1626,6 +1714,22 @@ extension TerminalController {
                 if case .none(let why)? = expectation { envelope["submit_check_reason"] = why }
             }
             return .ok(envelope)
+        }
+    }
+
+    /// C11-724: why a send to a terminal with no screen was refused by its composer check. Each says that
+    /// nothing was sent, that sending again is safe, and how to override.
+    nonisolated static func headlessComposerRefusalMessage(reason: String) -> String {
+        switch reason {
+        case "draft":
+            return String(localized: "hc.headless.sendRefused.draft",
+                defaultValue: "(terminal has no screen, and its composer holds text someone left there. Nothing was sent, so sending again is safe once that text is gone. Use --allow-unguarded to send anyway; the send is then added to that text and submitted with it.)")
+        case "dialog":
+            return String(localized: "hc.headless.sendRefused.dialog",
+                defaultValue: "(terminal has no screen, and its agent is showing a dialog or chooser. Nothing was sent, so sending again is safe once it is answered. Use --allow-unguarded to send anyway.)")
+        default:
+            return String(localized: "hc.headless.sendRefused.composerUnread",
+                defaultValue: "(terminal has no screen, and c11 could not read its composer, so it cannot tell that no text was left there. Nothing was sent, so sending again is safe. Use --allow-unguarded to send anyway.)")
         }
     }
 
@@ -1719,6 +1823,7 @@ extension TerminalController {
             case ok
             case unknownKey
             case surfaceNotReady
+            /// Refused with nothing sent: the panel's input is paused, or a mail line is being typed into it.
             case inputPaused(V2CallResult)
         }
         let phaseBSema = DispatchSemaphore(value: 0)
@@ -1740,6 +1845,14 @@ extension TerminalController {
             // while another writer's paste-then-Return is in flight waits for
             // it instead of landing inside it.
             let terminalSurface = resolved.terminalPanel.surface
+            // C11-713: a mail doorbell's line is out in this panel with its Return still to come. A key now
+            // would edit that line or be submitted with it: busy, nothing sent, safe to send again.
+            if MailboxDoorbellRing.isOpen(resolved.panelId) {
+                phaseBOutcome = .inputPaused(.err(code: "hc_input_" + HCInputRefusal.queueFull.rawValue,
+                    message: HCInputNotice.refused(.queueFull).agentMessage(panelRef: resolved.panelIdString),
+                    data: ["outcome": "refused", "delivered": false, "retry_safe": true]))
+                return
+            }
             // C11H-124: a paused panel drops keys inside the input coordinator, so the
             // key would be reported sent and do nothing. Say it is paused instead.
             if let refusal = HCPausedInputGate.keyRefusal(policy: terminalSurface.hcSession?.disconnectedInput,

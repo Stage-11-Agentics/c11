@@ -179,7 +179,8 @@ struct MailboxCellView: View {
             lines.append(line)
         }
         lines.append(String(localized: "mailbox.cell.help.received", defaultValue: "\(received) received"))
-        lines = MailboxHoldCopy.cellHelp(linesBeforeHold: lines, heldBehindDraft: model.heldBehindDraft)
+        lines = MailboxHoldCopy.cellHelp(linesBeforeHold: lines, heldBehindDraft: model.heldBehindDraft,
+                                         heldTurnUnknown: model.heldTurnUnknown)
         lines.append(String(localized: "mailbox.cell.help.open", defaultValue: "Click to read"))
         return lines.joined(separator: "\n")
     }
@@ -188,7 +189,8 @@ struct MailboxCellView: View {
         MailboxHoldCopy.cellAccessibility(
             unread: unread,
             received: received,
-            heldBehindDraft: model.heldBehindDraft
+            heldBehindDraft: model.heldBehindDraft,
+            heldTurnUnknown: model.heldTurnUnknown
         )
     }
 }
@@ -275,11 +277,15 @@ struct MailboxDrawerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            if let held = MailboxHoldCopy.drawerBanner(heldBehindDraft: model.heldBehindDraft) {
+            if let held = MailboxHoldCopy.drawerBanner(heldBehindDraft: model.heldBehindDraft,
+                                                       heldTurnUnknown: model.heldTurnUnknown) {
+                // Two rows: in a narrow panel one row cuts the line off before it says what c11 did.
                 Text(held)
                     .font(metaFont)
                     .foregroundColor(Color(nsColor: .systemOrange))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(held)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 6)
                     .accessibilityIdentifier("mailbox-draft-hold")

@@ -424,6 +424,41 @@ final class HCHeadlessSendDecisionTests: XCTestCase {
             foreground: HCForeground(name: agent ? "claude" : "zsh", argv: agent ? ["claude"] : ["zsh"]), status: status)
     }
 
+    /// C11-724: "nobody has had anywhere to type" must also mean c11 itself left nothing there. Text c11 wrote
+    /// with no Return after it (an unsubmitted send, a mail line whose Return was held back, a cut write) ends
+    /// the witness until a Return is written.
+    func testTextC11LeftWithoutAReturnEndsTheNobodyHasTypedWitness() {
+        XCTAssertTrue(HCHeadless.launchedUnseen(startedThisRun: true, everHadScreen: false, textLeftUnsubmitted: false))
+        XCTAssertFalse(HCHeadless.launchedUnseen(startedThisRun: true, everHadScreen: false, textLeftUnsubmitted: true))
+        XCTAssertFalse(HCHeadless.launchedUnseen(startedThisRun: false, everHadScreen: false, textLeftUnsubmitted: false))
+        XCTAssertFalse(HCHeadless.launchedUnseen(startedThisRun: true, everHadScreen: true, textLeftUnsubmitted: false))
+
+        func receipt(body: Int, returned: Bool) -> HCWriteReceipt {
+            HCWriteReceipt(operationID: UUID(), attachmentGeneration: 1, bodyBytesWritten: body, returnWritten: returned)
+        }
+        func left(_ before: Bool, _ text: String, _ outcome: HCInputOutcome) -> Bool {
+            HCHeadless.textLeftUnsubmitted(before: before, text: text, outcome: outcome)
+        }
+        XCTAssertTrue(left(false, "half a thought", .written(receipt(body: 14, returned: false))), "an unsubmitted send")
+        XCTAssertFalse(left(false, "run the tests", .written(receipt(body: 13, returned: true))))
+        XCTAssertFalse(left(true, "", .written(receipt(body: 0, returned: true))), "the Return alone ends it")
+        XCTAssertFalse(left(true, "\r", .written(receipt(body: 1, returned: false))), "a Return sent as a key")
+        XCTAssertTrue(left(false, "abc", .uncertain(receipt(body: 2, returned: false))), "a cut write")
+        XCTAssertFalse(left(false, "abc", .refused(.guardRefused)), "a refused write sent nothing")
+        XCTAssertTrue(left(true, "abc", .refused(.guardRefused)))
+        XCTAssertFalse(left(false, "\u{15}", .written(receipt(body: 1, returned: false))), "a clear key carries no text")
+        XCTAssertTrue(left(true, "\u{15}", .written(receipt(body: 1, returned: false))))
+    }
+
+    /// C11-724: the composer reads use part of a send's time. The write that follows waits for its turn only
+    /// as long as leaves it room to finish before the send gives up; with too little left it is not started.
+    func testASendsWriteIsNotStartedWithTooLittleTimeLeftToFinish() {
+        XCTAssertEqual(HCHeadless.sendWriteWaitSeconds(remaining: 5), HCInputReadyQueue.socketWaitSeconds)
+        XCTAssertEqual(HCHeadless.sendWriteWaitSeconds(remaining: 2) ?? -1, 2 - HCHeadless.sendWriteRoomSeconds, accuracy: 0.001)
+        XCTAssertNil(HCHeadless.sendWriteWaitSeconds(remaining: 0.9))
+        XCTAssertNil(HCHeadless.sendWriteWaitSeconds(remaining: -3), "the send has already given up")
+    }
+
     func testWithASurfaceTheScreenGuardIsUnchangedAndWithoutOneHCStatusDecides() {
         XCTAssertEqual(HCHeadless.sendRoute(hasSurface: true, hasHeadlessBridge: false), .screenGuard)
         XCTAssertEqual(HCHeadless.sendRoute(hasSurface: true, hasHeadlessBridge: true), .screenGuard)
@@ -491,6 +526,65 @@ final class HCHeadlessSendDecisionTests: XCTestCase {
     func testATerminalThatIsNotRunningIsNeverSentTo() {
         XCTAssertEqual(HCHeadless.sendDecision(record: record(status: "idle", agent: true, state: .finished), allowUnguarded: true),
                        .refuse(status: "not_running"))
+    }
+
+    /// C11-724: hc's status cannot see text left in the composer. A send to an agent with no screen reads the
+    /// composer from hc's paint first: a draft or a dialog refuses, an empty composer delivers.
+    func testASendReadsTheComposerOfAnAgentWithNoScreen() {
+        func decide(_ state: PromptInputState?, readsLeft: Bool = false, idle: Bool = true,
+                    unseen: Bool = false) -> HCHeadless.ComposerSendDecision {
+            HCHeadless.sendComposerDecision(
+                read: state.map { HCComposerObservation(state: $0, why: nil, composer: nil) },
+                readsLeft: readsLeft, turnIdle: idle, launchedUnseen: unseen)
+        }
+        XCTAssertEqual(decide(.empty), .deliver(guardStatus: "checked"))
+        XCTAssertEqual(decide(.suggestion), .deliver(guardStatus: "checked"))
+        // A draft someone left is never submitted: not by an idle agent, not in a seat nobody has seen.
+        for (idle, unseen) in [(true, true), (true, false), (false, true), (false, false)] {
+            XCTAssertEqual(decide(.draft, idle: idle, unseen: unseen), .refuse(reason: "draft"))
+            XCTAssertEqual(decide(.dialog, idle: idle, unseen: unseen), .refuse(reason: "dialog"))
+            XCTAssertEqual(decide(.draft, readsLeft: true, idle: idle, unseen: unseen), .refuse(reason: "draft"),
+                           "a draft is not read again in the hope of another answer")
+        }
+        // A composer that cannot be read is read again while reads are left.
+        for state in [PromptInputState.unknown, .unavailable, nil] {
+            XCTAssertEqual(decide(state, readsLeft: true, unseen: true), .readAgain)
+            // Then: only an idle agent in a seat c11 launched in this run that has never had a screen, where
+            // nobody has had anywhere to type a draft.
+            XCTAssertEqual(decide(state, idle: true, unseen: true), .deliver(guardStatus: "headless_unseen"))
+            XCTAssertEqual(decide(state, idle: true, unseen: false), .refuse(reason: "composer_unread"),
+                           "a restored panel, or one that has had a screen, may hold a draft")
+            XCTAssertEqual(decide(state, idle: false, unseen: true), .refuse(reason: "composer_unread"))
+        }
+    }
+
+    /// C11-724: which sends read the composer, and what "idle" means where it cannot be read.
+    func testOnlyAnAgentWithAComposerReaderIsReadAndTheOverrideSkipsIt() {
+        let agent = record(status: "idle", agent: true), shell = record(status: nil, agent: false)
+        XCTAssertTrue(HCHeadless.sendReadsComposer(record: agent, allowUnguarded: false, harnessHasReader: true))
+        XCTAssertFalse(HCHeadless.sendReadsComposer(record: agent, allowUnguarded: true, harnessHasReader: true),
+                       "--allow-unguarded is unchanged")
+        XCTAssertFalse(HCHeadless.sendReadsComposer(record: shell, allowUnguarded: false, harnessHasReader: true),
+                       "a plain shell has no composer")
+        XCTAssertFalse(HCHeadless.sendReadsComposer(record: agent, allowUnguarded: false, harnessHasReader: false),
+                       "an agent c11 has no composer reader for keeps the status decision")
+        XCTAssertFalse(HCHeadless.sendReadsComposer(record: nil, allowUnguarded: false, harnessHasReader: true))
+        // The journal's live row when there is one; hc's own status stands in when there is none.
+        XCTAssertTrue(HCHeadless.sendTurnIdle(journalPhase: .idle, hcStatus: "working"))
+        XCTAssertFalse(HCHeadless.sendTurnIdle(journalPhase: .working, hcStatus: "idle"))
+        XCTAssertFalse(HCHeadless.sendTurnIdle(journalPhase: .blocked, hcStatus: "idle"))
+        XCTAssertTrue(HCHeadless.sendTurnIdle(journalPhase: nil, hcStatus: "idle"))
+        XCTAssertTrue(HCHeadless.sendTurnIdle(journalPhase: nil, hcStatus: "done"))
+        XCTAssertFalse(HCHeadless.sendTurnIdle(journalPhase: nil, hcStatus: "working"))
+        XCTAssertFalse(HCHeadless.sendTurnIdle(journalPhase: nil, hcStatus: nil))
+        // Each refusal says nothing was sent, that sending again is safe, and how to override.
+        for reason in ["draft", "dialog", "composer_unread"] {
+            let message = TerminalController.headlessComposerRefusalMessage(reason: reason)
+            XCTAssertTrue(message.contains("Nothing was sent"), reason)
+            XCTAssertTrue(message.contains("sending again is safe"), reason)
+            XCTAssertTrue(message.contains("--allow-unguarded"), reason)
+        }
+        XCTAssertTrue(HCDiagnosticRecorder.headlessSendStatuses.isSuperset(of: ["draft", "dialog", "composer_unread"]))
     }
 
     func testEachRefusedSendWritesOneDiagnosticsLine() throws {
@@ -4051,6 +4145,60 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
         XCTAssertEqual(rig.writer.received, line + Data([13, 13]), "the line once, then a bare Return")
         XCTAssertNil(rig.ledger.headlessStrandedEpoch)
         XCTAssertFalse(rig.ledger.strandedPending)
+    }
+
+    // MARK: - `c11 send` to a seat with no screen (C11-724)
+
+    /// A draft typed before the relaunch sits in the composer of a seat restored with no screen. hc reports
+    /// the agent idle, and that is all the send used to ask. The send reads the composer and refuses.
+    func testASendToASeatWithNoScreenRefusesADraftSomeoneLeft() async throws {
+        let rig = try await rig(leftover: "half typed draft")
+        defer { withExtendedLifetime(rig.workspace) {} }
+        XCTAssertEqual(HCHeadless.sendDecision(record: rig.record, allowUnguarded: false), .deliver,
+                       "hc's status alone admits the send")
+        let decision = await rig.workspace.headlessSendComposerDecision(surfaceId: rig.panel.id)
+        XCTAssertEqual(decision, .refuse(reason: "draft"))
+        XCTAssertTrue(rig.session.writers.allSatisfy { $0.received.isEmpty }, "nothing is written")
+    }
+
+    /// The common case is unchanged: an idle agent with an empty composer takes the send after one read.
+    func testASendToAnIdleSeatWithNoScreenAndAnEmptyComposerDelivers() async throws {
+        let rig = try await rig()
+        defer { withExtendedLifetime(rig.workspace) {} }
+        let decision = await rig.workspace.headlessSendComposerDecision(surfaceId: rig.panel.id)
+        XCTAssertEqual(decision, .deliver(guardStatus: "checked"))
+        XCTAssertEqual(rig.paintReads, 1, "one read is enough")
+    }
+
+    /// A read that fails once is tried again inside the same send.
+    func testASendReadsAgainWhenAReadFails() async throws {
+        let rig = try await rig()
+        defer { withExtendedLifetime(rig.workspace) {} }
+        rig.failNextReads = 1
+        let decision = await rig.workspace.headlessSendComposerDecision(surfaceId: rig.panel.id)
+        XCTAssertEqual(decision, .deliver(guardStatus: "checked"))
+        XCTAssertEqual(rig.paintReads, 2)
+    }
+
+    /// A composer that cannot be read: a restored seat may hold a draft, so the send is refused; a seat c11
+    /// launched in this run that has never had a screen cannot, so an idle one takes the send.
+    func testAnUnreadableComposerDeliversOnlyToAnIdleSeatNobodyHasSeen() async throws {
+        let rig = try await rig()
+        defer { withExtendedLifetime(rig.workspace) {} }
+        rig.failNextReads = 100
+        XCTAssertFalse(rig.panel.surface.hcLaunchedUnseen, "this seat was restored")
+        var decision = await rig.workspace.headlessSendComposerDecision(surfaceId: rig.panel.id)
+        XCTAssertEqual(decision, .refuse(reason: "composer_unread"))
+        XCTAssertEqual(rig.paintReads, HCHeadless.sendComposerReads, "every read the send allows was tried")
+
+        rig.panel.surface.hcLaunchedUnseenForTesting = true
+        decision = await rig.workspace.headlessSendComposerDecision(surfaceId: rig.panel.id)
+        XCTAssertEqual(decision, .deliver(guardStatus: "headless_unseen"))
+
+        // Mid-turn by hc's word (no journal row here): the unread composer refuses.
+        report(rig, "working", turn: 2)
+        decision = await rig.workspace.headlessSendComposerDecision(surfaceId: rig.panel.id)
+        XCTAssertEqual(decision, .refuse(reason: "composer_unread"))
     }
 
     /// Repair 1b: a `c11 send` to the same panel while a doorbell is between its line and its Return would be

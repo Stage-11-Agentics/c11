@@ -1405,6 +1405,9 @@ Changes in 2.0.2 to 2.0.4:
   clicked nothing and left no unsent text-box text since the ring, and no
   other writer's input has gone to the panel since the line, is being
   written or is waiting to be.
+  A pause from an agent's send, a Feed answer, a launch line or the
+  operator's input is never lifted this way. The mail stays unread and
+  rings again at the agent's next idle period.
 - The doorbell is not typed into an agent whose turn c11 does not know
   unless the same screen read shows that agent idle at its prompt
   (C11-712). An empty composer alone is not evidence: a working agent
@@ -1412,9 +1415,6 @@ Changes in 2.0.2 to 2.0.4:
 - `c11 send` to an agent in a panel with no screen reads the composer from
   the terminal's own paint first and refuses a draft, a dialog, or a
   composer it cannot read (C11-724), unless `--allow-unguarded` is passed.
-  A pause from an agent's send, a Feed answer, a launch line or the
-  operator's input is never lifted this way. The mail stays unread and
-  rings again at the agent's next idle period.
 - Refused input is logged by shape (2.0.3, C11H-443). While a terminal
   reconnects, the first eight refused native writes per input-port
   binding log one line each (`com.stage11.c11`, category `hc.input`) with

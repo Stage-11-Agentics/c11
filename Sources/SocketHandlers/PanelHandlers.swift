@@ -29,7 +29,12 @@ private final class HCSocketSendResult: @unchecked Sendable {
     /// in that state wrote nothing, and says so.
     private var reading = false
     func setOnlyReading(_ value: Bool) { lock.lock(); reading = value; lock.unlock() }
-    var onlyReading: Bool { lock.lock(); defer { lock.unlock() }; return reading }
+    /// The outcome and guard status as they stand, in one step. A send still only reading has refused
+    /// nothing yet and written nothing: it reads as busy.
+    func readSettled() -> (HCInputOutcome?, String) {
+        lock.lock(); defer { lock.unlock() }
+        return (value ?? (reading ? .refused(.queueFull) : nil), status)
+    }
     func set(_ outcome: HCInputOutcome) { lock.lock(); value = outcome; lock.unlock() }
     func setGuardStatus(_ value: String) { lock.lock(); status = value; lock.unlock() }
     func read() -> (HCInputOutcome?, String) { lock.lock(); defer { lock.unlock() }; return (value, status) }
@@ -1626,10 +1631,10 @@ extension TerminalController {
             // for its actual receipt, including any body prefix already sent.
             _ = done.wait(timeout: .now() + 2)
         }
-        let (written, guardStatus) = result.read()
-        // C11-724: out of time while still reading the composer of a panel with no screen. No write was asked
-        // for and the cancelled send asks for none, so this is busy, not an interrupted write.
-        guard let outcome = written ?? (result.onlyReading ? HCInputOutcome.refused(.queueFull) : nil) else {
+        // C11-724: out of time while still reading the composer of a panel with no screen, no write was asked
+        // for and the cancelled send asks for none: that is busy, not an interrupted write.
+        let (settled, guardStatus) = result.readSettled()
+        guard let outcome = settled else {
             return .err(code: "hc_input_unconfirmed", message: String(localized: "hc.input.interrupted",
                 defaultValue: "Input interrupted. Some input may have arrived. Previous input will not be sent again."),
                 data: ["retry_safe": false, "submitted": false, "delivered": false])
@@ -1818,6 +1823,7 @@ extension TerminalController {
             case ok
             case unknownKey
             case surfaceNotReady
+            /// Refused with nothing sent: the panel's input is paused, or a mail line is being typed into it.
             case inputPaused(V2CallResult)
         }
         let phaseBSema = DispatchSemaphore(value: 0)
@@ -1839,6 +1845,14 @@ extension TerminalController {
             // while another writer's paste-then-Return is in flight waits for
             // it instead of landing inside it.
             let terminalSurface = resolved.terminalPanel.surface
+            // C11-713: a mail doorbell's line is out in this panel with its Return still to come. A key now
+            // would edit that line or be submitted with it: busy, nothing sent, safe to send again.
+            if MailboxDoorbellRing.isOpen(resolved.panelId) {
+                phaseBOutcome = .inputPaused(.err(code: "hc_input_" + HCInputRefusal.queueFull.rawValue,
+                    message: HCInputNotice.refused(.queueFull).agentMessage(panelRef: resolved.panelIdString),
+                    data: ["outcome": "refused", "delivered": false, "retry_safe": true]))
+                return
+            }
             // C11H-124: a paused panel drops keys inside the input coordinator, so the
             // key would be reported sent and do nothing. Say it is paused instead.
             if let refusal = HCPausedInputGate.keyRefusal(policy: terminalSurface.hcSession?.disconnectedInput,

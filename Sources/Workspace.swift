@@ -8494,14 +8494,16 @@ final class Workspace: Identifiable, ObservableObject {
                                           native: ghostty_surface_t) -> MailboxIdleScreen.Verdict {
         let near = MailboxIdleScreen.verdict(region: region, harness: harness)
         guard near == .idle else { return near }
-        var screen: [String]?
-        if case .success(let bytes) = TerminalController.shared.captureTerminalReadBytes(
+        return MailboxIdleScreen.verdict(near: near, screen: mailboxActiveScreenLines(native))
+    }
+
+    /// The rows of the screen as it stands, top to bottom. Nil when the read lost the terminal's lock.
+    private func mailboxActiveScreenLines(_ native: ghostty_surface_t) -> [String]? {
+        guard case .success(let bytes) = TerminalController.shared.captureTerminalReadBytes(
             surface: native, includeScrollback: false, isAbandoned: { false }, regions: [GHOSTTY_POINT_ACTIVE]),
-           let active = bytes.active {
-            screen = String(decoding: active, as: UTF8.self)
-                .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        }
-        return MailboxIdleScreen.verdict(near: near, screen: screen)
+              let active = bytes.active else { return nil }
+        return String(decoding: active, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
     /// C11-712: nothing reports where this panel's agent is in its turn. A panel with no screen is rung only on
@@ -8662,15 +8664,12 @@ final class Workspace: Identifiable, ObservableObject {
     private func noteMailboxWait(surfaceId: UUID, outcome: MailboxDispatchLog.HandlerOutcome, reason: String) {
         // C11-712: the turn-unknown hold keeps the time it began across the rows between its looks, so the
         // panel can say when it has lasted too long.
-        let row: MailboxIdleScreen.HoldRow
-        switch outcome {
-        case .doorbell: row = reason == "started" ? .other : .ended
-        case .doorbellSkipped, .doorbellCapped:
-            row = reason == MailboxIdleScreen.hold ? .held : reason == "gate_closed" ? .ended : .other
-        default: row = .other
-        }
-        mailboxTurnUnknownClock[surfaceId] = MailboxIdleScreen.holdClock(mailboxTurnUnknownClock[surfaceId], row: row,
-            queuedIds: mailboxStdinState.buffer.queuedEntries(surfaceId: surfaceId).map(\.id), now: Date())
+        // The clock is for mail no ring has covered: covered mail is delivered and waits to be read.
+        let covered = mailboxStdinState.doorbell.ledger(for: surfaceId).coveredIds
+        mailboxTurnUnknownClock[surfaceId] = MailboxIdleScreen.holdClock(mailboxTurnUnknownClock[surfaceId],
+            row: MailboxIdleScreen.holdRow(ring: outcome == .doorbell, reason: reason),
+            queuedIds: mailboxStdinState.buffer.queuedEntries(surfaceId: surfaceId).map(\.id).filter { !covered.contains($0) },
+            now: Date())
         switch outcome {
         case .doorbell:
             mailboxWaitByPanel.removeValue(forKey: surfaceId)
@@ -10092,8 +10091,15 @@ final class Workspace: Identifiable, ObservableObject {
                     case .open: break
                     case .closed: return no("turn_working")
                     case .unknown:
-                        var idle = self.mailboxIdleScreenVerdict(region: region, harness: harness, native: nativeSurface)
-                        if let seam = self.mailboxDoorbellIdleScreenForTesting { idle = seam(surfaceId) ?? .unread }
+                        var idle = MailboxIdleScreen.verdict(region: region, harness: harness)
+                        if let seam = self.mailboxDoorbellIdleScreenForTesting {
+                            idle = seam(surfaceId) ?? .unread
+                        } else if idle == .idle {
+                            // The foot of the whole screen. A read that lost the terminal's lock to a redraw
+                            // says nothing about the turn: it is a look worth taking again.
+                            guard let screen = self.mailboxActiveScreenLines(nativeSurface) else { return no("read_busy") }
+                            idle = MailboxIdleScreen.verdict(near: idle, screen: screen)
+                        }
                         guard idle == .idle else { return no(MailboxIdleScreen.hold) }
                     }
                 }
@@ -10276,13 +10282,17 @@ final class Workspace: Identifiable, ObservableObject {
                 } else {
                     self.scheduleMailboxDoorbellRecheck(surfaceId: surfaceId, after: MailboxDoorbellSequence.shortRecheck)
                 }
-            case .refused(.guardRefused) where !freshRing && lastNo.why == MailboxIdleScreen.hold:
-                // C11-712: the Return of a line already in the composer, refused because the screen stopped
-                // showing the agent idle with its turn unknown. Zero bytes. No turn edge may ever come, so the
-                // line is looked at again on the held series, as a stranded line is.
+            case .refused(let reason) where !freshRing:
+                // C11-712: the Return of a line already in the composer, refused before any byte: the screen
+                // stopped showing the agent idle with its turn unknown, a read was busy, or the panel's input
+                // was. With the turn unknown no turn edge may ever come, so the line is looked at again on the
+                // held series, as a stranded line is. One row per envelope for each reason.
+                let hold = lastNo.why == MailboxIdleScreen.hold && reason == .guardRefused
+                self.logMailboxDoorbellEntriesOnce(surfaceId: surfaceId, entries: attempted,
+                    outcome: hold ? .doorbellSkipped : .doorbellFailed,
+                    reason: hold ? MailboxIdleScreen.hold : "hc_input_" + reason.rawValue)
                 if let epoch = strandedEpoch {
-                    self.logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: MailboxIdleScreen.hold)
-                    let plan = self.mailboxDoorbellPlan(decision: .skip(reason: MailboxIdleScreen.hold),
+                    let plan = self.mailboxDoorbellPlan(decision: .skip(reason: hold ? MailboxIdleScreen.hold : "draft"),
                         surfaceId: surfaceId, epoch: epoch, busyExhausted: false, strandedDoorbell: true)
                     self.logMailboxDoorbellRelook(attempted, plan: plan, surfaceId: surfaceId)
                     self.scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)

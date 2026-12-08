@@ -3686,6 +3686,25 @@ final class MailboxTurnUnknownTests: XCTestCase {
         // Only the foot is asked: a working row that has scrolled far up the screen is an old one.
         let old = ["✢ Beboppin'… (9m 20s)"] + (1...60).map { "line \($0)" } + composer
         XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: old), .idle)
+        // Above the lowest rows is what the agent last said. Words it quoted there are not a working row.
+        let quoted = ["The footer reads esc to interrupt while it works.", "Thinking… is what the row says."]
+            + (1...22).map { "line \($0)" } + composer
+        XCTAssertEqual(MailboxIdleScreen.verdict(near: .idle, screen: quoted), .idle)
+    }
+
+    /// Which rows keep the hold's clock, and which end it: a row that names the hold keeps it whatever kind of
+    /// row it is, a ring that only started changes nothing, and a taken ring or a turn c11 knows again ends it.
+    func testOnlyATakenRingOrAKnownTurnEndsTheHold() {
+        func row(_ reason: String, ring: Bool = false) -> MailboxIdleScreen.HoldRow {
+            MailboxIdleScreen.holdRow(ring: ring, reason: reason)
+        }
+        XCTAssertEqual(row(MailboxIdleScreen.hold), .held)
+        XCTAssertEqual(row("started", ring: true), .other, "a ring that started may yet be refused")
+        XCTAssertEqual(row("submitted", ring: true), .ended)
+        XCTAssertEqual(row("stranded_return", ring: true), .ended)
+        XCTAssertEqual(row("gate_closed"), .ended, "the turn is known again")
+        XCTAssertEqual(row("unavailable"), .other)
+        XCTAssertEqual(row("operator_active"), .other)
     }
 
     /// The hold keeps the time it began through the rows written between its looks (a ring that started and

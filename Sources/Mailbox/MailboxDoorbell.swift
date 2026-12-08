@@ -867,9 +867,17 @@ enum MailboxIdleScreen {
         guard var screen else { return .unread }
         while let last = screen.last, last.allSatisfy(\.isWhitespace) { screen.removeLast() }
         let foot = Array(screen.suffix(tallFoot))
-        let upper = Array(foot.dropLast(tallFoot / 2))
-        return showsLiveTurn(foot) || (!upper.isEmpty && showsLiveTurn(upper)) ? .liveTurn : .idle
+        if showsLiveTurn(Array(foot.suffix(tallFoot / 2))) { return .liveTurn }
+        // Higher up is mostly what the agent last said, where words such as `esc to interrupt` can be quoted.
+        // Only a working row itself counts there.
+        let upper = foot.dropLast(tallFoot / 2)
+        return upper.contains { workingRow.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }
+            ? .liveTurn : .idle
     }
+
+    /// An agent's working row, whole: a spinner glyph, one word ending in an ellipsis, then its bracket
+    /// (`✢ Beboppin'… (9m 20s · ↓ 33.4k tokens)`).
+    private static let workingRow = try! NSRegularExpression(pattern: #"^\s*[✻✽✶✳✢·*]\s+\S+…\s*\("#, options: [])
 
     /// Each row's text. Nil when a row or cell points outside the capture.
     static func rowTexts(rows: [PromptRegionRow], cells: [PromptRegionCell], text: Data) -> [String]? {
@@ -905,6 +913,15 @@ enum MailboxIdleScreen {
         /// Anything else (a ring that started and was then refused, a busy read, the operator typing). The
         /// hold may resume at the next look, so its clock keeps running.
         case other
+    }
+
+    /// What a row means for the hold. `ring`: the row is a ring's own (it started, or its Return was taken).
+    /// A row that names the hold keeps it, whatever kind of row it is; a taken ring or a turn c11 knows again
+    /// (`gate_closed`) ends it.
+    static func holdRow(ring: Bool, reason: String) -> HoldRow {
+        if ring { return reason == "started" ? .other : .ended }
+        if reason == hold { return .held }
+        return reason == "gate_closed" ? .ended : .other
     }
 
     /// The hold's clock after one more row. A hold that flickers through other rows keeps the time it began,
@@ -1088,10 +1105,6 @@ enum MailboxDoorbellRing {
     /// be refused can be ahead of it for a moment; without a wait the Return would be refused in its place.
     static let returnWaitSeconds: TimeInterval = 1.5
 
-    /// Panels with a doorbell line out and unsettled: from before the line is written until its Return has
-    /// been written or refused, or, when the Return was withheld, until the caller has finished with the line
-    /// (`settled`). `c11 send` reports busy for such a panel: text sent in that gap would be joined to the
-    /// line, or submitted by its Return.
     /// C11-722: whether another writer's input has gone to the panel since c11 wrote its line, or is on its
     /// way. `countedBefore` is the panel's count of other writers' writes before the line (nil when c11 could
     /// not count: the panel is then not c11's to type into); `inFlight` and `waiting` are another writer's
@@ -1105,6 +1118,10 @@ enum MailboxDoorbellRing {
         return !duringOwnWrite && (inFlight || waiting)
     }
 
+    /// Panels with a doorbell line out and unsettled: from before the line is written until its Return has
+    /// been written or refused, or, when the Return was withheld, until the caller has finished with the line
+    /// (`settled`). `c11 send` and `c11 send-key` report busy for such a panel: text sent in that gap would be
+    /// joined to the line, or submitted by its Return, and a key would edit the line.
     @MainActor private static var open: Set<UUID> = []
     @MainActor static func isOpen(_ panelID: UUID) -> Bool { open.contains(panelID) }
     @MainActor static func settled(_ panelID: UUID) { open.remove(panelID) }

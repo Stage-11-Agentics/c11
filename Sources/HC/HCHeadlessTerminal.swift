@@ -147,8 +147,9 @@ enum HCHeadless {
         }
     }
 
-    /// The room a send's write is left to finish in once it has its turn (a paste, then its Return).
-    static let sendWriteRoomSeconds: TimeInterval = 0.75
+    /// The room a send's write is left to finish in once it has its turn: a paste, the pause before its
+    /// Return, and a turn behind another panel's write on the same connection.
+    static let sendWriteRoomSeconds: TimeInterval = 1.25
 
     /// How long a send's write may wait for its turn at the panel's input with `remaining` seconds before the
     /// send gives up and cancels it. Nil when too little is left to start a write that could finish whole.

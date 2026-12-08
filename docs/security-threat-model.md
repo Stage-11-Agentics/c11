@@ -1478,7 +1478,7 @@ CLI/ClaudeMailboxCommand.swift                         (c11 grok-mailbox sidecar
 Sources/Mailbox/MailboxPanelResolver.swift:308-382     (MailboxDeliveryPolicy: mail on by default)
 Sources/Mailbox/MailboxDoorbell.swift:1068-1168        (MailboxDoorbellRing: the line, the checks, the Return alone)
 Sources/Mailbox/MailboxDoorbell.swift:1185-1362        (MailboxDoorbellRecovery: clearing c11's own line)
-Sources/Workspace.swift:10314-10362                    (recovery: look, other writers, Control-U, look)
+Sources/Workspace.swift:10320-10368                    (recovery: look, other writers, Control-U, look)
 Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
 Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)

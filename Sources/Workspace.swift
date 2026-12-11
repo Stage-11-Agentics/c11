@@ -8691,11 +8691,13 @@ final class Workspace: Identifiable, ObservableObject {
             return
         }
         // C11-712: past the ceiling, the panel's mailbox cell and drawer say that mail is waiting on an agent
-        // c11 cannot tell is idle. Any other outcome on this panel's mail ends that line.
+        // c11 cannot tell is idle; at once for an agent whose idle screen c11 has no reader for. Any other
+        // outcome on this panel's mail ends that line.
         let wait = mailboxWaitByPanel[surfaceId]
         let ledger = mailboxStdinState.doorbell.ledger(for: surfaceId)
         MailboxBadgeStore.shared.setTurnUnknownHold(panelId: surfaceId, count: MailboxIdleScreen.panelCount(
             since: wait?.code == MailboxIdleScreen.hold ? wait?.since : nil, now: Date(),
+            harness: surfaceActivityTerminalKind(panelId: surfaceId),
             queuedIds: mailboxStdinState.buffer.queuedEntries(surfaceId: surfaceId).map(\.id),
             coveredIds: ledger.coveredIds))
     }

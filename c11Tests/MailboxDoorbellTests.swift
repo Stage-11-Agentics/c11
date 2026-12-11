@@ -3725,20 +3725,45 @@ final class MailboxTurnUnknownTests: XCTestCase {
         XCTAssertNil(MailboxIdleScreen.holdClock(clock, row: .ended, queuedIds: ["a"], now: at(900)))
     }
 
+    /// An agent whose idle screen c11 cannot read (Grok, OpenCode, Pi) is never rung by the screen check: only
+    /// a turn report ends its hold. Its panel says so from the hold's first look, not after ten silent minutes.
+    /// Claude Code and Codex, which ring the moment their screen shows them idle, keep the ceiling.
+    func testAnAgentWithNoIdleScreenReaderShowsTheLineAtOnce() {
+        let began = Date(timeIntervalSince1970: 1_000)
+        func count(_ harness: String?, after seconds: TimeInterval, since: Date? = began, covered: Set<String> = []) -> Int {
+            MailboxIdleScreen.panelCount(since: since, now: began.addingTimeInterval(seconds), harness: harness,
+                                         queuedIds: ["a", "b"], coveredIds: covered)
+        }
+        for harness in ["grok", "opencode", "pi"] {
+            XCTAssertFalse(MailboxIdleScreen.knows(harness: harness), harness)
+            XCTAssertEqual(count(harness, after: 0), 2, harness)
+            XCTAssertEqual(count(harness, after: 30, covered: ["a"]), 1, "\(harness): covered mail is not waiting on this")
+            XCTAssertEqual(count(harness, after: 3_600), 2, harness)
+            XCTAssertEqual(count(harness, after: 0, since: nil), 0, "\(harness): no hold, no line")
+        }
+        XCTAssertEqual(count(nil, after: 0), 2, "a panel whose agent c11 cannot name has no reader either")
+        for harness in ["claude-code", "codex"] {
+            XCTAssertEqual(count(harness, after: 0), 0, harness)
+            XCTAssertEqual(count(harness, after: MailboxIdleScreen.ceiling - 1), 0, harness)
+            XCTAssertEqual(count(harness, after: MailboxIdleScreen.ceiling), 2, harness)
+        }
+    }
+
     /// A hold that outlasts the ceiling shows a line on the panel: in the mailbox cell's help and label, and
     /// in the drawer. Before it, and for any other hold, there is none.
     func testAHoldPastTheCeilingShowsALineOnThePanel() {
         let began = Date(timeIntervalSince1970: 1_000)
         func count(after seconds: TimeInterval, covered: Set<String> = []) -> Int {
-            MailboxIdleScreen.panelCount(since: began, now: began.addingTimeInterval(seconds),
-                                                   queuedIds: ["a", "b"], coveredIds: covered)
+            MailboxIdleScreen.panelCount(since: began, now: began.addingTimeInterval(seconds), harness: "claude-code",
+                                         queuedIds: ["a", "b"], coveredIds: covered)
         }
         XCTAssertEqual(MailboxIdleScreen.ceiling, 600)
         XCTAssertEqual(count(after: 0), 0)
         XCTAssertEqual(count(after: MailboxIdleScreen.ceiling - 1), 0)
         XCTAssertEqual(count(after: MailboxIdleScreen.ceiling), 2)
         XCTAssertEqual(count(after: 3_600, covered: ["a"]), 1, "mail a ring already covered is not waiting on this")
-        XCTAssertEqual(MailboxIdleScreen.panelCount(since: nil, now: began, queuedIds: ["a"], coveredIds: []), 0)
+        XCTAssertEqual(MailboxIdleScreen.panelCount(since: nil, now: began, harness: "claude-code", queuedIds: ["a"],
+                                                    coveredIds: []), 0)
 
         let one = MailboxHoldCopy.drawerBanner(heldBehindDraft: 0, heldTurnUnknown: 1)
         let two = MailboxHoldCopy.drawerBanner(heldBehindDraft: 0, heldTurnUnknown: 2)

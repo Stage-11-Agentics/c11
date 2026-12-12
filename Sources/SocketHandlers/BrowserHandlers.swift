@@ -1563,9 +1563,9 @@ extension TerminalController {
                         bypassInsecureHTTPHostOnce: insecureHTTPConsentHost
                     )
                 case .panel, .refuse:
+                    // No view area exists (it would have been joined above) and no room to split.
                     placementStrategy = "panel_in_area"
-                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
-                        ?? ws.paneId(forPanelId: sourceSurfaceId) else { return nil }
+                    guard let pane = ws.paneId(forPanelId: sourceSurfaceId) else { return nil }
                     warningText = "no room to split beside the source panel; opened as a panel in an existing area"
                     return addPanel(in: pane)
                 }

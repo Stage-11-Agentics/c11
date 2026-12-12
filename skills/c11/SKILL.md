@@ -109,7 +109,7 @@ Detail: `c11 guide mailbox`.
 
 ## Show the operator what you made
 
-`c11 show <path|url>` opens a viewer beside you (`--dir <folder>` serves a page's assets); `c11 show close [<path|url>]` closes it. Assume the operator sees it. A nonzero exit means it didn't load: fix that before you say it's ready. Detail: `c11 guide show`.
+`c11 show <path|url>` opens a viewer in the view area, else beside you (`--dir <folder>` serves a page's assets); `c11 show close [<path|url>]` closes it. Assume the operator sees it. A nonzero exit means it didn't load: fix that before you say it's ready. Detail: `c11 guide show`.
 
 ## Map: load a page when you need it
 

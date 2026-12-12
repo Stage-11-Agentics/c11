@@ -260,20 +260,24 @@ final class ViewerAreaPolicyTests: XCTestCase {
                        anchored.id)
     }
 
-    /// Among unanchored view areas: same kind first, then right of the source, then nearest.
-    func testNearestViewAreaPrefersSameKindThenRightOfSource() {
+    /// Among unanchored view areas: right of the source first, then same kind, then nearest.
+    func testNearestViewAreaPrefersRightOfSourceThenSameKind() {
         let source = area(1000, w: 1000, viewOnly: false)
         let leftBrowser = area(0, w: 1000, viewOnly: true, kinds: [.browser])
         let rightMarkdown = area(2000, w: 1000, viewOnly: true, kinds: [.markdown])
-        let areas = [leftBrowser, source, rightMarkdown]
-        XCTAssertEqual(ViewerAreaPolicy.target(kind: .browser, sourceFrame: source.frame, rightNeighbor: nil, areas: areas),
-                       leftBrowser.id)
-        XCTAssertEqual(ViewerAreaPolicy.target(kind: .markdown, sourceFrame: source.frame, rightNeighbor: nil, areas: areas),
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .browser, sourceFrame: source.frame, rightNeighbor: nil,
+                                               areas: [leftBrowser, source, rightMarkdown]),
                        rightMarkdown.id)
 
-        let farRight = area(3000, w: 1000, viewOnly: true, kinds: [.browser])
+        let farRightBrowser = area(3000, w: 1000, viewOnly: true, kinds: [.browser])
         XCTAssertEqual(ViewerAreaPolicy.target(kind: .browser, sourceFrame: source.frame, rightNeighbor: nil,
-                                               areas: [leftBrowser, source, farRight]),
-                       farRight.id)
+                                               areas: [leftBrowser, source, rightMarkdown, farRightBrowser]),
+                       farRightBrowser.id)
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .markdown, sourceFrame: source.frame, rightNeighbor: nil,
+                                               areas: [leftBrowser, source, rightMarkdown, farRightBrowser]),
+                       rightMarkdown.id)
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .markdown, sourceFrame: source.frame, rightNeighbor: nil,
+                                               areas: [leftBrowser, source]),
+                       leftBrowser.id)
     }
 }

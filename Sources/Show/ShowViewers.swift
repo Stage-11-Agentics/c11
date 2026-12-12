@@ -622,8 +622,7 @@ final class ShowViewerController {
                 ws: ws, sourcePanelId: caller, requested: .right, newIsTerminal: false, force: false) {
                 panel = ws.newBrowserSplit(from: caller, orientation: direction.orientation, insertFirst: direction.insertFirst,
                                            url: nil, sticksAsPreferred: false, focus: false, showViewer: session)
-            } else if let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
-                        ?? ws.paneId(forPanelId: caller) {
+            } else if let pane = ws.paneId(forPanelId: caller) {
                 panel = ws.newBrowserSurface(inPane: pane, url: nil, focus: false, sticksAsPreferred: false, showViewer: session)
             } else {
                 panel = nil

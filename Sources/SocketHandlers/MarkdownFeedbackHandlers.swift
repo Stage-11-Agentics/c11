@@ -1234,11 +1234,10 @@ extension TerminalController {
                         focus: v2FocusAllowed()
                     )
                 case .panel, .refuse:
-                    // No room to split: join any markdown area here before stacking
-                    // the doc over the anchor's own panel.
+                    // No view area exists (it would have been joined above) and no room
+                    // to split: stack the doc in the anchor's own area.
                     placementStrategy = "panel_in_area"
-                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
-                        ?? ws.paneId(forPanelId: sourceSurfaceId) else { return nil }
+                    guard let pane = ws.paneId(forPanelId: sourceSurfaceId) else { return nil }
                     warningText = "no room to split beside the source panel; opened as a panel in an existing area"
                     return ws.newMarkdownPanel(inPane: pane, filePath: filePath, fragment: fragment, focus: v2FocusAllowed())
                 }

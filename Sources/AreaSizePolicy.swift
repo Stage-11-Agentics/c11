@@ -316,8 +316,9 @@ enum ViewerAreaPolicy {
     /// The view area to join, or nil when the workspace has none (then split beside the source).
     ///
     /// Order: the source's right-hand neighbour when it is a view area; a view area holding
-    /// a viewer anchored on the source; else the nearest view area, preferring one that already
-    /// holds this kind, then one to the right of the source, then the shortest distance.
+    /// a viewer anchored on the source; else the nearest view area, preferring one to the right
+    /// of the source (where the reading column sits), then one already holding this kind, then
+    /// the shortest distance.
     static func target(
         kind: ViewerKind,
         sourceFrame: CGRect?,
@@ -334,11 +335,11 @@ enum ViewerAreaPolicy {
         }
         func rank(_ area: Area) -> (Int, Int, CGFloat, String) {
             let sameKind = area.kinds.contains(kind) ? 0 : 1
-            guard let sourceFrame else { return (sameKind, 0, 0, area.id.uuidString) }
+            guard let sourceFrame else { return (0, sameKind, 0, area.id.uuidString) }
             let rightOfSource = area.frame.minX >= sourceFrame.maxX - 1 ? 0 : 1
             let dx = area.frame.midX - sourceFrame.midX
             let dy = area.frame.midY - sourceFrame.midY
-            return (sameKind, rightOfSource, (dx * dx + dy * dy).squareRoot(), area.id.uuidString)
+            return (rightOfSource, sameKind, (dx * dx + dy * dy).squareRoot(), area.id.uuidString)
         }
         return viewAreas.min { rank($0) < rank($1) }?.id
     }

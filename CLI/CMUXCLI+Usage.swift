@@ -184,7 +184,7 @@ extension CMUXCLI {
           display-message [-p|--print] <text>
 
           markdown [open] <path>             (open markdown file in formatted viewer panel with live reload)
-          show <path|url> [--dir <folder>] [--wait <s>]   (show a file or URL to the operator beside the caller, from any machine)
+          show <path|url> [--dir <folder>] [--wait <s>]   (show a file or URL to the operator in the view area, else beside the caller, from any machine)
           show close [<path|url>]
 
           messages view                         (open the live local agent-messages page)

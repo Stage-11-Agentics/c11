@@ -1213,7 +1213,7 @@ extension TerminalController {
                     // No anchor in this workspace (cross-workspace open or no caller):
                     // add a panel to an existing area instead of splitting one.
                     placementStrategy = "existing_area"
-                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isMarkdownOnlyPane($0) })
+                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
                         ?? ws.bonsplitController.focusedPaneId else { return nil }
                     return ws.newMarkdownPanel(inPane: pane, filePath: filePath, fragment: fragment, focus: v2FocusAllowed())
                 }
@@ -1237,7 +1237,7 @@ extension TerminalController {
                     // No room to split: join any markdown area here before stacking
                     // the doc over the anchor's own panel.
                     placementStrategy = "panel_in_area"
-                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isMarkdownOnlyPane($0) })
+                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
                         ?? ws.paneId(forPanelId: sourceSurfaceId) else { return nil }
                     warningText = "no room to split beside the source panel; opened as a panel in an existing area"
                     return ws.newMarkdownPanel(inPane: pane, filePath: filePath, fragment: fragment, focus: v2FocusAllowed())

@@ -587,8 +587,8 @@ final class ShowViewerController {
         TerminalController.shared.v2Ref(kind: .surface, uuid: panel) as? String
     }
 
-    /// Beside the caller: join a viewer/browser area anchored on it, else
-    /// split to its right when there is room, else a panel in its area.
+    /// Join the workspace's view area (`ViewerAreaPolicy`), else split to the
+    /// caller's right when there is room, else a panel in its area.
     /// Never takes focus and never selects a workspace.
     private func place(_ session: ShowViewerSession, in ws: Workspace) -> UUID? {
         let caller = session.caller
@@ -622,7 +622,7 @@ final class ShowViewerController {
                 ws: ws, sourcePanelId: caller, requested: .right, newIsTerminal: false, force: false) {
                 panel = ws.newBrowserSplit(from: caller, orientation: direction.orientation, insertFirst: direction.insertFirst,
                                            url: nil, sticksAsPreferred: false, focus: false, showViewer: session)
-            } else if let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isBrowserOnlyPane($0) })
+            } else if let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
                         ?? ws.paneId(forPanelId: caller) {
                 panel = ws.newBrowserSurface(inPane: pane, url: nil, focus: false, sticksAsPreferred: false, showViewer: session)
             } else {

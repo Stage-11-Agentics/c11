@@ -208,3 +208,72 @@ final class AreaSizePolicyTests: XCTestCase {
         XCTAssertEqual(AreaSizeMode.default, .balance)
     }
 }
+
+/// `ViewerAreaPolicy`: where an agent-opened browser, markdown or `show` viewer goes.
+final class ViewerAreaPolicyTests: XCTestCase {
+    private typealias Area = ViewerAreaPolicy.Area
+
+    private func area(
+        _ x: CGFloat, _ y: CGFloat = 0, w: CGFloat = 1300, h: CGFloat = 1555,
+        viewOnly: Bool, kinds: Set<ViewerAreaPolicy.ViewerKind> = [], anchored: Bool = false
+    ) -> Area {
+        Area(id: UUID(), isViewOnly: viewOnly, kinds: kinds, holdsViewerAnchoredOnSource: anchored,
+             frame: CGRect(x: x, y: y, width: w, height: h))
+    }
+
+    /// C11-737: [terminals | browser + markdown], a `show` from a panel that never opened a
+    /// viewer joins the mixed view area instead of splitting the terminal area.
+    func testMixedViewAreaBesideTheSourceIsJoined() {
+        let terminals = area(0, viewOnly: false)
+        let reading = area(1300, viewOnly: true, kinds: [.browser, .markdown])
+        for kind in [ViewerAreaPolicy.ViewerKind.browser, .markdown] {
+            XCTAssertEqual(ViewerAreaPolicy.target(kind: kind, sourceFrame: terminals.frame,
+                                                   rightNeighbor: reading.id, areas: [terminals, reading]),
+                           reading.id)
+        }
+    }
+
+    func testNoViewAreaMeansSplit() {
+        let left = area(0, viewOnly: false)
+        let right = area(1300, viewOnly: false)
+        XCTAssertNil(ViewerAreaPolicy.target(kind: .browser, sourceFrame: left.frame,
+                                             rightNeighbor: right.id, areas: [left, right]))
+    }
+
+    /// A right-hand neighbour that holds a terminal is never joined, even with a view area elsewhere.
+    func testTerminalNeighbourIsSkippedForAViewAreaElsewhere() {
+        let reading = area(0, w: 600, viewOnly: true, kinds: [.markdown])
+        let source = area(600, w: 1000, viewOnly: false)
+        let terminals = area(1600, w: 1000, viewOnly: false)
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .browser, sourceFrame: source.frame,
+                                               rightNeighbor: terminals.id, areas: [reading, source, terminals]),
+                       reading.id)
+    }
+
+    /// A view area holding a viewer this source placed wins over the nearest one.
+    func testAnchoredViewAreaWinsWhenNoNeighbourIsAViewArea() {
+        let source = area(0, w: 1000, h: 700, viewOnly: false)
+        let near = area(1000, w: 1000, h: 700, viewOnly: true, kinds: [.browser])
+        let anchored = area(0, 800, w: 2000, h: 700, viewOnly: true, kinds: [.browser], anchored: true)
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .browser, sourceFrame: source.frame,
+                                               rightNeighbor: nil, areas: [source, near, anchored]),
+                       anchored.id)
+    }
+
+    /// Among unanchored view areas: same kind first, then right of the source, then nearest.
+    func testNearestViewAreaPrefersSameKindThenRightOfSource() {
+        let source = area(1000, w: 1000, viewOnly: false)
+        let leftBrowser = area(0, w: 1000, viewOnly: true, kinds: [.browser])
+        let rightMarkdown = area(2000, w: 1000, viewOnly: true, kinds: [.markdown])
+        let areas = [leftBrowser, source, rightMarkdown]
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .browser, sourceFrame: source.frame, rightNeighbor: nil, areas: areas),
+                       leftBrowser.id)
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .markdown, sourceFrame: source.frame, rightNeighbor: nil, areas: areas),
+                       rightMarkdown.id)
+
+        let farRight = area(3000, w: 1000, viewOnly: true, kinds: [.browser])
+        XCTAssertEqual(ViewerAreaPolicy.target(kind: .browser, sourceFrame: source.frame, rightNeighbor: nil,
+                                               areas: [leftBrowser, source, farRight]),
+                       farRight.id)
+    }
+}

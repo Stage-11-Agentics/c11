@@ -285,3 +285,61 @@ enum AreaSizeSettings {
         return AreaSizeMode.parse(UserDefaults.standard.string(forKey: appStorageKey)) ?? .default
     }
 }
+
+/// Where a browser, markdown or `show` viewer goes when the caller named no area.
+///
+/// A view area is one whose panels are all viewers: browsers and markdown, mixed or
+/// not. What the operator reads shares one view area, so an agent-opened viewer joins
+/// an existing one before c11 splits anything. Splitting beside the source is right only
+/// when the workspace has no view area at all; splitting a terminal area beside an
+/// existing view area leaves the viewer in a middle column (C11-737).
+///
+/// Pure decision core: the workspace describes its areas, this picks one. It unit-tests
+/// in the host-free `c11LogicTests` target.
+enum ViewerAreaPolicy {
+    enum ViewerKind: Hashable {
+        case browser
+        case markdown
+    }
+
+    struct Area: Equatable {
+        let id: UUID
+        /// Every panel in the area is a browser or markdown viewer (and there is at least one).
+        let isViewOnly: Bool
+        /// The viewer kinds the area holds.
+        let kinds: Set<ViewerKind>
+        /// The area holds a viewer an earlier open placed beside the source panel.
+        let holdsViewerAnchoredOnSource: Bool
+        let frame: CGRect
+    }
+
+    /// The view area to join, or nil when the workspace has none (then split beside the source).
+    ///
+    /// Order: the source's right-hand neighbour when it is a view area; a view area holding
+    /// a viewer anchored on the source; else the nearest view area, preferring one that already
+    /// holds this kind, then one to the right of the source, then the shortest distance.
+    static func target(
+        kind: ViewerKind,
+        sourceFrame: CGRect?,
+        rightNeighbor: UUID?,
+        areas: [Area]
+    ) -> UUID? {
+        let viewAreas = areas.filter(\.isViewOnly)
+        guard !viewAreas.isEmpty else { return nil }
+        if let rightNeighbor, viewAreas.contains(where: { $0.id == rightNeighbor }) {
+            return rightNeighbor
+        }
+        if let anchored = viewAreas.first(where: \.holdsViewerAnchoredOnSource) {
+            return anchored.id
+        }
+        func rank(_ area: Area) -> (Int, Int, CGFloat, String) {
+            let sameKind = area.kinds.contains(kind) ? 0 : 1
+            guard let sourceFrame else { return (sameKind, 0, 0, area.id.uuidString) }
+            let rightOfSource = area.frame.minX >= sourceFrame.maxX - 1 ? 0 : 1
+            let dx = area.frame.midX - sourceFrame.midX
+            let dy = area.frame.midY - sourceFrame.midY
+            return (sameKind, rightOfSource, (dx * dx + dy * dy).squareRoot(), area.id.uuidString)
+        }
+        return viewAreas.min { rank($0) < rank($1) }?.id
+    }
+}

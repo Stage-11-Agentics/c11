@@ -1541,7 +1541,7 @@ extension TerminalController {
                 }
                 guard let sourceSurfaceId else {
                     // Cross-workspace and callerless opens never split the focused area.
-                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isBrowserOnlyPane($0) })
+                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
                         ?? ws.bonsplitController.focusedPaneId else { return nil }
                     return addPanel(in: pane)
                 }
@@ -1564,7 +1564,7 @@ extension TerminalController {
                     )
                 case .panel, .refuse:
                     placementStrategy = "panel_in_area"
-                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isBrowserOnlyPane($0) })
+                    guard let pane = ws.bonsplitController.allPaneIds.first(where: { ws.isViewOnlyPane($0) })
                         ?? ws.paneId(forPanelId: sourceSurfaceId) else { return nil }
                     warningText = "no room to split beside the source panel; opened as a panel in an existing area"
                     return addPanel(in: pane)

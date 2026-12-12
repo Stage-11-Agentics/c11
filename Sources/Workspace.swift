@@ -15037,59 +15037,71 @@ final class Workspace: Identifiable, ObservableObject {
         return bonsplitController.tabs(inPane: paneId).firstIndex(where: { $0.id == bonsplitTabId })
     }
 
-    /// True when the area holds at least one panel and every panel in it is markdown.
-    func isMarkdownOnlyPane(_ paneId: PaneID) -> Bool {
+    /// The area a `markdown open` or markdown `show` from this panel should join: any view
+    /// area (browsers and markdown, mixed or not), chosen by `ViewerAreaPolicy`. A nil
+    /// result means the workspace has no view area, so split beside the panel instead.
+    /// Joining keeps repeated opens from halving the source area again and again.
+    func preferredMarkdownTargetPane(fromPanelId panelId: UUID) -> PaneID? {
+        preferredViewerPane(fromPanelId: panelId, kind: .markdown)
+    }
+
+    /// True when the area holds at least one panel and every panel in it is a viewer
+    /// (browser or markdown). Such an area is where the operator reads.
+    func isViewOnlyPane(_ paneId: PaneID) -> Bool {
         let tabs = bonsplitController.tabs(inPane: paneId)
-        guard !tabs.isEmpty else { return false }
-        return tabs.allSatisfy { tab in
+        return !tabs.isEmpty && tabs.allSatisfy { tab in
             guard let panelId = bonsplitTabIdToTabId[tab.id] else { return false }
-            return panels[panelId] is MarkdownPanel
+            return panels[panelId] is BrowserPanel || panels[panelId] is MarkdownPanel
         }
     }
 
-    /// The markdown area a repeated `markdown open` from this panel should join:
-    /// its nearest right-side neighbor when that area holds nothing but markdown,
-    /// else a markdown-only area holding a doc placed beside this panel (the split
-    /// may have flipped below it). A nil result means split beside the panel instead.
-    /// Joining keeps repeated opens from halving the source area again and again.
-    func preferredMarkdownTargetPane(fromPanelId panelId: UUID) -> PaneID? {
-        if let pane = preferredBrowserTargetPane(fromPanelId: panelId), isMarkdownOnlyPane(pane) {
-            return pane
+    /// The view area a viewer opened from `panelId` joins, or nil when the workspace has none.
+    func preferredViewerPane(fromPanelId panelId: UUID, kind: ViewerAreaPolicy.ViewerKind) -> PaneID? {
+        let paneIds = bonsplitController.allPaneIds
+        let frames = Dictionary(
+            bonsplitController.layoutSnapshot().panes.map { ($0.paneId, $0.frame) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        func rect(_ pane: PaneID) -> CGRect? {
+            frames[pane.id.uuidString].map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
         }
-        return bonsplitController.allPaneIds.first { pane in
-            isMarkdownOnlyPane(pane) && bonsplitController.tabs(inPane: pane).contains { tab in
-                guard let docId = bonsplitTabIdToTabId[tab.id] else { return false }
-                return markdownDocAnchors[docId] == panelId
+        let areas = paneIds.map { pane -> ViewerAreaPolicy.Area in
+            let panelIds = bonsplitController.tabs(inPane: pane).compactMap { bonsplitTabIdToTabId[$0.id] }
+            var kinds = Set<ViewerAreaPolicy.ViewerKind>()
+            for id in panelIds {
+                if panels[id] is BrowserPanel { kinds.insert(.browser) }
+                if panels[id] is MarkdownPanel { kinds.insert(.markdown) }
             }
+            return ViewerAreaPolicy.Area(
+                id: pane.id,
+                isViewOnly: isViewOnlyPane(pane),
+                kinds: kinds,
+                holdsViewerAnchoredOnSource: panelIds.contains {
+                    browserPanelAnchors[$0] == panelId || markdownDocAnchors[$0] == panelId
+                },
+                frame: rect(pane) ?? .zero
+            )
         }
+        let chosen = ViewerAreaPolicy.target(
+            kind: kind,
+            sourceFrame: paneId(forPanelId: panelId).flatMap(rect),
+            rightNeighbor: preferredBrowserTargetPane(fromPanelId: panelId)?.id,
+            areas: areas
+        )
+        return chosen.flatMap { id in paneIds.first { $0.id == id } }
     }
 
     /// Doc panel id -> the panel `markdown open` placed it beside. In memory only;
     /// after a restart placement falls back to the right-neighbor check.
     var markdownDocAnchors: [UUID: UUID] = [:]
 
-    /// Browser placement uses the same neighbor lookup as markdown, but never
-    /// joins an unrelated terminal area. Remember anchors for size-policy flips.
-    func isBrowserOnlyPane(_ paneId: PaneID) -> Bool {
-        let tabs = bonsplitController.tabs(inPane: paneId)
-        return !tabs.isEmpty && tabs.allSatisfy { tab in
-            guard let panelId = bonsplitTabIdToTabId[tab.id] else { return false }
-            return panels[panelId] is BrowserPanel
-        }
-    }
-
+    /// Browser panel id -> the panel `browser open` or `show` placed it beside. In memory only.
     var browserPanelAnchors: [UUID: UUID] = [:]
 
+    /// The area a `browser open` or browser `show` from this panel should join: any view
+    /// area, chosen by `ViewerAreaPolicy`. Never an area holding a terminal.
     func preferredBrowserOpenPane(fromPanelId panelId: UUID) -> PaneID? {
-        if let pane = preferredBrowserTargetPane(fromPanelId: panelId), isBrowserOnlyPane(pane) {
-            return pane
-        }
-        return bonsplitController.allPaneIds.first { pane in
-            isBrowserOnlyPane(pane) && bonsplitController.tabs(inPane: pane).contains { tab in
-                guard let browserId = bonsplitTabIdToTabId[tab.id] else { return false }
-                return browserPanelAnchors[browserId] == panelId
-            }
-        }
+        preferredViewerPane(fromPanelId: panelId, kind: .browser)
     }
 
     /// Returns the nearest right-side sibling pane for browser placement.

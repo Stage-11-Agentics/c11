@@ -34,7 +34,7 @@ c11 browser <panel> goto <url> --allow-insecure-http
 
 > **Workspace context:** `browser open` targets the workspace of the terminal where the command is run (via `C11_WORKSPACE_ID`), even if a different workspace is currently focused. Use `--workspace` to override.
 
-**Place browsers by anchor, never by focus.** `browser open`, `open-split`, and `new` anchor on the caller (`$C11_PANEL_ID`) unless `--panel` or `--area` is given. The first open splits beside the anchor when space permits; later opens join its browser area. A cross-workspace `--workspace` open adds a panel to an existing area without splitting. `--area <ref>` adds there without splitting. `open --panel <browser>` still navigates that browser in place; `--panel <terminal>` places beside it.
+**Place browsers by anchor, never by focus.** `browser open`, `open-split`, and `new` anchor on the caller (`$C11_PANEL_ID`) unless `--panel` or `--area` is given. An open joins the workspace's view area (any area holding only browsers and markdown): the one to the anchor's right, else one holding a viewer it opened, else the nearest. Only a workspace with no view area gets a split beside the anchor, when space permits. A cross-workspace `--workspace` open adds a panel to an existing area without splitting. `--area <ref>` adds there without splitting. `open --panel <browser>` still navigates that browser in place; `--panel <terminal>` makes that terminal the anchor.
 
 ```bash
 c11 browser open <url> --panel "$C11_PANEL_ID"

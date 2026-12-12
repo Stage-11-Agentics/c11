@@ -55,7 +55,7 @@ Detail: `c11 guide targeting`.
 - **Two areas is the ceiling you reach on your own.** Count first: `c11 list-areas`. With one area, you may split once (`launch-agent --split right`, `new-split right`). With two or more, add panels: `--area <ref>` on `new-panel`, `launch-agent`, `browser open`, `markdown open`. A third area needs the operator's word.
 - **Group by kind.** What the operator reads (browsers, markdown) shares one area; what runs (agents, shells, tails) shares another.
 - **`launch-agent` without `--area` lands wherever the operator's focus is.** Pass an area explicitly.
-- **Browsers:** `c11 browser open <url>` anchors on you: the first one splits beside you when there is room, later ones join that browser area. Use it, not `open`, for a c11 browser panel.
+- **Browsers:** `c11 browser open <url>` anchors on you: it joins the workspace's view area (browsers and markdown), and splits beside you only when there is none. Use it, not `open`, for a c11 browser panel.
 
 ```bash
 c11 launch-agent --type claude-code --delegated --area area:<n> --prompt-file <brief.md> --json

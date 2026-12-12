@@ -376,7 +376,7 @@ c11 new-panel --type terminal --area area:4
 c11 markdown open plan.md --area area:4
 ```
 
-**Place browsers by anchor, never by focus.** `browser open`, `open-split`, and `new` anchor on the caller (`$C11_PANEL_ID`) unless `--panel` or `--area` is given. The first open splits beside the anchor when space permits; later opens join its browser area. A cross-workspace `--workspace` open adds a panel to an existing area without splitting. `--area <ref>` adds there without splitting, and is how a browser joins a markdown panel's area or any other view area that already exists. `open --panel <browser>` still navigates that browser in place; `--panel <terminal>` places beside it.
+**Place browsers by anchor, never by focus.** `browser open`, `open-split`, and `new` anchor on the caller (`$C11_PANEL_ID`) unless `--panel` or `--area` is given. An open joins the workspace's view area (any area holding only browsers and markdown): the one to the anchor's right, else one holding a viewer it opened, else the nearest. Only a workspace with no view area gets a split beside the anchor, when space permits. A cross-workspace `--workspace` open adds a panel to an existing area without splitting. `--area <ref>` adds there without splitting. `open --panel <browser>` still navigates that browser in place; `--panel <terminal>` places beside it.
 
 ### Size-aware splits
 

@@ -857,6 +857,8 @@ struct HCCoreBinary: Equatable, Sendable {
         "036c5b2fe4babe0d88fd7395f7e770437d3a1b928de28dceb496d03fd2e050ff",
         // c11 2.0.5 (build 205, ca688a240), from the published release's hc-pin.json.
         "fdbe03db295dae01d2a546b646fd27de51c637056e1fd7bcc50d2b81d546507a",
+        // c11 2.0.6 (build 206, 30a9f0550), from the published release's hc-pin.json.
+        "7198ca280ce270d42382600ccecb310bfa708bbb38e0bfc25e65c6d96456baa0",
     ]
 
     static func decodeManifest(at url: URL) throws -> Manifest {

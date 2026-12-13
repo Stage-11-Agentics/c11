@@ -99,6 +99,7 @@ Releases through `release-local.sh` on the build host, from `build-release-local
 | v2.0.3 | 893 (770), `--stage` | 147 | 136 | 84 (37 + 47) | 14 | 1 |
 | v2.0.4 | 874 (753), `--stage` | 137 | 127 | 89 (43 + 46) | 12 | 2 |
 | v2.0.5 | 640 (535), `--stage` | 139 | 130 | 78 (39 + 39) | 12 | 2 |
+| v2.0.6 | 676 (578), `--stage` | 126 | 117 | 80 (41 + 39) | 11 | 2 |
 
 v2.0.2's run before the tag was `release-local.sh --stage` (#424): the real run's signing, app and DMG notarization (33 + 39 s) and appcast signing, nothing published, so its first column includes notarization; guests then took the staged update through Sparkle before the tag. The real run after the tag signed and notarized the same build again.
 
@@ -107,6 +108,8 @@ v2.0.3's run before the tag was a `--stage` run too (app and DMG notarization 41
 v2.0.4's run before the tag was a `--stage` run as well (app and DMG notarization 52 + 38 s); its build step took 753 s. It is the first release whose DMG `release-local.sh` signs itself from the signing keychain (#962), in both runs, with no keychain prompt.
 
 v2.0.5's run before the tag was a `--stage` run (app and DMG notarization 41 + 38 s); its build step took 535 s. The real run came four days later and reused that build.
+
+v2.0.6's run before the tag was a `--stage` run (app and DMG notarization 34 + 38 s); its build step took 578 s. The real run followed an hour later.
 
 End-to-end rehearsal (#815 proof, 2026-10-31, nothing published): scratch release branch to would-publish in 8 min 52 s. Cheap CI was green at 1:57, `c11/pr-swift` at 3:45 (166 s), the build-host dry run finished at 7:10, and notarization at 8:52. With the build done during the staging smoke, tag to published is about 2.5 min. Each run appends its step seconds to `build-release-local/timings.jsonl`; add a row to the release table above.
 

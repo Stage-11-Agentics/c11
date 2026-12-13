@@ -2362,9 +2362,11 @@ extension CMUXCLI {
               open|open-split|new [url] [--area <id|ref>] [--workspace <id|ref|index>] [--window <id|ref|index>] [--profile <name|id>] [--allow-insecure-http]
                 open/open-split/new place by anchor, never by focus (the three names are aliases)
                 without --panel/--area, anchor on $C11_PANEL_ID in $C11_WORKSPACE_ID
-                first open splits beside the anchor when space permits; later opens join its browser area
+                opens join the workspace's view area (only browsers and markdown): right of the anchor,
+                else one holding a viewer it opened, else the nearest; with no view area, split beside
+                the anchor when space permits
                 cross-workspace opens add to an existing area without splitting
-                --area adds a panel there without splitting; --panel anchors beside a terminal
+                --area adds a panel there without splitting; --panel <terminal> sets the anchor
                 open with an explicit browser panel navigates it in place; use new to create another
                 --profile selects one browser profile for this creation only
               profiles list
@@ -2451,7 +2453,7 @@ extension CMUXCLI {
             Usage: c11 show <path|url> [--dir <folder>] [--wait <seconds>]
                    c11 show close [<path|url>] [--dir <folder>]
 
-            Show a file or a URL to the operator, in a viewer beside the calling panel.
+            Show a file or a URL to the operator, in the workspace's view area (beside the calling panel when there is none).
             Works the same from any machine: on a linked machine the path is read from
             that machine and the viewer opens in the operator's c11. Display only: the
             agent can show, re-show and close what it showed, never drive the viewer.
@@ -2504,12 +2506,13 @@ extension CMUXCLI {
               --window <id|ref|index>      Target window
 
             Placement without --area:
-              The doc goes beside its anchor: --panel, else the calling panel
-              ($C11_PANEL_ID) when it is in the target workspace. The first doc splits the
-              anchor's area (size-aware); later docs join the markdown area that first doc
-              made. With no anchor in the target workspace (a cross-workspace
+              The anchor is --panel, else the calling panel ($C11_PANEL_ID) when it is in
+              the target workspace. The doc joins the workspace's view area (an area of
+              only browsers and markdown): right of the anchor, else one holding a viewer
+              it opened, else the nearest. With no view area it splits the anchor's area
+              (size-aware). With no anchor in the target workspace (a cross-workspace
               --workspace open, or a shell outside c11), the doc becomes a panel in an
-              existing markdown area, else the focused area. It never splits the focused
+              existing view area, else the focused area. It never splits the focused
               panel. Pass --panel "$C11_PANEL_ID" or --area to choose explicitly.
 
             Examples:

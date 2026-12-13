@@ -4,7 +4,7 @@ Print this page with `c11 guide show`. `c11 show` in full: viewers, assets, relo
 
 `c11 show <path>` shows a file to the operator from any machine; `c11 show <url>` for anything you host yourself. Anything you show, assume the operator sees. `show` answers whether it loaded; fix a nonzero before you tell the operator it is ready. Keep prototype UI state in the URL hash so it survives live reload.
 
-- The viewer opens beside your panel. `.md` opens in the markdown viewer; other files open in a browser viewer.
+- The viewer joins the workspace's view area (an area holding only browsers and markdown), and opens beside your panel only when there is none. `.md` opens in the markdown viewer; other files open in a browser viewer.
 - `--dir <folder>` lets the page fetch assets from that folder (js, css, json, fonts, images); svg is not served. A nonzero `assets refused` warning means pass `--dir`.
 - While the viewer is visible it reloads when the file changes. Showing the same file again refreshes its viewer.
 - `c11 show close [<path|url>]` closes what you showed: that one, or all of yours.

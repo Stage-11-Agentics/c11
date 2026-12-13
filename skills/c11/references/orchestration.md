@@ -205,7 +205,7 @@ Lineage: Login Button → Lint Fixes sub-agent"
 c11 delegate --panel $PANEL
 
 # 4. Declare what this agent is (so the sidebar chip, title bar, and tree all reflect identity)
-c11 set-agent --workspace $WS --panel $PANEL --type claude-code --model claude-opus-4-7
+c11 set-agent --workspace $WS --panel $PANEL --type claude-code --model <model-id>
 
 # 5. Send the prompt. Name the parent so the sub-agent can keep its own lineage line accurate.
 c11 send --workspace $WS --panel $PANEL "Your panel is named 'Lint Fixes'; your parent is 'Login Button'. Keep the title short and distinct, keep your description current (it is your live subtitle), and keep its last-line 'Lineage:' breadcrumb accurate. Now: fix all lint errors in src/"
@@ -277,7 +277,7 @@ c11 send --workspace $WS --panel $PANEL "Read /tmp/prompt.md and follow the inst
 
 Supported status values: `Idle` (prompt waiting), `Running` (processing a turn), `Needs input` (permission/dialog), plus opt-in verbose tool descriptions. Values are `TitleCase`. The trailing space in the grep anchors the match to just `Idle`.
 
-> **Critical gotcha — workspace aggregation.** `c11 list-status` is workspace-scoped; `--panel` is silently ignored. The `claude_code=...` row reflects activity across **every** Claude Code panel in the workspace, not the one you're targeting. With two or more claudes running (orchestrator + sub-agent, planner + triage + impl, or any parallel review fan-out), the row never decisively reports `Idle` and the `until` loop deadlocks. Prefer the one-shot pattern above whenever any sibling claude is in flight. This gotcha is a known binary limitation (no panel-scoped agent-status query exists); there is no polling recipe that safely substitutes in the multi-claude case.
+> **Critical gotcha — workspace aggregation.** `c11 list-status` is workspace-scoped; `--panel` is silently ignored. The `claude_code=...` row reflects activity across **every** Claude Code panel in the workspace, not the one you're targeting. With two or more claudes running (orchestrator + sub-agent, planner + triage + impl, or any parallel review fan-out), the row never decisively reports `Idle` and the `until` loop deadlocks. Prefer the one-shot pattern above whenever any sibling claude is in flight. For the state of one panel, read `c11 fleet --json` instead: it has one row per agent panel, with its lifecycle.
 
 Additional notes on the polling signal:
 - The signal only exists when claude was launched through c11's bundled PATH. A `claude` invocation that bypasses the PATH wrapper will not emit status. For sub-agents you orchestrate from inside a c11 panel this is almost always fine — the wrapper is the default for `claude` in that context.
@@ -304,13 +304,13 @@ OpenCode has a plugin API with lifecycle events (`session.idle`, `permission.ask
 ### codex
 
 - **Use `codex --yolo`, not `codex exec`.** `codex exec` is headless and non-interactive, appropriate only for background jobs whose output will be read after completion. For a visible c11 panel where the operator should be able to watch or take over, `codex --yolo` is the right invocation.
-- **No PATH wrapper.** codex does not get a c11 wrapper. The sub-agent self-reports sidebar status by calling `c11 set-status` / `c11 set-metadata` from its own lifecycle, following instructions in the c11 skill it loads at session start.
+- **Resume wrapper only.** c11's `codex` wrapper declares the panel's type and captures the session for resume; it reports no status. The sub-agent self-reports with `c11 set-status` / `c11 set-metadata`, following the c11 skill it loads at session start.
 
 ### grok
 
 - **Use `grok --always-approve`.** Grok Build's auto-approve flag (parallel to claude's `--dangerously-skip-permissions` and codex's `--yolo`). TUI alias is `/yolo`. Headless mode is `grok agent` or `grok -p`; do not use either for a visible c11 panel.
 - **Auth gotcha.** OIDC-acquired tokens (`grok login` browser flow) currently 403 at the chat endpoint for non-Heavy SuperGrok tiers. Use an `XAI_API_KEY` from console.x.ai instead; it bypasses the Heavy-only gate.
-- **No PATH wrapper.** Status comes from skill-driven self-reporting, same as kimi.
+- **Resume wrapper only.** c11's `grok` wrapper pins the session id for resume; status comes from skill-driven self-reporting, as for kimi.
 
 ### opencode
 
@@ -338,15 +338,7 @@ There are two deliberate paths between agent panels:
 
 ## Agent-to-agent communication
 
-Sub-agents can `c11 send` directly into each other's terminals — no orchestrator relay required.
-
-```bash
-c11 send --workspace workspace:N --panel panel:M "The number is 42"
-```
-
-This is a powerful primitive for handoffs: agent A finishes a step, writes its result to agent B's terminal.
-
-Structured handoffs can also ride on the metadata blob — agent A writes `c11 set-metadata --workspace $WS --panel $B_PANEL --json '{"handoff":{"from":"A","result":"..."}}'`, and agent B polls with `c11 get-metadata --key handoff`. Pull-on-demand only; there is no subscribe in v1.
+Sub-agents can reach each other directly, with no orchestrator relay: `c11 mailbox send --to <address>` for a handoff or a result (it is recorded, and it reaches the recipient as its next turn), `c11 send` for a short poke (see "Choosing a message channel"). Don't hand off through a metadata key the recipient has to poll for.
 
 ## Sub-agent self-reporting
 

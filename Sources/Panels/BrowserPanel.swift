@@ -3331,7 +3331,10 @@ final class BrowserPanel: Panel, ObservableObject {
         // C11H-399: the session decides what its menu hands out.
         if let showViewer { webView.attachShowViewer(showViewer) }
         focusHandler.webView = webView
-        webView.panelLinkActivation = PanelLinkActivation(webView: webView)
+        // C11-739: a linked machine's show opens no c11 panel link, from a
+        // listed origin or any other page, as its markdown viewer does.
+        webView.panelLinkActivation = PanelLinkActivation(webView: webView,
+                                                          refusesPanelLinks: showViewer?.origin.isRemote == true)
         webView.allowsBackForwardNavigationGestures = true
         if #available(macOS 13.3, *) {
             webView.isInspectable = true

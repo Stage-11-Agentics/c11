@@ -5,9 +5,8 @@ Patterns for running multiple agents in parallel panels and areas: layout, panel
 ## Contents
 
 - [Layout philosophy](#layout-philosophy)
-- [Panel naming (mandatory)](#panel-naming-mandatory)
+- [Panel naming](#panel-naming)
 - [Launching sub-agents in panels](#launching-sub-agents-in-panels)
-- [Ready-state handoff](#ready-state-handoff)
 - [Agent-to-agent communication](#agent-to-agent-communication)
 - [Sub-agent self-reporting](#sub-agent-self-reporting)
 - [Monitoring agents from the orchestrator](#monitoring-agents-from-the-orchestrator)
@@ -48,19 +47,19 @@ When the layout calls for a role agent where you already sit, launch it in a new
 
 Read `c11 tree` before reshaping — splits reshape the screen and disorient every agent and operator looking at it. The layout above is a ceiling proposed once, up front, not grown one split at a time: once the workspace has two areas, every new panel of yours joins the area that holds its kind (`c11 new-panel --area`, `launch-agent --area`), browsers and docs in the view area, agents and shells in the terminal area. Propose layouts; do not impose them.
 
-## Panel naming (mandatory)
+## Panel naming
 
 **Name every panel, including your own.** An unnamed "Claude Code" panel is an unidentifiable agent — useless when multiple agents are running. The sidebar truncates from the right; the full title shows in the panel sheet.
 
-### Titles are short and DISTINCT; the description is the live subtitle
+### Titles are short and distinct; the description is the live subtitle
 
-- **Title = 2–3 words, role-first, distinct.** Make the FIRST word differ between sibling panels
+- **Title = 2–3 words, role-first, distinct.** Make the first word differ between sibling panels
   wherever possible — the leading characters are all that survives sidebar truncation.
   `F2 Routes`, `P2 SPA Plan`, `P4 ImportSync Plan`. Never chain the parent's name into a child
   title (no `Parent :: Child`, no shared prefixes): with six siblings the sidebar becomes a
   wall of identical truncated strings, destroying exactly the information the title exists to
   carry. A run's family identity comes from the workspace and from descriptions.
-- **Description = current work first, lineage LAST.** The sidebar flattens the description to
+- **Description = current work first, lineage last.** The sidebar flattens the description to
   one truncated line after the title, so the opening words must carry the live state — what
   the agent is doing now and the next meaningful gate. Close with a
   `Lineage: <parent> → <role>` breadcrumb as the final line (arrow, never `::`).
@@ -79,7 +78,7 @@ The user may override any panel name; these are defaults, not locks.
 
 ### Who writes the lineage
 
-- **Orchestrator spawning a sub-agent.** Name the child's panel immediately after `c11 new-panel` / `c11 new-split`, **before** launching the sub-agent or sending the prompt — a short distinct role title, plus a description ending with the lineage breadcrumb. The orchestrator knows the lineage, so it writes it — into the description's last line.
+- **Orchestrator spawning a sub-agent.** Pass `--title` to `launch-agent`; on a manual launch, name the child's panel right after `c11 new-panel` / `c11 new-split`, before launching the sub-agent or sending the prompt — a short distinct role title, plus a description ending with the lineage breadcrumb. The orchestrator knows the lineage, so it writes it — into the description's last line.
 - **Sub-agent orienting itself.** Before calling `c11 rename-panel`, read the existing title with `c11 get-titlebar-state`. If the orchestrator pre-named it, keep that name unless your role sharpened — and keep it SHORT and distinct, never re-expanding it into a `Parent :: Child` chain. Preserve the description's `Lineage:` line on every update.
 - **Solo agent (no parent).** Name with your mission.
 
@@ -149,11 +148,12 @@ before assuming it started.
 was observed; `pending` means it was not proven; `waiting_dialog` (Claude, with
 `startup_dialog`) means the process is up but stopped on a chooser such as the
 folder-trust check, whose highlighted option is `No, exit`: read the screen and
-answer it deliberately before sending work. None of them proves the child read
-the brief, landed in
-the intended cwd, resolved the intended work item, or is looking at the expected
-git head. For consequential work, the launch prompt requires one positive receipt
-back to the parent before the child proceeds:
+answer it deliberately before sending work. `--wait-ready <seconds>` waits for
+c11's verdict on the launch's first minute (`ready`, `failed`, `needs_operator`,
+`quiet`). None of them proves the child read the brief, landed in the intended
+cwd, resolved the intended work item, or is looking at the expected git head. For
+consequential work, the launch prompt requires one positive receipt back to the
+parent before the child proceeds:
 
 ```text
 READY <work-item> CWD <absolute-path> HEAD <sha-or-na> BASE <sha-or-na> MODE <active|standby>
@@ -161,135 +161,52 @@ READY <work-item> CWD <absolute-path> HEAD <sha-or-na> BASE <sha-or-na> MODE <ac
 
 For a reviewer, use the sharper verb `REVIEWING` and include the exact head and
 base being reviewed. Long-lived prepared seats report `MODE standby` and name the
-mutation they have **not** started. The parent verifies the receipt against its own
+mutation they have not started. The parent verifies the receipt against its own
 expected values; a visible TUI, an idle status chip, or a successful launch response
 is not a substitute.
 
 c11 owns the panel and liveness fact. The workflow that launched the child owns the
 work-specific fields and decides what must match before work can continue. Put the
-receipt channel in the prompt: direct `c11 send` to the parent, a metadata handoff,
-or a workflow artifact. Do not make the child guess where acknowledgement belongs.
+receipt channel in the prompt: `c11 mailbox send` to the parent's address, or a
+workflow artifact. Do not make the child guess where acknowledgement belongs.
 
-The manual pattern below remains for launches into an *existing* panel, or
-when you need custom composition.
+### Several workers at once
 
-Use **`claude --dangerously-skip-permissions`** — never bare `claude` (stalls on approvals) or `claude -p` (headless, reparented away from c11):
-
-- **`claude -p` (headless)** is reparented to `launchd`. The default socket mode admits only a descendant of c11, so that process cannot call `c11`. Sub-agents then cannot self-report.
-- **Plain `claude`** stalls on every tool call waiting for permission approvals nobody answers.
-- **`claude --dangerously-skip-permissions` in an interactive area** inherits c11 env vars, stays a descendant of c11, and skips approvals. Sub-agents can self-report via `c11 set-status`, `c11 log`, `c11 set-progress`, `c11 set-metadata`.
-
-> **`claude` on PATH is the c11 wrapper.** Inside a c11 panel, `claude` resolves to `Resources/bin/claude` — a PATH-scoped wrapper that injects session-id and hook settings so the sidebar gets `claude_code` status. Always invoke `claude --dangerously-skip-permissions` explicitly in anything you send to an area.
-
-### Standard launch pattern
+Loop the one command: one worker area, one brief file each.
 
 ```bash
-# 1. Create the panel (note the new panel ref from output). new-panel --area <worker area>
-#    once the workspace has two areas; new-split right only while it has one.
-AREA=area:9   # the worker area: the workspace's existing second area, or the one split you make
-c11 new-panel --area $AREA
-# → OK panel:NNN area:MMM workspace:K
-
-# 2. Launch claude
-c11 send --workspace $WS --panel $PANEL "claude --dangerously-skip-permissions"
-
-# 3. Wait for claude to be ready (see polling section), then name the panel: short,
-#    role-first, DISTINCT first word. Lineage goes in the description's LAST line, never the title.
-c11 rename-panel     --workspace $WS --panel $PANEL "Lint Fixes"
-c11 set-description  --workspace $WS --panel $PANEL "Clearing lint errors in src/ before the feature branch merges.
-Lineage: Login Button → Lint Fixes sub-agent"
-
-# 3b. If you will handle this worker's results, make it your delegate before the agent
-#     boots (see "Launch the workers you'll manage as delegates" below). Skip this only
-#     when the operator will drive the child directly or you are handing the work off.
-c11 delegate --panel $PANEL
-
-# 4. Declare what this agent is (so the sidebar chip, title bar, and tree all reflect identity)
-c11 set-agent --workspace $WS --panel $PANEL --type claude-code --model <model-id>
-
-# 5. Send the prompt. Name the parent so the sub-agent can keep its own lineage line accurate.
-c11 send --workspace $WS --panel $PANEL "Your panel is named 'Lint Fixes'; your parent is 'Login Button'. Keep the title short and distinct, keep your description current (it is your live subtitle), and keep its last-line 'Lineage:' breadcrumb accurate. Now: fix all lint errors in src/"
-```
-
-**One-call send.** `c11 send` types the text and dispatches a synthetic Return on the same turn, so the receiving TUI sees one user turn. Pass `--no-submit` to type without executing (e.g., staging a partial line across multiple calls). `send` refuses a recognized operator draft or question/plan dialog and types nothing; A refused send exits nonzero and types nothing: do not press Enter afterwards, and if the operator is mid-draft raise a flag (`c11 raise-flag`) instead of retrying. `send` submits its own Return, so it rarely needs a `send-key enter` after it; when you chain one, write `c11 send --panel <t> "…" && c11 send-key --panel <t> enter` so a refusal stops the chain.
-
-**Bind the directory in the launch.** `launch-agent --cwd <path>` starts the agent there. `new-panel`, `new-split`, and `new-area` take the same `--cwd` (`inherit` is the default). A `cd` in one `send` and the program in the next can run somewhere else. When the shell already exists, use one send: `cd <absolute-path> && <program>`.
-
-### Spawning multiple panels at once
-
-Loop the spawn pattern as panels of one worker area. Capture the new panel ref from each `c11 new-panel` call so you can target it for the rename and send.
-
-```bash
-WS=$(c11 identify | jq -r '.workspace.id')
-AREA=area:9   # the worker area: the workspace's existing second area, or one `new-split right` (the only split you make)
 for ROLE in plan impl review; do
-  PANEL=$(c11 new-panel --area $AREA | awk '{print $2}')
-  c11 rename-panel --workspace $WS --panel $PANEL "$ROLE"
-  c11 send       --workspace $WS --panel $PANEL "claude --dangerously-skip-permissions \"<prompt>\""
+  c11 launch-agent --type claude-code --delegated --area "$AREA" --cwd "$DIR" \
+    --prompt-file "briefs/$ROLE.md" --title "$ROLE" --json
 done
 ```
 
 Never loop `new-split`: the third right-split from the same panel leaves areas an eighth of the workspace wide, and c11 refuses any cut that would drop an agent below 80×20 cells (`pane_too_small`). Panels do not shrink.
 
-### For complex prompts: deliver via temp file
+### Launching into an existing panel
 
-Shell escaping of backticks, quotes, and markdown in `c11 send` is brittle. For prompts longer than a sentence or containing special characters:
-
-```bash
-# 1. Write the prompt to a file
-cat > /tmp/agent-prompt.md <<'EOF'
-[complex prompt with backticks, code blocks, etc.]
-EOF
-
-# 2. Tell the agent to read it
-c11 send --workspace $WS --panel $PANEL "Read /tmp/agent-prompt.md and follow the instructions."
-```
-
-## Ready-state handoff
-
-`claude` takes a few seconds to start. Do not `sleep 5` and do not screen-scrape for the prompt glyph. Two patterns solve this depending on whether you need a post-boot conversation or a single-turn handoff.
-
-### Preferred — one-shot prompt via claude argv
-
-For the common orchestration case ("spawn a fresh-context sub-agent with a complete brief"), pass the initial prompt to `claude --dangerously-skip-permissions` as a positional argument. It boots and submits the message in one step, so there is no ready-state race to solve:
+`launch-agent` always makes a new panel. To start an agent in a panel that already exists, name and describe the panel, make it your delegate if you will handle its results, then send one line that binds the directory and passes the brief as the agent's argv prompt, so there is no ready-state wait:
 
 ```bash
-# Complex prompt → stage to file (shell escaping in c11 send is brittle)
-cat > /tmp/agent-prompt.md <<'EOF'
-[full prompt here, with backticks / code blocks / etc.]
-EOF
-
-# One-shot launch — claude consumes the short argv instruction, which points it at the file
-c11 send --workspace $WS --panel $PANEL "cd /path && claude --dangerously-skip-permissions \"Read /tmp/agent-prompt.md and follow the instructions.\""
+c11 rename-panel    --workspace $WS --panel $PANEL "Lint Fixes"
+c11 set-description --workspace $WS --panel $PANEL "Clearing lint errors in src/; next, smoke tests.
+Lineage: Login Button → Lint Fixes"
+c11 delegate --panel $PANEL
+c11 set-agent --workspace $WS --panel $PANEL --type claude-code --model <model-id>
+c11 send --workspace $WS --panel $PANEL "cd /abs/path && claude --dangerously-skip-permissions \"Read /abs/path/brief.md and follow it.\""
 ```
 
-This is the default for orchestrated sub-agents. No polling, no sleep, no screen-scraping. Works regardless of how many other Claude Code panels are in the workspace.
+- **Write the brief to a file** and send only the short instruction to read it: shell escaping of backticks, quotes and markdown in `c11 send` is brittle.
+- **Use the kind's unattended interactive launch** (Per-agent launch quirks, below). Bare `claude` stalls on approvals nobody answers; `claude -p` is headless and reparented to `launchd`, so it cannot call `c11`.
+- **To learn whether a child is up, working or stopped,** read `c11 fleet --json` (one row per agent panel with its lifecycle; `--parent "$C11_PANEL_ID"` narrows it to your children), or launch with `--wait-ready`. Don't `sleep` and guess, and don't read the screen for a prompt glyph.
 
-### Fallback — polling the workspace `claude_code` status
+**One-call send.** `c11 send` types the text and dispatches a synthetic Return on the same turn, so the receiving TUI sees one user turn. Pass `--no-submit` to type without executing (e.g., staging a partial line across multiple calls). `send` refuses a recognized operator draft or question/plan dialog and types nothing; A refused send exits nonzero and types nothing: do not press Enter afterwards, and if the operator is mid-draft raise a flag (`c11 raise-flag`) instead of retrying. `send` submits its own Return, so it rarely needs a `send-key enter` after it; when you chain one, write `c11 send --panel <t> "…" && c11 send-key --panel <t> enter` so a refusal stops the chain.
 
-When you need claude interactive first (e.g. to send follow-up messages over the course of the session) and can guarantee no sibling claude is running concurrently in the workspace, you can poll the sidebar status that the c11 claude PATH wrapper populates:
+**Bind the directory in the launch.** `launch-agent --cwd <path>` starts the agent there. `new-panel`, `new-split`, and `new-area` take the same `--cwd` (`inherit` is the default). A `cd` in one `send` and the program in the next can run somewhere else. When the shell already exists, use one send: `cd <absolute-path> && <program>`.
 
-```bash
-# Wait for claude to reach Idle before sending the prompt
-until c11 list-status --workspace $WS 2>/dev/null | grep -q '^claude_code=Idle '; do sleep 1; done
-c11 send --workspace $WS --panel $PANEL "Read /tmp/prompt.md and follow the instructions."
-```
+### OpenCode's runtime plugin
 
-Supported status values: `Idle` (prompt waiting), `Running` (processing a turn), `Needs input` (permission/dialog), plus opt-in verbose tool descriptions. Values are `TitleCase`. The trailing space in the grep anchors the match to just `Idle`.
-
-> **Critical gotcha — workspace aggregation.** `c11 list-status` is workspace-scoped; `--panel` is silently ignored. The `claude_code=...` row reflects activity across **every** Claude Code panel in the workspace, not the one you're targeting. With two or more claudes running (orchestrator + sub-agent, planner + triage + impl, or any parallel review fan-out), the row never decisively reports `Idle` and the `until` loop deadlocks. Prefer the one-shot pattern above whenever any sibling claude is in flight. For the state of one panel, read `c11 fleet --json` instead: it has one row per agent panel, with its lifecycle.
-
-Additional notes on the polling signal:
-- The signal only exists when claude was launched through c11's bundled PATH. A `claude` invocation that bypasses the PATH wrapper will not emit status. For sub-agents you orchestrate from inside a c11 panel this is almost always fine — the wrapper is the default for `claude` in that context.
-- For TUIs without lifecycle hooks, agents self-report by calling `c11 set-metadata --key status --value idle` / `running` themselves, following the c11 skill. OpenCode's PATH wrapper loads a bundled notification/status plugin per process (see below). If an agent has neither self-reporting nor a plugin, no status is expected.
-
-**Do not** regex for `❯`, `> `, or `Welcome to Claude Code`. Those patterns drift across Claude Code releases and produce silent stalls when they miss (v2.1.114 dropped the box prompt and changed the banner, breaking every previous recipe). Use one-shot argv delivery, or poll the status row when it's safe to do so.
-
-### Claude Code polling and OpenCode's runtime plugin
-
-The Claude Code PATH wrapper at `Resources/bin/claude` injects hooks for that process. The polling recipe above describes its workspace-scoped `claude_code` status. c11 makes no persistent hook/config edits to the provider.
-
-OpenCode has a plugin API with lifecycle events (`session.idle`, `permission.asked`, `session.status`, `session.error`). Its bundled `Resources/bin/opencode` PATH wrapper loads the notification/status plugin for an interactive process in a live c11 terminal. The plugin calls c11's notification, lifecycle and metadata commands; skill installation does not copy it to the tool's persistent plugins directory. The wrapper preserves existing runtime config sources and falls through unchanged outside c11 or when the socket is unavailable. Older persistent copies remain for operator inspection and cleanup; see [notifications](../../../docs/notifications.md#opencode-runtime-plugin).
+c11 makes no persistent hook/config edits to the provider. OpenCode has a plugin API with lifecycle events (`session.idle`, `permission.asked`, `session.status`, `session.error`). Its bundled `Resources/bin/opencode` PATH wrapper loads the notification/status plugin for an interactive process in a live c11 terminal. The plugin calls c11's notification, lifecycle and metadata commands; skill installation does not copy it to the tool's persistent plugins directory. The wrapper preserves existing runtime config sources and falls through unchanged outside c11 or when the socket is unavailable. Older persistent copies remain for operator inspection and cleanup; see [notifications](../../../docs/notifications.md#opencode-runtime-plugin).
 
 ## Per-agent launch quirks
 
@@ -299,7 +216,7 @@ OpenCode has a plugin API with lifecycle events (`session.idle`, `permission.ask
 
 - **Wrapper on PATH.** Inside a c11 panel, `claude` resolves to `Resources/bin/claude`, a PATH-scoped wrapper that injects the session id and hook settings so the sidebar gets `claude_code` status. The launch command stored in `$C11_DEFAULT_AGENT_LAUNCH` always invokes this wrapper.
 - **Never `claude -p`.** Headless mode is reparented to `launchd`, and the default socket mode refuses any caller that is not a descendant of c11. The default-agent resolver uses `claude --dangerously-skip-permissions`, which stays in the panel.
-- **Multi-claude polling deadlock.** `c11 list-status` aggregates per workspace; a second claude in the same workspace makes the `claude_code` row never settle on `Idle`, deadlocking any `until ... grep Idle` poll. Use the one-shot argv pattern (Ready-state handoff above) when any sibling claude is in flight.
+- **`c11 list-status` is workspace-wide.** Its `claude_code` row merges every Claude panel in the workspace and ignores `--panel`, so it can't say whether one child is idle. Read `c11 fleet --json` for one panel's state.
 
 ### codex
 
@@ -325,7 +242,7 @@ OpenCode has a plugin API with lifecycle events (`session.idle`, `permission.ask
 
 ### Banner-string scraping is always wrong
 
-Do not regex `c11 read-screen` output for `❯`, `> `, `Welcome to Claude Code`, `Claude Code v`, or any other prompt or banner string. They drift across releases and produce silent stalls. Use one-shot argv delivery, or poll a status row when it is safe to do so.
+Do not regex `c11 read-screen` output for `❯`, `> `, `Welcome to Claude Code`, `Claude Code v`, or any other prompt or banner string. They drift across releases and produce silent stalls (Claude Code v2.1.114 dropped the box prompt and changed the banner, breaking every recipe built on them). Use one-shot argv delivery, `launch-agent --wait-ready`, or `c11 fleet --json`.
 
 ## Choosing a message channel
 
@@ -358,7 +275,7 @@ c11 set-description "Stage 2 of 3: running smoke tests on PR #42; next, edge-cas
 Lineage: Login Button → Review sub-agent"
 ```
 
-The orchestrator does not need to poll on their behalf. When writing agent prompts, explicitly instruct the sub-agent to call these commands at milestones.
+The orchestrator does not need to poll on their behalf. Keep these for state the operator reads at a glance; refresh at transitions, not on every step.
 
 ## Monitoring agents from the orchestrator
 
@@ -376,6 +293,11 @@ c11 set-status task "3/5 agents complete" --icon "play.fill" --color "#00FF00"
 c11 set-progress 0.6 --label "3/5 subtasks"
 c11 log --source "orchestrator" "Agent A finished; Agent B starting"
 ```
+
+**Stopping is not finishing.** A delegate's stops are hidden from the operator, and one that
+crashes, hits a usage limit or stops on a question never mails you. When a child's report is
+overdue, read `c11 fleet --parent "$C11_PANEL_ID" --json` (each child's lifecycle; `--blocked` and
+`--stalled` narrow it) before you wait longer, and `c11 read-screen` the ones it shows stopped.
 
 ### Launch the workers you'll manage as delegates
 
@@ -416,9 +338,9 @@ attention state.
 
 When spawning sub-agents in c11, include these as first-class instructions in the prompt:
 
-1. **Self-identify immediately.** First action: `c11 identify` + `c11 get-titlebar-state` (to read any lineage the orchestrator pre-wrote) + `c11 rename-panel "<descriptive name>"` + `c11 set-description "<why this area is open right now>"` + `c11 set-agent --type <tui> --model <model-id>`. An unnamed, undescribed, undeclared panel is an unidentifiable agent. If the orchestrator pre-named the panel, keep that name unless your role sharpened, and preserve the description's `Lineage:` line.
-2. **Name every panel you create in both fields, not just the title.** Title is 2–3 words, role-first, and DISTINCT from its siblings — make the first word differ (`Lint Fixes`, `Routes Impl`, `SPA Plan`). Write `c11 set-description` alongside: a one-sentence "what this area is doing right now" first, closed by a `Lineage: A → B → C` breadcrumb as the last line — description is mandatory, not an afterthought. Pass the parent title in the spawn prompt so the sub-agent can keep that breadcrumb accurate if it ever renames itself.
-3. **Report at milestones** via `c11 set-metadata`, `c11 set-status`, `c11 set-progress`, `c11 log`. Interactive `claude --dangerously-skip-permissions` inherits the auth chain, so sub-agents can self-report. **When scope shifts** (new task, different file, pivot) refresh both title and description at the pivot, not at the end — keep the description's `Lineage:` breadcrumb accurate.
+1. **Have it orient by the c11 skill.** Name the skill in the brief: its first-task orientation (title, description, mailbox address) is all the child needs. Pass your own title so it can keep its `Lineage:` line, and tell it to keep a title you pre-named unless its role sharpens.
+2. **Name every panel you create in both fields.** Title: 2–3 words, role-first, its first word distinct from its siblings' (`Lint Fixes`, `Routes Impl`, `SPA Plan`). Description: what the panel is doing now, then a last line `Lineage: A → B → C`.
+3. **Keep the description current at transitions** (new task, different file, pivot), not on every step. The sidebar commands above are for state the operator reads at a glance; results and blockers go by mail (item 8).
 4. **Deliver complex prompts via temp files** — write to a file, tell the agent to read it. Avoids shell-escaping issues with `c11 send`.
 5. **Do not make silent splits.** Panels, not areas: once the workspace has two areas, add every new panel to the area that holds its kind (`new-panel --area`, `launch-agent --area`, `browser open --area`, `markdown open --area`). Propose layouts when they would help; do not impose them.
 6. **Read the room before reshaping it.** `c11 list-areas` counts the areas; `c11 tree --json` gives pixel and percent coordinates for each. c11 refuses a split that would leave an agent under 80×20 cells or a browser under 320×240 pt (`pane_too_small`); treat a half that would land within 15% of that as too small as well, and add a panel instead.

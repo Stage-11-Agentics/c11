@@ -750,6 +750,88 @@ final class PanelLinkListedOriginTests: XCTestCase {
     }
 }
 
+/// C11-739: a browser viewer of a linked machine's show opens no c11 panel
+/// link, from a listed origin or a local page, as its markdown viewer does
+/// (C11-719). Each case reads the handler the real panel installs.
+@MainActor
+final class PanelLinkShowViewerTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suiteName: String!
+    private var list: Set<String> = []
+
+    override func setUp() {
+        super.setUp()
+        _ = NSApplication.shared
+        suiteName = "PanelLinkShowViewerTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+        defaults.set("https://mail.example.com", forKey: PanelLinkOriginSettings.key)
+        list = PanelLinkOriginSettings.listedOrigins(defaults: defaults)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
+    private func activation(_ origin: ShowOrigin?, source: ShowSourceSpec = .url("https://mail.example.com/inbox"))
+        throws -> PanelLinkActivation {
+        let session = origin.map {
+            ShowViewerSession(caller: UUID(), source: source, origin: $0, fetcher: nil, callerTitle: "A")
+        }
+        let panel = BrowserPanel(workspaceId: UUID(), showViewer: session)
+        return try XCTUnwrap((panel.webView as? CmuxWebView)?.panelLinkActivation)
+    }
+
+    /// The handler's own verdict on a main-frame page, with the origin
+    /// WebKit reports for it (a default port is 0).
+    private func admits(_ activation: PanelLinkActivation, _ page: String) -> Bool {
+        let url = URL(string: page)
+        let host = (url?.host ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return activation.admitsLink(pageURL: url, originScheme: url?.scheme ?? "", originHost: host,
+                                     originPort: url?.port ?? 0, listedOrigins: list)
+    }
+
+    private let localPages = ["http://localhost:3000/", "https://127.0.0.1:8443/", "http://[::1]/", "file:///tmp/page.html"]
+
+    func testALinkedMachinesBrowserViewerRefusesAListedOriginAndLocalPages() throws {
+        XCTAssertEqual(list, ["https://mail.example.com"])
+        for source in [ShowSourceSpec.url("https://mail.example.com/inbox"), .path("/home/agent/page.html")] {
+            for container in [nil, "web"] as [String?] {
+                let viewer = try activation(.remote(machine: "studio", container: container), source: source)
+                XCTAssertTrue(viewer.refusesPanelLinks, "\(source.target) \(container ?? "-")")
+                XCTAssertFalse(admits(viewer, "https://mail.example.com/inbox"),
+                               "a linked machine's viewer opened a panel link from a listed origin")
+                for page in localPages {
+                    XCTAssertFalse(admits(viewer, page), "a linked machine's viewer opened a panel link from \(page)")
+                }
+            }
+        }
+    }
+
+    func testAnOrdinaryBrowserPanelStillOpensAListedOrigin() throws {
+        let panel = try activation(nil)
+        XCTAssertFalse(panel.refusesPanelLinks)
+        XCTAssertTrue(admits(panel, "https://mail.example.com/inbox"))
+        for page in localPages { XCTAssertTrue(admits(panel, page), page) }
+        XCTAssertFalse(admits(panel, "https://other.example.com/"))
+    }
+
+    /// A show from this Mac behaves as before, as an ordinary browser panel:
+    /// a listed origin and a local page open panel links; an unlisted origin
+    /// and its own `c11-show:` page do not.
+    func testAShowFromThisMacBehavesAsBefore() throws {
+        for source in [ShowSourceSpec.url("https://mail.example.com/inbox"), .path("/tmp/page.html")] {
+            let viewer = try activation(.local, source: source)
+            XCTAssertFalse(viewer.refusesPanelLinks, source.target)
+            XCTAssertTrue(admits(viewer, "https://mail.example.com/inbox"), source.target)
+            for page in localPages { XCTAssertTrue(admits(viewer, page), "\(source.target) \(page)") }
+            XCTAssertFalse(admits(viewer, "https://other.example.com/"), source.target)
+            XCTAssertFalse(admits(viewer, "c11-show://local/tmp/page.html"), source.target)
+        }
+    }
+}
+
 @MainActor
 final class ExternalPanelLinkRequestTests: XCTestCase {
     private let panelID = UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF")!

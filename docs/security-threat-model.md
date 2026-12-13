@@ -349,7 +349,9 @@ selected workspace, so it is gated on native operator input:
   Cmd-hover destination preview (that is the terminal's), so the link text
   is the page's own word, as on a local page. TLS is WebKit's default: an
   invalid certificate fails the load, with no way past it. Any process that
-  can write the operator's c11 preferences can add an origin.
+  can write the operator's c11 preferences can add an origin. The list never
+  reaches a linked machine's show: its browser viewer, like its markdown
+  viewer, opens no panel link from any page, listed or local (C11-739).
 - Terminals act only on a native Cmd-click on a bare `c11://` URL (Ghostty's
   `link-url` matcher, pinned in the Ghostty fork) or an OSC 8 link, or the
   plain click on an OSC 8 link in a terminal on this Mac below, in a key,
@@ -1853,7 +1855,7 @@ c11Tests/HCRemotePanelTests.swift                      (HCRemoteFileDropTests)
 
 ---
 
-## The `c11 show` viewer (2.0: C11H-228, C11H-247, C11H-353, C11H-377, C11H-386; C11-719, C11-726)
+## The `c11 show` viewer (2.0: C11H-228, C11H-247, C11H-353, C11H-377, C11H-386; C11-719, C11-726, C11-739)
 
 `c11 show <path|url>` opens a display-only viewer beside the calling
 agent's panel: c11's markdown viewer for a markdown file, a browser viewer
@@ -1921,9 +1923,10 @@ Mac:
   fetches no favicon for the viewer, since that fetch would bypass the
   listener.
 - The viewer hands nothing to the default browser (section 4), and nothing
-  leaves it for another app or panel. Open Link in New Panel passes the same
-  rule first. Its context menu has no Share, Search With Google or Services,
-  and force-click link previews are off. It takes no drop from outside its
+  leaves it for another app or panel. A `c11://` link clicked in it opens no
+  panel, even on a page whose origin the operator listed (C11-739). Open Link
+  in New Panel passes the same rule first. Its context menu has no Share,
+  Search With Google or Services, and force-click link previews are off. It takes no drop from outside its
   own page, and no web view takes a link or image dragged out of it. Its file
   chooser gets nothing, and camera and microphone requests are denied.
 
@@ -2042,6 +2045,8 @@ Sources/Panels/MarkdownWebRenderer.swift:1075-1076     (no image root for a link
 Sources/Panels/MarkdownWebRenderer.swift:612           (no local base URL)
 Sources/Panels/MarkdownWebRenderer.swift:97-99         (no Services in its menu)
 Sources/Panels/MarkdownWebRenderer.swift:1097-1100     (no panel links, no force-click preview)
+Sources/Panels/BrowserPanel.swift:3334-3337            (no panel links in a linked machine's browser viewer)
+Sources/PanelLinkActivation.swift:465-466              (admits: a refusing viewer admits no origin)
 Sources/Panels/MarkdownPanel.swift:221                 (a linked machine's markdown navigates nowhere)
 Sources/Panels/MarkdownPanel.swift:649                 (a show address is never a local path)
 Sources/Panels/CmuxWebView.swift:1033                  (no force-click preview in a fenced viewer)

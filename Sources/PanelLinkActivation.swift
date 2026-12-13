@@ -352,7 +352,8 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
     private let noticePresenter = PanelLinkNoticePresenter()
     /// Only the bundled markdown renderer sets this, never browser content.
     private let isMarkdownRenderer: Bool
-    /// C11-719: the markdown viewer of a linked machine's show opens no panel link.
+    /// C11-719, C11-739: a viewer of a linked machine's show, markdown or
+    /// browser, opens no panel link.
     let refusesPanelLinks: Bool
 
     static func installScript(in configuration: WKWebViewConfiguration) {
@@ -447,9 +448,9 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
     }
 
     /// Whether the page now in this web view may open a panel link: the
-    /// bundled markdown renderer's own page (unless it shows a linked
-    /// machine's file), a local file or localhost page, or (C11-735) a page
-    /// of an https origin the operator listed in Settings.
+    /// bundled markdown renderer's own page, a local file or localhost page,
+    /// or (C11-735) a page of an https origin the operator listed in
+    /// Settings. Never in a viewer of a linked machine's show (C11-719, C11-739).
     func admitsLink(pageURL: URL?, originScheme: String, originHost: String, originPort: Int = 0,
                     listedOrigins: Set<String> = []) -> Bool {
         Self.admits(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
@@ -461,6 +462,8 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
                                    originScheme: String, originHost: String, originPort: Int,
                                    isMainFrame: Bool, listedOrigins: Set<String>) -> Bool {
         if isMarkdownRenderer { return isMainFrame && !refusesPanelLinks && pageURL == MarkdownAssetPolicy.entryURL }
+        // C11-739: a linked machine's browser viewer, whatever its page's origin.
+        if refusesPanelLinks { return false }
         return PanelLinkOriginPolicy.allows(scheme: originScheme, host: originHost, isMainFrame: isMainFrame)
             || PanelLinkOriginPolicy.allowsListed(scheme: originScheme, host: originHost, port: originPort,
                                                   pageURL: pageURL, isMainFrame: isMainFrame, listed: listedOrigins)

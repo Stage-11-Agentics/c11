@@ -49,7 +49,7 @@ c11 markdown open /Users/me/project/plan.md
 
 ## Panel Behavior
 
-- Without `--panel` or `--area`, the doc goes beside the caller's panel: the first splits beside it (size-aware), later ones join the markdown area it already opened (`placement=reuse_markdown_area`). A caller outside the target workspace adds a panel to an existing area instead (`existing_area`); the focused panel is never split.
+- Without `--panel` or `--area`, the doc joins the workspace's view area, an area of only browsers and markdown (`placement=reuse_markdown_area`): the one right of the caller, else one holding a viewer it opened, else the nearest. Only with no view area does it split beside the caller (size-aware). A caller outside the target workspace adds a panel to an existing area instead (`existing_area`); the focused panel is never split.
 - With `--panel`, the command navigates that existing Markdown panel in place and records bounded back/forward history.
 - The panel title shows the filename (e.g., `plan.md`).
 - The panel icon is a document icon.

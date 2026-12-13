@@ -946,10 +946,19 @@ enum MailboxIdleScreen {
         return now.timeIntervalSince(since) >= ceiling
     }
 
-    /// The count the panel shows for a hold that began at `since`: the mail no ring has covered, once the hold
-    /// has outlasted the ceiling. Zero before that.
-    static func panelCount(since: Date?, now: Date, queuedIds: [String], coveredIds: Set<String>) -> Int {
-        guard pastCeiling(since: since, now: now) else { return 0 }
+    /// Whether the panel says so for a hold that began at `since`. An agent whose idle screen c11 can read is
+    /// rung the moment that screen shows it idle, so its hold is a wait until it has outlasted the ceiling. An
+    /// agent c11 has no reader for (Grok, OpenCode, Pi) cannot be rung this way at all: only a turn report
+    /// ends its hold, so the panel says so from the hold's first look.
+    static func showsOnPanel(since: Date?, now: Date, harness: String?) -> Bool {
+        guard let since else { return false }
+        return !knows(harness: harness) || pastCeiling(since: since, now: now)
+    }
+
+    /// The count the panel shows for a hold that began at `since`: the mail no ring has covered, once the
+    /// panel says so (`showsOnPanel`). Zero before that.
+    static func panelCount(since: Date?, now: Date, harness: String?, queuedIds: [String], coveredIds: Set<String>) -> Int {
+        guard showsOnPanel(since: since, now: now, harness: harness) else { return 0 }
         return MailboxHoldNotice.uncoveredCount(queuedIds: queuedIds, coveredIds: coveredIds)
     }
 }

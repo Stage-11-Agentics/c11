@@ -6,13 +6,22 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+## [2.0.6] - 2026-12-12
+
+Headline: **c11 2.0.6. A page or a file opens in the view area you already have, a website you choose can open c11 links, and a Grok, OpenCode or Pi panel says at once when c11 is holding its mail.**
+
 ### Added
 
 - **A `c11://panel` or `c11://workspace` link can work on a website you choose.** These links worked only on local pages. List a site's exact https address under Settings > Browser > Sites Allowed to Open c11 Links (for example `https://mail.example.com`), and a link you click on that site's own pages opens the panel or workspace just as it would from a local page. Links inside a frame on the page, pages the site sends you elsewhere, `http`, and any other site or port still show the notice they did before. The list is empty until you add to it. (C11-735)
 
 ### Fixed
 
+- **A page or a file opens in the view area you already have.** In a workspace that keeps a browser and a markdown file together in one area beside its terminals, `c11 show`, `c11 browser open` and `c11 markdown open` run from a terminal split that terminal's area and put the new viewer in a third column between the two. The viewer now joins the view area: the one to the terminal's right, else one that holds a viewer the same terminal opened before, else the nearest. c11 splits beside the terminal only when the workspace has no area that holds only browsers and markdown. (C11-737)
 - **A Grok, OpenCode or Pi panel says at once when c11 is holding its mail.** When c11 does not know such an agent's turn it cannot ring it until the agent reports one, because it has no way to read that agent's idle screen. The panel's mailbox cell and drawer now say so from the first moment (`1 message waiting: c11 cannot tell that this agent is idle, so it has not rung it`), where they stayed silent for 10 minutes. Claude Code and Codex panels, which c11 rings as soon as their screen shows them idle, still say so after 10 minutes. (C11-712)
+
+### Thanks to 1 contributor!
+
+[@BenevolentFutures](https://github.com/BenevolentFutures)
 
 ## [2.0.5] - 2026-12-12
 

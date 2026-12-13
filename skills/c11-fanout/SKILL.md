@@ -28,7 +28,7 @@ Write one file, identical for every member. Members can't ask follow-up question
 - the deliverable:
   - a summary at `<results-dir>/<member>.md`, in a shared directory outside every worktree, covering what the member did, what it chose and why, and what worries it;
   - for write fan-out, the work committed on its branch;
-- the receipt: `When done, run: c11 mailbox send --to <parent-address> --body "DONE <member> <branch|na> <head-sha|na>"`;
+- the receipt: `When done, run: c11 mailbox send --to <parent-address> --body "DONE <member> <branch|na> <head-sha|na>"`. If the task or the environment is broken (a missing file, a failing credential, a tool that fails silently), send `BLOCKED <member> <what is broken>` instead and stop, rather than working around it;
 - isolation: work alone, and don't read, message, or coordinate with other panels or their worktrees.
 
 Comparability is decided here. Members that answered slightly different questions can't be judged against each other.

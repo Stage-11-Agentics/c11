@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Added
+
+- **A `c11://panel` or `c11://workspace` link can work on a website you choose.** These links worked only on local pages. List a site's exact https address under Settings > Browser > Sites Allowed to Open c11 Links (for example `https://mail.example.com`), and a link you click on that site's own pages opens the panel or workspace just as it would from a local page. Links inside a frame on the page, pages the site sends you elsewhere, `http`, and any other site or port still show the notice they did before. The list is empty until you add to it. (C11-735)
+
 ### Fixed
 
 - **A Grok, OpenCode or Pi panel says at once when c11 is holding its mail.** When c11 does not know such an agent's turn it cannot ring it until the agent reports one, because it has no way to read that agent's idle screen. The panel's mailbox cell and drawer now say so from the first moment (`1 message waiting: c11 cannot tell that this agent is idle, so it has not rung it`), where they stayed silent for 10 minutes. Claude Code and Codex panels, which c11 rings as soon as their screen shows them idle, still say so after 10 minutes. (C11-712)

@@ -311,12 +311,13 @@ selected workspace, so it is gated on native operator input:
   and a matching native mouse-up (within 2 points) or Return recorded by the
   web view within one second. A recent input alone never grants navigation.
   Known fail-closed gap: the listener's pattern
-  (`PanelLinkActivation.swift:283`) matches `c11://` but not the `c11h://`
+  (`PanelLinkActivation.swift:490`) matches `c11://` but not the `c11h://`
   alias, so a `c11h://` anchor in a web view never activates and its
   navigation is cancelled like any other panel link.
-- Browser origins are limited to main-frame `file://` pages and HTTP(S) on
-  exactly `localhost`, `127.0.0.1` or `::1`; the markdown renderer only from
-  its own entry page. Other origins, iframes, scripts, redirects, forms,
+- Browser origins are limited to main-frame `file://` pages, HTTP(S) on
+  exactly `localhost`, `127.0.0.1` or `::1`, and the https origins the
+  operator lists (next bullet); the markdown renderer only from its own
+  entry page. Other origins, iframes, scripts, redirects, forms,
   popups, `window.open`, Cmd/middle/modified clicks and `target=_blank` are
   refused, and every `c11:` or `c11h:` navigation that reaches
   `decidePolicyFor` is cancelled, as is a popup to one; neither is ever
@@ -324,6 +325,31 @@ selected workspace, so it is gated on native operator input:
   typed `c11://` URL
   with a notice; `browser open|goto` and the CLI return
   `operator_activation_required`.
+- Listed origins (C11-735). Settings > Browser > Sites Allowed to Open c11
+  Links (`browserPanelLinkOrigins`, one origin per line) is empty by
+  default, and an empty list admits nothing beyond the local origins. A line
+  counts only as an exact `https://host[:port]`: `http`, wildcards, paths,
+  userinfo, queries, fragments, percent-escaped hosts and numbers not
+  written as WebKit writes them (`0x7f.1`, `[2001:0db8::1]`) never match;
+  case and a default `:443` are normalized, a Unicode host is compared in
+  its IDNA (punycode) form, and Settings refuses to save a line that is not
+  such an origin. Settings shows and saves each origin in that matched
+  form, so a look-alike Unicode line (or one written with `defaults`) reads
+  as the punycode host it really names. A click qualifies only when the main frame's security
+  origin is on the list and the page the web view shows has that same
+  origin (`PanelLinkOriginPolicy.allowsListed`), so a look-alike or
+  subdomain host, another port, a frame inside the page (even one from a
+  listed origin), a page a listed origin redirected elsewhere and a `blob:`
+  page are refused. Every native-input requirement above applies first,
+  the grant is the same navigation-only open a local page gets with no
+  added prompt, and an unlisted origin gets the same notice as before.
+  Listing an origin trusts every page and script it serves: on the
+  operator's own click, its links may move the operator to any live panel
+  or workspace whose UUID it knows, and nothing more. Web views have no
+  Cmd-hover destination preview (that is the terminal's), so the link text
+  is the page's own word, as on a local page. TLS is WebKit's default: an
+  invalid certificate fails the load, with no way past it. Any process that
+  can write the operator's c11 preferences can add an origin.
 - Terminals act only on a native Cmd-click on a bare `c11://` URL (Ghostty's
   `link-url` matcher, pinned in the Ghostty fork) or an OSC 8 link, or the
   plain click on an OSC 8 link in a terminal on this Mac below, in a key,
@@ -632,7 +658,8 @@ Sources/Panels/BrowserPanel.swift                      (browser substrate; websi
 Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
 Sources/Panels/BrowserPanel.swift:1780-1794            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
-Sources/PanelLinkActivation.swift:283                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
+Sources/PanelLinkActivation.swift:490                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
+Sources/PanelLinkActivation.swift                      (C11-735: PanelLinkOriginSettings, allowsListed, PanelLinkWebClick verdict)
 Sources/PanelLinkActivation.swift                      (PanelLinkPress: held press, held plain click, click sequence)
 Sources/GhosttyTerminalView.swift                      (terminal link press, hold and replay; plain_click open and cancel)
 Sources/Panels/BrowserPageGuards.swift:13-31           (operator activation windows)

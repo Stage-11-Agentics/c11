@@ -14,7 +14,7 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 - **A Grok, OpenCode or Pi panel says at once when c11 is holding its mail.** When c11 does not know such an agent's turn it cannot ring it until the agent reports one, because it has no way to read that agent's idle screen. The panel's mailbox cell and drawer now say so from the first moment (`1 message waiting: c11 cannot tell that this agent is idle, so it has not rung it`), where they stayed silent for 10 minutes. Claude Code and Codex panels, which c11 rings as soon as their screen shows them idle, still say so after 10 minutes. (C11-712)
 
-## [2.0.5] - 2026-12-08
+## [2.0.5] - 2026-12-12
 
 Headline: **c11 2.0.5. c11 no longer types its mail line into an agent that is working, a mailbox address follows its agent, and c11's folders, control socket, web pages and linked machines' viewers are held to tighter rules.**
 

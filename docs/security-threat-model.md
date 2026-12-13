@@ -311,7 +311,7 @@ selected workspace, so it is gated on native operator input:
   and a matching native mouse-up (within 2 points) or Return recorded by the
   web view within one second. A recent input alone never grants navigation.
   Known fail-closed gap: the listener's pattern
-  (`PanelLinkActivation.swift:490`) matches `c11://` but not the `c11h://`
+  (`PanelLinkActivation.swift:504`) matches `c11://` but not the `c11h://`
   alias, so a `c11h://` anchor in a web view never activates and its
   navigation is cancelled like any other panel link.
 - Browser origins are limited to main-frame `file://` pages, HTTP(S) on
@@ -321,7 +321,7 @@ selected workspace, so it is gated on native operator input:
   popups, `window.open`, Cmd/middle/modified clicks and `target=_blank` are
   refused, and every `c11:` or `c11h:` navigation that reaches
   `decidePolicyFor` is cancelled, as is a popup to one; neither is ever
-  handed to macOS (`BrowserPanel.swift:1757-1771`). The omnibar refuses a
+  handed to macOS (`BrowserPanel.swift:1780-1794`). The omnibar refuses a
   typed `c11://` URL
   with a notice; `browser open|goto` and the CLI return
   `operator_activation_required`.
@@ -660,7 +660,7 @@ Sources/Panels/BrowserPanel.swift                      (browser substrate; websi
 Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
 Sources/Panels/BrowserPanel.swift:1780-1794            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
-Sources/PanelLinkActivation.swift:490                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
+Sources/PanelLinkActivation.swift:504                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
 Sources/PanelLinkActivation.swift                      (C11-735: PanelLinkOriginSettings, allowsListed, PanelLinkWebClick verdict)
 Sources/PanelLinkActivation.swift                      (PanelLinkPress: held press, held plain click, click sequence)
 Sources/GhosttyTerminalView.swift                      (terminal link press, hold and replay; plain_click open and cancel)
@@ -1923,10 +1923,11 @@ Mac:
   fetches no favicon for the viewer, since that fetch would bypass the
   listener.
 - The viewer hands nothing to the default browser (section 4), and nothing
-  leaves it for another app or panel. A `c11://` link clicked in it opens no
-  panel, even on a page whose origin the operator listed (C11-739). Open Link
-  in New Panel passes the same rule first. Its context menu has no Share,
-  Search With Google or Services, and force-click link previews are off. It takes no drop from outside its
+  leaves it for another app or panel. A `c11://` link in it opens no panel on
+  a click or Return, even on a page whose origin the operator listed
+  (C11-739). Open Link in New Panel passes the same rule first. Its context
+  menu has no Share, Search With Google or Services, and force-click link
+  previews are off. It takes no drop from outside its
   own page, and no web view takes a link or image dragged out of it. Its file
   chooser gets nothing, and camera and microphone requests are denied.
 

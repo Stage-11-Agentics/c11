@@ -1423,7 +1423,7 @@ Changes in 2.0.2 to 2.0.4:
   panel (see "Changes in 2.0.5" below).
   The default only makes a panel eligible: every ring check still applies
   (the agent holds the terminal's foreground, and for the typed line no
-  operator draft, holds, flags, the rate cap), and the doorbell still
+  operator draft, holds, the rate cap), and the doorbell still
   types only its fixed
   invitation line. `get-metadata` and `fleet` report the effective value
   and whether the panel set it.

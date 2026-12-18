@@ -48,7 +48,6 @@ enum MailboxDoorbell {
         var inFlight: Bool = false
         /// Native routes never inspect or edit the composer.
         var nativeRoute: Bool = false
-        var flagged: Bool = false
         /// Read by callers. Suppression is never a skip: a parent is waiting.
         var suppressed: Bool = false
         var rungThisEpoch: Bool = false
@@ -236,7 +235,8 @@ enum MailboxDoorbell {
         if !input.stdinDelivery { return .skip(reason: "not_stdin") }
         if input.optedOut { return .skip(reason: "opted_out") }
         if input.inFlight { return .skip(reason: "in_flight") }
-        if input.flagged { return .skip(reason: "flagged") }
+        // C11-742: a flag holds no ring, whoever raised it. The draft, dialog, quiet-window and rate checks below
+        // protect the operator's input; a ring does not lower the flag, so the ask stays up.
         // C11-710: a paused panel takes no input. Named before any screen read, so the hold says what it is.
         // Mail a submitted ring already covered is not held by it: no ring would type for that mail again.
         if input.inputPaused, !input.nativeRoute,
@@ -755,17 +755,6 @@ enum MailboxDoorbellSequence {
         case .written(let receipt)?, .uncertain(let receipt)?: return receipt.bodyBytesWritten > 0 ? true : before
         case .refused?, nil: return before
         }
-    }
-
-    /// Hold only a flag this panel raised for itself. A dispatch flag or an
-    /// operator-designated flag (any other caller, or none) still rings.
-    static func holdsForFlag(isFlagged: Bool, callerPanelId: UUID?, surfaceId: UUID) -> Bool {
-        isFlagged && callerPanelId == surfaceId
-    }
-
-    /// Lowering a flag runs the ring decision again while mail is unread.
-    static func rearmAfterFlagLower(unreadQueued: Bool) -> Rearm {
-        unreadQueued ? .after(0) : .none
     }
 
     /// The quiet window uses the newer of a terminal key and text-box input.

@@ -573,12 +573,6 @@ extension TerminalController {
                     expectedFlagEpoch: expectedEpoch
                 )
                 if result.applied[MetadataKey.flag] == true {
-                    AppDelegate.shared?.workspaceContainingPanel(
-                        panelId: prepared.identity.panelID,
-                        preferredWorkspaceId: prepared.identity.workspaceID
-                    )?.workspace.recheckMailboxDoorbellAfterFlagLower(
-                        surfaceId: prepared.identity.panelID
-                    )
                     return .lowered
                 }
                 return .replaced

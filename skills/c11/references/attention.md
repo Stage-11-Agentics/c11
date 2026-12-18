@@ -94,7 +94,8 @@ jumps to its own kind's next flag in that order. The menu-bar glyph and workspac
   urgent issue whose blast radius crosses other agents. "I finished, please review" is
   waiting, not a flag. If the operator is already in conversation with you, just ask them.
   A delegate also flags when its parent can't or shouldn't judge what it found (see
-  Delegates below).
+  Delegates below). Your mail still rings while your own flag is up, and the ring leaves the
+  flag raised.
 
 ### A flag is the loudest signal
 

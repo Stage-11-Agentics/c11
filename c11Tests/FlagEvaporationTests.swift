@@ -374,8 +374,7 @@ final class FlagEvaporationTests: XCTestCase {
             registryKind: { $0 == kind.id ? kind : nil },
             now: { clock.now },
             schedule: { timers.schedule($0, $1) },
-            barHost: barHost,
-            afterLower: { _ in }
+            barHost: barHost
         ), active: active)
     }
 

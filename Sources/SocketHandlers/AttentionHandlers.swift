@@ -80,7 +80,6 @@ extension TerminalController {
                             surfaceId: surfaceId,
                             by: actor
                         )
-                        workspace.recheckMailboxDoorbellAfterFlagLower(surfaceId: surfaceId)
                     case "flag.undelegate":
                         write = try PanelAttentionService.shared.undelegate(
                             workspaceId: workspace.id,

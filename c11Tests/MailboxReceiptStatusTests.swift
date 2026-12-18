@@ -729,6 +729,54 @@ final class MailboxReceiptStatusTests: XCTestCase {
         XCTAssertEqual(row.deliveryReason, "agent_not_foreground")
     }
 
+    /// C11-742: a skip that says the doorbell does not ring the panel keeps saying it after the arrival's queue row, so
+    /// mail held at an idle prompt never reads "waiting for the agent's next idle prompt". `mailbox.doorbell=off` on
+    /// a panel that set its own delivery says so in plain words, here and in `fleet`. A rescan that queues the mail
+    /// again for a new agent starts over, and a `flagged` row from an older c11 reads as the wait it was.
+    func testANotRungHoldKeepsItsNameAfterTheQueueRow() throws {
+        let now = Date()
+        let t = now.addingTimeInterval(-90)
+        let id = newId(t)
+        try writeLog(dispatched(id, at: t) + [
+            line(stdin(id, .doorbellSkipped, "opted_out"), t.addingTimeInterval(1)),
+            line(stdin(id, .buffered, nil), t.addingTimeInterval(1)),
+        ])
+        try deliverFile(id, to: recipient, read: false)
+        var report = try status(id)
+        var row = try XCTUnwrap(report.recipients.first)
+        XCTAssertEqual(row.delivery, .notRung)
+        XCTAssertEqual(row.deliveryReason, "opted_out")
+        var text = report.humanText(now: now)
+        XCTAssertFalse(text.contains("idle prompt"), text)
+        XCTAssertTrue(text.contains("delivered  no, the panel set mailbox.doorbell=off, so c11 does not ring it"), text)
+        let field = try XCTUnwrap(FleetSnapshot.unreadField(count: 1, oldestAt: t, now: now,
+            formatter: ISO8601DateFormatter(), waitCode: "opted_out") as? [String: Any])
+        XCTAssertEqual(field["reason_text"] as? String, "the panel set mailbox.doorbell=off, so c11 does not ring it")
+
+        // The agent exited to its shell, and the next one is queued again by a rescan whose look logs its own hold.
+        try writeLog(dispatched(id, at: t) + [
+            line(stdin(id, .buffered, nil), t.addingTimeInterval(1)),
+            line(stdin(id, .doorbellSkipped, "shell_prompt"), t.addingTimeInterval(20)),
+            line(stdin(id, .buffered, "inbox_rescan"), t.addingTimeInterval(40)),
+        ])
+        row = try XCTUnwrap(try status(id).recipients.first)
+        XCTAssertEqual(row.delivery, .pending, "the rescan queued it for the new agent")
+        XCTAssertEqual(row.waitReason, "waiting_for_idle")
+
+        let legacy = newId(t)
+        try writeLog(dispatched(legacy, at: t) + [
+            line(stdin(legacy, .doorbellSkipped, "flagged"), t.addingTimeInterval(1)),
+            line(stdin(legacy, .buffered, nil), t.addingTimeInterval(1)),
+        ])
+        try deliverFile(legacy, to: recipient, read: false)
+        report = try status(legacy)
+        row = try XCTUnwrap(report.recipients.first)
+        XCTAssertEqual(row.delivery, .pending)
+        XCTAssertEqual(row.waitReason, "flagged")
+        text = report.humanText(now: now)
+        XCTAssertTrue(text.contains("pending 1m: held: flagged"), text)
+    }
+
     /// C11H-184: hc reports an agent c11 has not confirmed yet (a relaunch, a
     /// reconnecting link). The mail waits; the sender is not told to go around.
     func testUnconfirmedAgentReadsPendingNotCannotRing() throws {

@@ -8312,11 +8312,6 @@ final class Workspace: Identifiable, ObservableObject {
                 optedOut: mailboxDoorbellOptedOut(surfaceId: surfaceId),
                 inFlight: ledger.inFlight,
                 nativeRoute: nativeRoute,
-                flagged: MailboxDoorbellSequence.holdsForFlag(
-                    isFlagged: attention.isFlagged,
-                    callerPanelId: attention.flagCallerPanelId,
-                    surfaceId: surfaceId
-                ),
                 suppressed: attention.suppressed,
                 rungThisEpoch: ledger.rung(in: epoch),
                 turnlessReringDue: MailboxDoorbellSequence.turnlessReringDue(
@@ -9101,20 +9096,6 @@ final class Workspace: Identifiable, ObservableObject {
         guard mailboxDoorbellDeferTokens[surfaceId] == token else { return }
         mailboxDoorbellDeferTokens.removeValue(forKey: surfaceId)
         ringMailboxDoorbellIfStillBuffered(surfaceId: surfaceId, busyTry: busyTry)
-    }
-
-    /// Lowering a flag runs the ring decision again while mail is still queued.
-    /// The hop leaves the key-down path before any typing starts.
-    func recheckMailboxDoorbellAfterFlagLower(surfaceId: UUID) {
-        let unread = mailboxStdinState.buffer.pendingCount(surfaceId: surfaceId) > 0
-        switch MailboxDoorbellSequence.rearmAfterFlagLower(unreadQueued: unread) {
-        case .none:
-            return
-        case .after, .at:
-            DispatchQueue.main.async { [weak self] in
-                self?.ringMailboxDoorbellIfStillBuffered(surfaceId: surfaceId)
-            }
-        }
     }
 
     /// A typed fallback may have been left buffered while an OpenCode v2
@@ -10621,6 +10602,9 @@ final class Workspace: Identifiable, ObservableObject {
             ringMailboxDoorbellIfStillBuffered(surfaceId: surfaceId)
         case .shellPrompt:
             let dropped = mailboxStdinState.buffer.takeQueue(surfaceId: surfaceId)
+            // A rescan for the next agent queues these again; its first look names its own hold, whatever was
+            // logged before the shell prompt.
+            for entry in dropped { mailboxDoorbellLastReason.removeValue(forKey: entry.id) }
             guard let dispatcher = mailboxDispatcher else { return }
             for entry in dropped {
                 dispatcher.logStdinLifecycle(

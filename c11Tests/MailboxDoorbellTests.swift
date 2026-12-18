@@ -238,54 +238,10 @@ final class MailboxDoorbellTests: XCTestCase {
 
     // MARK: - Attention and delivery
 
-    func testSuppressedRingsAndSelfRaisedFlagHolds() {
+    func testSuppressedRings() {
         var suppressed = MailboxDoorbell.Input()
         suppressed.suppressed = true
         XCTAssertEqual(MailboxDoorbell.decide(suppressed), .ring)
-
-        let surface = UUID()
-        var flagged = MailboxDoorbell.Input()
-        flagged.flagged = MailboxDoorbellSequence.holdsForFlag(
-            isFlagged: true,
-            callerPanelId: surface,
-            surfaceId: surface
-        )
-        flagged.suppressed = true
-        XCTAssertEqual(MailboxDoorbell.decide(flagged), .skip(reason: "flagged"))
-        XCTAssertEqual(MailboxDoorbell.arrival(for: .skip(reason: "flagged")), .keep(reason: "flagged"))
-    }
-
-    func testDispatchFlagRingsAndLoweringRearms() {
-        let surface = UUID()
-        let dispatcher = UUID()
-        XCTAssertFalse(MailboxDoorbellSequence.holdsForFlag(
-            isFlagged: true, callerPanelId: dispatcher, surfaceId: surface
-        ))
-        XCTAssertFalse(MailboxDoorbellSequence.holdsForFlag(
-            isFlagged: true, callerPanelId: nil, surfaceId: surface
-        ))
-        XCTAssertTrue(MailboxDoorbellSequence.holdsForFlag(
-            isFlagged: true, callerPanelId: surface, surfaceId: surface
-        ))
-        XCTAssertFalse(MailboxDoorbellSequence.holdsForFlag(
-            isFlagged: false, callerPanelId: surface, surfaceId: surface
-        ))
-
-        var dispatch = MailboxDoorbell.Input()
-        dispatch.flagged = MailboxDoorbellSequence.holdsForFlag(
-            isFlagged: true, callerPanelId: dispatcher, surfaceId: surface
-        )
-        dispatch.prompt = .empty
-        XCTAssertEqual(MailboxDoorbell.decide(dispatch), .ring)
-
-        XCTAssertEqual(
-            MailboxDoorbellSequence.rearmAfterFlagLower(unreadQueued: true),
-            .after(0)
-        )
-        XCTAssertEqual(
-            MailboxDoorbellSequence.rearmAfterFlagLower(unreadQueued: false),
-            .none
-        )
     }
 
     func testOptOutAndNonStdinTypeNothing() {
@@ -1442,7 +1398,6 @@ final class HeldComposerSeriesTests: XCTestCase {
             ("not_stdin", { $0.stdinDelivery = false }),
             ("opted_out", { $0.optedOut = true }),
             ("in_flight", { $0.inFlight = true }),
-            ("flagged", { $0.flagged = true }),
             ("rate_capped", { $0.recentAttempts = MailboxDoorbell.rateCap }),
             ("covered", { $0.coveredIds = ["a"] }),
             ("text_box", { $0.textBoxUnsent = true }),
@@ -2134,8 +2089,7 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         XCTAssertFalse(MailboxDoorbellSequence.needsStrandedLook(stranded))
         XCTAssertFalse(MailboxDoorbellSequence.submitsStranded(stranded, composer: .matches))
         var input = MailboxDoorbell.Input(nativeRoute: true, prompt: nil)
-        input.flagged = true; XCTAssertEqual(MailboxDoorbell.decide(input), .skip(reason: "flagged"))
-        input.flagged = false; input.optedOut = true; XCTAssertEqual(MailboxDoorbell.decide(input), .skip(reason: "opted_out"))
+        input.optedOut = true; XCTAssertEqual(MailboxDoorbell.decide(input), .skip(reason: "opted_out"))
         input.optedOut = false; input.stdinDelivery = false; XCTAssertEqual(MailboxDoorbell.decide(input), .skip(reason: "not_stdin"))
         input.stdinDelivery = true; input.recentAttempts = MailboxDoorbell.rateCap
         XCTAssertEqual(MailboxDoorbell.decide(input), .skip(reason: "rate_capped"))
@@ -2634,9 +2588,6 @@ final class TurnlessReringTests: XCTestCase {
         var textBox = due
         textBox.textBoxUnsent = true
         XCTAssertEqual(MailboxDoorbell.decide(textBox), .skip(reason: "draft"))
-        var flagged = due
-        flagged.flagged = true
-        XCTAssertEqual(MailboxDoorbell.decide(flagged), .skip(reason: "flagged"))
         var typing = due
         typing.focused = true
         typing.operatorKeyAge = 1
@@ -3790,5 +3741,137 @@ final class MailboxTurnUnknownTests: XCTestCase {
         // `mailbox status` and the dispatch trace name the hold from its first look.
         XCTAssertNotNil(MailboxHoldNotice.sentence(outcome: "doorbell_skipped", reason: MailboxIdleScreen.hold))
         XCTAssertNotNil(MailboxHoldNotice.sentence(outcome: "doorbell_recheck", reason: MailboxIdleScreen.hold))
+    }
+}
+
+// C11-742: a flag holds no ring, whoever raised it. A Captain ends a turn that carries an ask by raising its own flag
+// and then waits on its delegates' mail; that mail rings at once. The operator's draft and quiet window still hold
+// the ring with the flag up. Each case runs a local Claude seat through the real hook mapping, the journal reducer
+// and Workspace's own ring decision.
+@MainActor
+final class MailboxSelfFlagDoorbellTests: XCTestCase {
+    private let key = HCTerminalKey(owningCoreID: "local-core", localAddress: "t74")
+    private let agentPID: pid_t = 4711
+    private let device: dev_t = 0x1234
+    private let born: UInt64 = 1_700_000_000_000_000
+    private let instance = UUID()
+
+    private final class Seat {
+        let workspace: Workspace
+        let panel: UUID
+        var journal: JournalSnapshot?
+        var seq: Int64 = 0
+        var rings = 0
+        var screen: PromptInputState = .empty
+        init(workspace: Workspace, panel: UUID) { self.workspace = workspace; self.panel = panel }
+        /// What holds the panel's mail, as `fleet` reads it.
+        @MainActor var wait: String? { workspace.mailboxWaitByPanel[panel]?.code }
+        @MainActor var flagged: Bool { PanelAttentionIndex.shared.snapshot(workspaceId: workspace.id, surfaceId: panel).isFlagged }
+    }
+
+    /// A focused local Claude seat idle at its prompt after one turn: hc reports the agent in front of its
+    /// terminal, and the journal has the turn's start and end.
+    private func idleClaudeSeat() throws -> Seat {
+        let notifications = TerminalNotificationStore.shared
+        notifications.configureDirectFlagAuthorizationHandlerForTesting { $0(true) }
+        notifications.configureDirectFlagAddHandlerForTesting { _, _ in }
+        addTeardownBlock { @MainActor in TerminalNotificationStore.shared.resetDirectFlagDeliveryHandlersForTesting() }
+        let workspace = Workspace()
+        let panel = try XCTUnwrap(workspace.focusedPanelId)
+        let seat = Seat(workspace: workspace, panel: panel)
+        _ = try PanelMetadataStore.shared.setMetadata(workspaceId: workspace.id, surfaceId: panel,
+            partial: ["mailbox.delivery": "stdin"], mode: .merge, source: .explicit)
+        let kind = try XCTUnwrap(HCRemoteStatus.classification(HCForeground(name: "claude", argv: ["claude"])))
+        workspace.setDetectedTerminalType(kind, forSurface: panel)
+        let pid = agentPID, device = device, born = born
+        workspace.mailboxKernel = MailboxAgentForeground.Kernel(
+            processInfo: { $0 == pid ? .init(processGroup: pid, terminalForegroundGroup: pid, terminalDevice: device,
+                                             isZombie: false, startTime: born) : nil },
+            ttyDevice: { $0.hasSuffix("ttys042") ? device : nil },
+            isCanonical: { _ in false })
+        workspace.hcLocalOwnershipRunForTesting = { compute, deliver in deliver(compute()) }
+        // Weak, never unowned: a look the workspace runs after the test lets go of its seat must not abort the runner.
+        workspace.mailboxDoorbellScreenForTesting = { [weak seat] _ in seat?.screen ?? .empty }
+        workspace.mailboxJournalSnapshotForTesting = { [weak seat] in $0 == panel ? seat?.journal : nil }
+        workspace.onMailboxDoorbellRingForTesting = { [weak seat] in if $0 == panel { seat?.rings += 1 } }
+        let record = HCTerminalRecord(key: key, state: .running, machineAvailability: .local, pid: 4242,
+                                      foreground: HCForeground(pid: agentPID, name: "claude", argv: ["claude"]),
+                                      status: "working", statusTimestampMilliseconds: nil, turn: 1, tty: "/dev/ttys042")
+        workspace.noteHCLocalMailbox(panelId: panel, record: record)
+        XCTAssertEqual(workspace.mailboxDoorbellGateState(surfaceId: panel)?.ownsTerminal, true)
+        try hook(seat, "prompt-submit", prompt: "p1")
+        try hook(seat, "stop", prompt: "p1")
+        XCTAssertEqual(workspace.mailboxDoorbellGateState(surfaceId: panel)?.promptGate, .open, "idle at its prompt")
+        XCTAssertEqual(workspace.focusedPanelId, panel)
+        return seat
+    }
+
+    /// One Claude hook as the CLI journals it: the mapping, the reducer, then the projection's route to the mailbox.
+    private func hook(_ seat: Seat, _ subcommand: String, prompt: String) throws {
+        var draft = try XCTUnwrap(ClaudeHookMapping.map(subcommand: subcommand,
+                                                        object: ["session_id": "claude-session", "prompt_id": prompt]))
+        draft.emittedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        draft.panelID = seat.panel
+        draft.workspaceID = seat.workspace.id
+        seat.seq += 1
+        let committed = Int64(Date().timeIntervalSince1970 * 1000) + 1
+        let folded = JournalReducer.fold(previous: seat.journal, draft: draft, sequence: seat.seq, committedAtMs: committed,
+                                         tick: UInt64(seat.seq), instanceID: instance,
+                                         context: JournalContext(eligible: true))
+        XCTAssertEqual(folded.effect, .applied, subcommand)
+        seat.journal = folded.snapshot
+        let result = JournalAppendResult(receipt: JournalReceipt(eventID: draft.eventID, sequence: seat.seq,
+            committedAtMs: committed, replayed: false, projectionEffect: folded.effect), changedSnapshot: folded.snapshot)
+        let boundary = JournalMailboxBoundary.make(draft: draft, result: result, historical: false, pid: agentPID)
+        seat.workspace.noteJournalProjectionForMailbox(folded.snapshot, boundary: boundary, panelID: seat.panel)
+    }
+
+    /// The seat raises its own flag, as `c11 raise-flag --panel "$C11_PANEL_ID"` does: it is the flag's caller.
+    private func raiseOwnFlag(_ seat: Seat) throws {
+        let workspaceId = seat.workspace.id, panel = seat.panel
+        addTeardownBlock { @MainActor in PanelAttentionService.shared.remove(workspaceId: workspaceId, surfaceId: panel) }
+        _ = try PanelAttentionService.shared.raise(workspaceId: workspaceId, surfaceId: panel,
+            reason: "Merge the release branch?", callerPanelId: panel, by: .agent, title: nil)
+        XCTAssertTrue(seat.flagged)
+        XCTAssertEqual(PanelMetadataStore.shared.attentionSnapshot(workspaceId: workspaceId, surfaceId: panel)
+            .flagCallerPanelId, panel, "the panel raised its own flag")
+    }
+
+    private func mail(_ seat: Seat, _ id: String) {
+        _ = seat.workspace.deliverOrBufferMailboxStdin(surfaceId: seat.panel, envelopeId: id,
+                                                       recipientName: "c11-captain", block: "<c11-msg/>")
+    }
+
+    /// The ticket's case: a Captain idle at its prompt with its own flag up gets its delegate's mail at once.
+    func testAnIdleClaudeSeatWithItsOwnFlagUpIsRung() throws {
+        let seat = try idleClaudeSeat()
+        try raiseOwnFlag(seat)
+        mail(seat, "01MSELFFLAGRING00000000001")
+        XCTAssertEqual(seat.rings, 1, "the seat's own flag does not hold its mail")
+        XCTAssertNil(seat.wait, "nothing holds the mail")
+    }
+
+    /// An operator's draft in the composer still holds the mail with the flag up; the ring never types into it.
+    func testADraftStillHoldsTheMailOfASeatWithItsOwnFlagUp() throws {
+        let seat = try idleClaudeSeat()
+        try raiseOwnFlag(seat)
+        seat.screen = .draft
+        mail(seat, "01MSELFFLAGDRAFT0000000001")
+        XCTAssertEqual(seat.rings, 0, "the draft holds the mail")
+        XCTAssertEqual(seat.wait, "draft", "held as a draft")
+        XCTAssertTrue(seat.flagged)
+    }
+
+    /// The operator typed in the focused panel moments ago: the ring waits out the quiet window, flag or no flag.
+    func testTheOperatorQuietWindowHoldsWithOrWithoutTheSeatsOwnFlag() throws {
+        for flagUp in [false, true] {
+            let seat = try idleClaudeSeat()
+            if flagUp { try raiseOwnFlag(seat) }
+            let terminal = try XCTUnwrap(seat.workspace.panels[seat.panel] as? TerminalPanel)
+            terminal.surface.lastOperatorKeyAt = Date()
+            mail(seat, flagUp ? "01MSELFFLAGQUIET000000001" : "01MSELFFLAGQUIET000000000")
+            XCTAssertEqual(seat.rings, 0, "flag up \(flagUp): the quiet window holds the ring")
+            XCTAssertEqual(seat.wait, "operator_active", "flag up \(flagUp)")
+        }
     }
 }

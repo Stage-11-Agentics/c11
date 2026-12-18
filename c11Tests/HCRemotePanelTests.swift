@@ -3375,8 +3375,11 @@ final class StopFailureDoorbellTests: XCTestCase {
     }
 
     /// A draft in the composer still holds the ring the StopFailure opens.
-    func testADraftStillHoldsTheRingAfterAStopFailure() throws {
+    func testADraftStillHoldsTheRingAfterAStopFailure() async throws {
         let seat = try localSeat()
+        // The held composer's own next look, scaled down; the queue stands in for a dispatcher's inbox check.
+        seat.workspace.mailboxDoorbellDelayScaleForTesting = 0.001
+        seat.workspace.mailboxQueueLiveWithoutDispatcherForTesting = true
         try hook(seat, "prompt-submit", prompt: "p1")
         mail(seat, "01M6W0A0000000000000000005")
         seat.screen = .draft
@@ -3384,11 +3387,8 @@ final class StopFailureDoorbellTests: XCTestCase {
         XCTAssertEqual(gate(seat), .open)
         XCTAssertEqual(seat.rings, 0, "the operator's draft holds it")
         seat.screen = .empty
-        seat.workspace.recheckMailboxDoorbellAfterFlagLower(surfaceId: seat.panel)
-        let rang = expectation(description: "the cleared composer rings")
-        DispatchQueue.main.async { rang.fulfill() }
-        wait(for: [rang], timeout: 10)
-        XCTAssertEqual(seat.rings, 1)
+        let rang = await settle { seat.rings == 1 }
+        XCTAssertTrue(rang, "the held draft's next look finds the composer cleared and rings")
     }
 
     // MARK: - Remote (a terminal on another machine)

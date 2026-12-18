@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Fixed
+
+- **An agent that raised its own flag to ask you something now gets its mail at once.** Its mail used to wait until you typed in its panel, sometimes for hours. The flag stays up after the mail rings, and c11 still never types its mail line into a draft you are writing or into a panel you typed in a moment ago. `c11 mailbox status` also names every reason c11 does not ring a panel, such as `mailbox.doorbell=off`, where it used to say the mail was waiting for the agent's next idle prompt. (C11-742)
+
 ## [2.0.6] - 2026-12-12
 
 Headline: **c11 2.0.6. A page or a file opens in the view area you already have, a website you choose can open c11 links, and a Grok, OpenCode or Pi panel says at once when c11 is holding its mail.**

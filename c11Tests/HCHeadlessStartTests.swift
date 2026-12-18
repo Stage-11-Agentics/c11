@@ -3696,8 +3696,11 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
         var rows: [(outcome: MailboxDispatchLog.HandlerOutcome, reason: String, why: String?)] = []
         /// Each scheduled look's delay, unscaled.
         var rechecks: [TimeInterval] = []
-        init(session: LifecycleSession, workspace: Workspace, panel: TerminalPanel, group: pid_t) {
+        /// hc's foreground name for the agent: `codex` or `claude`.
+        let agent: String
+        init(session: LifecycleSession, workspace: Workspace, panel: TerminalPanel, group: pid_t, agent: String) {
             self.session = session; self.workspace = workspace; self.panel = panel; foregroundGroup = group
+            self.agent = agent
         }
         var writer: HeadlessWriter { session.writers[0] }
         @MainActor var ledger: MailboxDoorbell.Ledger { workspace.mailboxDoorbellLedgerForTesting(surfaceId: panel.id) }
@@ -3712,25 +3715,26 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
 
         var paint: HCComposerPaint {
             let text = composer
+            if agent == "claude" { return HCPaintScreenTests.claude(text, cursorColumn: 2 + text.count) }
             if text.isEmpty { return HCPaintScreenTests.codex(HCPaintScreenTests.faint("Ask Codex to do anything")) }
             return HCPaintScreenTests.codex(text, cursorColumn: 2 + text.count)
         }
     }
 
-    private func record(_ status: String, turn: Int64) -> HCTerminalRecord {
+    private func record(_ status: String, turn: Int64, agent: String = "codex") -> HCTerminalRecord {
         HCTerminalRecord(key: key, state: .running, machineAvailability: .local, pid: 4242,
-                         foreground: HCForeground(pid: agentPID, name: "codex", argv: ["codex"]),
+                         foreground: HCForeground(pid: agentPID, name: agent, argv: [agent]),
                          status: status, statusTimestampMilliseconds: nil, turn: turn, tty: "/dev/ttys042")
     }
 
     private func report(_ rig: Rig, _ status: String, turn: Int64) {
-        rig.record = record(status, turn: turn)
+        rig.record = record(status, turn: turn, agent: rig.agent)
         rig.workspace.noteHCLocalMailbox(panelId: rig.panel.id, record: rig.record)
     }
 
     /// A headless hc terminal (no surface, a headless bridge, a real coordinator) whose Codex has been idle since
     /// c11 started: hc's restore seed is the only report it has.
-    private func rig(leftover: String = "", delivery: String? = "stdin") async throws -> Rig {
+    private func rig(leftover: String = "", delivery: String? = "stdin", agent: String = "codex") async throws -> Rig {
         let session = LifecycleSession(key: key)
         let workspace = Workspace()
         let pane = try XCTUnwrap(workspace.bonsplitController.allPaneIds.first)
@@ -3744,13 +3748,13 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
                                             bridge: bridge, display: display)
         panel.surface.installHCSessionForTesting(runtime)
         panel.surface.setHeadlessBridgeForTesting(bridge)
-        let rig = Rig(session: session, workspace: workspace, panel: panel, group: agentPID)
+        let rig = Rig(session: session, workspace: workspace, panel: panel, group: agentPID, agent: agent)
         rig.leftover = leftover
         if let delivery {
             _ = try PanelMetadataStore.shared.setMetadata(workspaceId: workspace.id, surfaceId: panel.id,
                 partial: ["mailbox.delivery": delivery], mode: .merge, source: .explicit)
         }
-        let kind = try XCTUnwrap(HCRemoteStatus.classification(HCForeground(name: "codex", argv: ["codex"])))
+        let kind = try XCTUnwrap(HCRemoteStatus.classification(HCForeground(name: agent, argv: [agent])))
         workspace.setDetectedTerminalType(kind, forSurface: panel.id)
         let pid = agentPID, device = device, born = born
         workspace.mailboxKernel = MailboxAgentForeground.Kernel(
@@ -3893,6 +3897,47 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
         XCTAssertEqual(rig.writer.received, line + Data([13]))
         XCTAssertFalse(rig.ledger.coveredIds.isEmpty, "delivered on the agent's turn")
         XCTAssertFalse(rig.ledger.strandedPending)
+    }
+
+    /// C11-742: an idle Claude seat that raised its own flag (an open ask to the operator) is rung for new mail, and
+    /// the ring's line, its Return and the turn they start leave that flag up. c11's line is not the operator's
+    /// input: the flag drops only when the agent lowers or re-raises it, or the operator answers.
+    func testAClaudeSeatsOwnFlagIsRungAndStaysUpThroughTheRingAndItsTurn() async throws {
+        let notifications = TerminalNotificationStore.shared
+        notifications.configureDirectFlagAuthorizationHandlerForTesting { $0(true) }
+        notifications.configureDirectFlagAddHandlerForTesting { _, _ in }
+        defer { notifications.resetDirectFlagDeliveryHandlersForTesting() }
+        let rig = try await rig(agent: "claude")
+        defer { withExtendedLifetime(rig.workspace) {} }
+        let workspaceId = rig.workspace.id, panelId = rig.panel.id
+        defer { PanelAttentionService.shared.remove(workspaceId: workspaceId, surfaceId: panelId) }
+        _ = try PanelAttentionService.shared.raise(workspaceId: workspaceId, surfaceId: panelId,
+            reason: "Merge the release branch?", callerPanelId: panelId, by: .agent, title: nil)
+        let flagUp = { PanelAttentionIndex.shared.snapshot(workspaceId: workspaceId, surfaceId: panelId).isFlagged }
+        XCTAssertTrue(flagUp())
+
+        mail(rig, "01MSELFFLAGWIRE00000000001")
+        await until("the arrival rang the flagged seat") { rig.rings == 1 }
+        let saved = SendSubmitConfirmation.waitSeconds
+        SendSubmitConfirmation.waitSeconds = 2
+        defer { SendSubmitConfirmation.waitSeconds = saved }
+        rig.writer.afterReturn { [weak rig, self] in await MainActor.run { if let rig { self.report(rig, "working", turn: 2) } } }
+        await rig.workspace.ringHeadlessMailboxDoorbellForTesting(surfaceId: panelId)
+        XCTAssertEqual(rig.writer.received, line + Data([13]), "the line and its Return reached the agent")
+        XCTAssertFalse(rig.ledger.coveredIds.isEmpty, "delivered on the agent's turn")
+        XCTAssertTrue(flagUp(), "the ring did not lower the seat's own flag")
+        report(rig, "idle", turn: 2)
+        XCTAssertTrue(flagUp(), "the turn the ring started ended, and the flag is still up")
+        // `mailbox status` reads the arrival's queue row and then this ring's own rows: delivered, never pending.
+        var receipt = MailboxReceiptStatus.Recipient(name: "c11-captain")
+        MailboxReceiptStatus.apply(row: ["outcome": "buffered"], at: Date(), to: &receipt)
+        for row in rig.rows {
+            var fields: [String: Any] = ["outcome": row.outcome.rawValue, "reason": row.reason]
+            if let why = row.why { fields["why"] = why }
+            MailboxReceiptStatus.apply(row: fields, at: Date(), to: &receipt)
+        }
+        XCTAssertEqual(receipt.delivery, .delivered, "rows: \(rig.rows)")
+        XCTAssertNil(rig.workspace.mailboxWaitByPanel[panelId], "fleet names no hold")
     }
 
     /// C11H-445: Workspace's own ring check reads the delivery default. An idle Codex with no `mailbox.delivery`

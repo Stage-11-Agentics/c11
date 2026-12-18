@@ -428,7 +428,9 @@ enum MailboxReceiptStatus {
                 set(.notRung)
             case "once_per_idle", "already_covered", "in_flight", "native_attempt_unconfirmed",
                  "operator_active", "input_transaction", "gate_closed", "input_unavailable",
-                 "agent_unconfirmed":
+                 "agent_unconfirmed",
+                 // Written only by an older c11, which held a panel's mail while the panel's own flag was up.
+                 "flagged":
                 if [.notPushed, .pending, .notRung].contains(recipient.delivery) {
                     set(.pending)
                     wait((row["hold"] as? String) ?? reason, holdSince)
@@ -437,8 +439,10 @@ enum MailboxReceiptStatus {
                 set(.notRung)
             }
         case "buffered":
-            // The queue row that follows a skip does not undo "cannot ring".
-            if recipient.delivery == .notRung, recipient.deliveryReason == "agent_not_foreground" { break }
+            // The arrival's queue row follows the skip that named why the doorbell does not ring the panel; read as
+            // "waiting for the next idle prompt" it would hide that while the agent sits idle (C11-742). A rescan
+            // queues the mail again for an agent that has just arrived, so it starts over.
+            if recipient.delivery == .notRung, reason != "inbox_rescan" { break }
             // A queue row keeps the reason the skip before it named.
             let kept = recipient.delivery == .pending ? recipient.waitReason : nil
             let keptSince = recipient.waitSince
@@ -823,6 +827,8 @@ extension MailboxReceiptStatus.Report {
             return String(localized: "mailbox.status.delivered.pending", defaultValue: "delivered  no, waiting for the recipient's next idle prompt")
         case .failed:
             return String(localized: "mailbox.status.delivered.failed", defaultValue: "delivered  no, the last attempt failed (\(reason)); c11 tries again")
+        case .notRung where reason == "opted_out":
+            return String(localized: "mailbox.status.delivered.optedOut", defaultValue: "delivered  no, the panel set mailbox.doorbell=off, so c11 does not ring it. The mail stays in its inbox")
         case .notRung where reason == "agent_not_foreground":
             return String(localized: "mailbox.status.delivered.noAgent", defaultValue: "delivered  no, c11 cannot ring: no interactive agent is connected to this panel. The mail stays in its inbox")
         case .notRung:
@@ -895,6 +901,9 @@ extension MailboxReceiptStatus {
         case "input_transaction":
             return String(localized: "mailbox.status.wait.input",
                           defaultValue: "other input is being typed into the panel")
+        case "opted_out":
+            return String(localized: "mailbox.status.wait.optedOut",
+                          defaultValue: "the panel set mailbox.doorbell=off, so c11 does not ring it")
         case "turn_unknown" where since != nil:  // C11-712, `MailboxIdleScreen.hold`
             return String(localized: "mailbox.status.wait.turnUnknown",
                           defaultValue: "c11 does not know whether the agent is working, and since \(at) its screen has not shown it idle at its prompt")

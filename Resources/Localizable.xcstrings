@@ -20546,6 +20546,53 @@
         }
       }
     },
+    "mailbox.status.wait.optedOut": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the panel set mailbox.doorbell=off, so c11 does not ring it"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パネルが mailbox.doorbell=off を設定したため、c11 は通知しません"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "панель встановила mailbox.doorbell=off, тому c11 не дзвонить"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "패널이 mailbox.doorbell=off로 설정해 c11가 알리지 않음"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "面板设置了 mailbox.doorbell=off, 因此 c11 不会提示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "面板設定了 mailbox.doorbell=off, 因此 c11 不會提示"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "панель задала mailbox.doorbell=off, поэтому c11 не звонит"
+          }
+        }
+      }
+    },
     "mailbox.status.wait.other": {
       "extractionState": "manual",
       "localizations": {
@@ -38882,6 +38929,53 @@
           "stringUnit": {
             "state": "translated",
             "value": "доставлено  нет, c11 не может позвонить: к этой панели не подключён интерактивный агент. Письмо остаётся во входящих"
+          }
+        }
+      }
+    },
+    "mailbox.status.delivered.optedOut": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "delivered  no, the panel set mailbox.doorbell=off, so c11 does not ring it. The mail stays in its inbox"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配信       いいえ、パネルが mailbox.doorbell=off を設定したため c11 は通知しません。メールは受信箱に残ります"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "доставлено  ні, панель встановила mailbox.doorbell=off, тому c11 не дзвонить. Лист залишається у скриньці"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전달       아니요, 패널이 mailbox.doorbell=off로 설정해 c11가 알리지 않음. 메일은 받은편지함에 남아 있음"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已送达     否, 面板设置了 mailbox.doorbell=off, 因此 c11 不会提示。邮件仍保留在收件箱中"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已送達     否, 面板設定了 mailbox.doorbell=off, 因此 c11 不會提示。郵件仍保留在收件匣中"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "доставлено  нет, панель задала mailbox.doorbell=off, поэтому c11 не звонит. Письмо остаётся во входящих"
           }
         }
       }

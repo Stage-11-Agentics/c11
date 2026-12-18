@@ -143,7 +143,6 @@ final class FlagEvaporationController {
         /// Runs `fire` at `deadline`; returns a cancel.
         var schedule: @MainActor (Date, @escaping @MainActor () -> Void) -> () -> Void
         var barHost: @MainActor (FlagEvaporationTarget) -> FlagEvaporationBarHost?
-        var afterLower: @MainActor (FlagEvaporationTarget) -> Void
 
         static let live = Hooks(
             seenPanel: {
@@ -158,13 +157,7 @@ final class FlagEvaporationController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow), execute: item)
                 return { item.cancel() }
             },
-            barHost: { FlagEvaporationController.liveBarHost(for: $0) },
-            afterLower: { target in
-                AppDelegate.shared?.workspaceContainingPanel(
-                    panelId: target.surfaceId,
-                    preferredWorkspaceId: target.workspaceId
-                )?.workspace.recheckMailboxDoorbellAfterFlagLower(surfaceId: target.surfaceId)
-            }
+            barHost: { FlagEvaporationController.liveBarHost(for: $0) }
         )
     }
 
@@ -329,7 +322,6 @@ final class FlagEvaporationController {
             return
         }
         host?.evaporationLowered()
-        hooks.afterLower(run.target)
     }
 
     private static func liveBarHost(for target: FlagEvaporationTarget) -> FlagEvaporationBarHost? {

@@ -60,9 +60,15 @@ if name == "release_keychain.sh":
         sys.exit(0)
     sys.exit(64)
 if name == "codesign":
-    if os.environ.get("STUB_CODESIGN_BLOCK") and args[:1] == ["--force"]:
-        (state / "codesign-blocked").write_text("")
-        time.sleep(30)
+    if (os.environ.get("STUB_CODESIGN_BLOCK") and args[:1] == ["--force"]
+            and not (state / "codesign-blocked").exists()):
+        # Holds the first signature until the test lets it go, then records that
+        # it lived on; a stopped signer never gets that far.
+        (state / "codesign-blocked").write_text(str(os.getpid()))
+        deadline = time.monotonic() + 20
+        while not (state / "unblock").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        (state / "codesign-outlived-the-script").write_text("")
     if args[:1] == [os.environ.get("STUB_CODESIGN_FAIL", "")]:
         sys.exit(73)
     sys.exit(0)
@@ -275,34 +281,47 @@ class KeychainLeaseTests(unittest.TestCase):
                 if label == "notarization rejected":
                     self.assertTrue(all(row["leased"] for row in self.calls("xcrun")))
 
-    def test_a_signal_ends_the_lease(self):
-        proc = self.start(["--sign-app", str(self.app)], STUB_CODESIGN_BLOCK="1")
-        try:
-            deadline = time.monotonic() + 30
-            while not (self.state / "codesign-blocked").exists():
-                self.assertIsNone(proc.poll(), self.output()[1])
-                self.assertLess(time.monotonic(), deadline, "codesign never started")
-                time.sleep(0.05)
-            # The script alone, as `kill <pid>` or a timeout would: its signer is still running.
-            os.kill(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=20)
-            out, err = self.output()
-            self.assertNotEqual(proc.returncode, 0)
-            self.assert_no_secret_anywhere(out, err)
-            self.assert_one_lease(proc.pid)
-        finally:
-            # The blocked signer outlives its parent; end the whole session.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
+    def test_a_signal_stops_the_signer_and_ends_the_lease(self):
+        # `kill <pid>` reaches the script alone; Ctrl-C reaches its whole group.
+        for label, sig, whole_group in (("TERM to the script", signal.SIGTERM, False),
+                                        ("INT to its group", signal.SIGINT, True)):
+            with self.subTest(label):
+                for leftover in (self.log, self.state / "codesign-blocked", self.state / "unblock",
+                                 self.state / "codesign-outlived-the-script"):
+                    leftover.unlink(missing_ok=True)
+                proc = self.start(["--sign-app", str(self.app)], STUB_CODESIGN_BLOCK="1")
+                blocked = self.state / "codesign-blocked"
                 try:
-                    os.killpg(proc.pid, 0)
-                except (ProcessLookupError, PermissionError):
-                    break
-                time.sleep(0.05)
+                    deadline = time.monotonic() + 30
+                    while not blocked.exists() or not blocked.read_text():
+                        self.assertIsNone(proc.poll(), self.output()[1])
+                        self.assertLess(time.monotonic(), deadline, "codesign never started")
+                        time.sleep(0.05)
+                    (os.killpg if whole_group else os.kill)(proc.pid, sig)
+                    proc.wait(timeout=20)
+                    self.assertEqual(proc.returncode, 128 + sig, self.output()[1])
+                    # Let a surviving signer go on: it would sign outside the lease.
+                    (self.state / "unblock").write_text("")
+                    time.sleep(1.5)
+                    self.assertFalse((self.state / "codesign-outlived-the-script").exists(),
+                                     "the signer kept running after the script exited")
+                    for row in self.calls():
+                        if row["tool"] in ("codesign", "xcrun"):
+                            self.assertTrue(row["leased"], "ran outside the lease: %s" % row)
+                    self.assert_no_secret_anywhere(*self.output())
+                    self.assert_one_lease(proc.pid)
+                finally:
+                    groups = {proc.pid}
+                    if blocked.exists() and blocked.read_text():
+                        try:
+                            groups.add(os.getpgid(int(blocked.read_text())))
+                        except ProcessLookupError:
+                            pass
+                    for group in groups:
+                        try:
+                            os.killpg(group, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
 
     def test_refused_dry_and_password_file_runs_take_no_lease(self):
         staging = self.root / "staging" / "c11.app"

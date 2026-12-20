@@ -29,11 +29,16 @@ IDENTITY="${C11_SIGNING_IDENTITY:-Developer ID Application: Authentic Technologi
 # The notarytool profile stored in the release keychain itself (not the login
 # keychain), read under the run's keychain lease.
 NOTARY_PROFILE="${C11_NOTARY_PROFILE:-acetate-notary}"
-# The release keychain and its lease helper: the same variables and defaults
-# as scripts/release-local.sh and scripts/atlas-signing-check.sh.
+# The lease helper is scripts/release-local.sh's (same variable, same default).
+# The helper is told no path: it leases its own keychain, so C11_SIGNING_KEYCHAIN
+# names that keychain for codesign and notarytool. Its default is
+# scripts/atlas-signing-check.sh's; release-local.sh leaves it empty to mean the
+# login keychain, which this script never signs from.
 KEYCHAIN="${C11_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/acetate-release.keychain-db}"
 KEYCHAIN_HELPER="${C11_SIGNING_KEYCHAIN_HELPER:-$HOME/.acetate-release/bin/release_keychain.sh}"
 KEYCHAIN_LEASED=0
+# The pid (and process group) of the job that signs and notarizes under the lease.
+LEASED_JOB=""
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENTITLEMENTS="$ROOT/c11.entitlements"
@@ -130,11 +135,13 @@ timing_start() {
   printf 'start %s\n' "$(clock)" >> "$TIMING_STEPS" 2>/dev/null || true
 }
 
-# The EXIT trap, armed before anything can take the lease: the lease ends on
-# every exit path (an error, a die, a signal bash can catch), then the run is
-# recorded. Called in an || list, so set -e is off inside it and nothing in it
-# can replace the script's exit status.
+# The EXIT trap, armed before anything can take the lease. On every exit path
+# (an error, a die, a signal) it first stops the leased job, so nothing signs or
+# submits once the lease is gone, then ends the lease, then records the run.
+# Called in an || list, so set -e is off inside it and nothing in it can replace
+# the script's exit status.
 on_exit() {
+  stop_leased_job
   end_keychain_lease
   timing_finish "$1"
 }
@@ -288,6 +295,9 @@ take_keychain_lease() {
     return 1
   fi
   KEYCHAIN_LEASED=1
+  # release-local.sh's hour, the length the helper is known to grant. A
+  # notarization that runs past it (Apple's wait is capped at an hour too)
+  # finds the keychain locked and fails: no zip is written.
   if ! perl -e 'alarm 90; exec @ARGV' "$KEYCHAIN_HELPER" request-unlock 3600 $$ >/dev/null; then
     printf 'c11-release: could not unlock the release keychain %s through %s\n' "$KEYCHAIN" "$KEYCHAIN_HELPER" >&2
     return 1
@@ -302,6 +312,54 @@ end_keychain_lease() {
   [[ "$KEYCHAIN_LEASED" -eq 1 ]] || return 0
   KEYCHAIN_LEASED=0
   perl -e 'alarm 30; exec @ARGV' "$KEYCHAIN_HELPER" lock $$ >/dev/null 2>&1 || true
+}
+
+# From the lease request until the lease ends, TERM, INT and HUP make this shell
+# exit with the usual 128+n status, so the exit trap stops the leased job and
+# ends the lease. A signal that lands while the helper is still answering takes
+# effect when it returns (its alarm bounds that at 90 s), so a lease it grants
+# late is still ended.
+catch_signals() {
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
+}
+
+release_signals() {
+  trap - TERM INT HUP
+}
+
+# Runs the keychain phase ("$@") as a job in its own process group and waits
+# for it. A trapped signal interrupts the wait at once. Its own group means
+# the job is stopped whole (shell, python, codesign, notarytool) and never
+# outlives the lease, whether the signal reached this shell alone or the
+# terminal's whole foreground group.
+run_leased_job() {
+  local rc=0
+  set -m
+  ( set +m; "$@" ) </dev/null &
+  LEASED_JOB=$!
+  set +m
+  wait "$LEASED_JOB" || rc=$?
+  LEASED_JOB=""
+  return "$rc"
+}
+
+# Stops the leased job's whole process group and waits for it to go, before the
+# lease ends: TERM, then KILL after 10 s for anything still there.
+stop_leased_job() {
+  [[ -n "$LEASED_JOB" ]] || return 0
+  local job="$LEASED_JOB" tries=0 watchdog
+  LEASED_JOB=""
+  kill -TERM -- "-$job" 2>/dev/null || true
+  perl -e 'sleep 10; kill "KILL", -$ARGV[0]' "$job" </dev/null >/dev/null 2>&1 &
+  watchdog=$!
+  wait "$job" 2>/dev/null || true
+  while kill -0 -- "-$job" 2>/dev/null && [[ "$tries" -lt 200 ]]; do
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  kill "$watchdog" 2>/dev/null || true
 }
 
 # c11 2.0 updates through c11's Sparkle feed (C11H-265): the packaged app carries c11's
@@ -597,6 +655,24 @@ pristine_app() {
   die "no pristine app under $tag_dir/derived-release.noindex or $tag_dir/derived-release"
 }
 
+# The keychain phase, run as the leased job: sign, then notarize when asked.
+sign_and_notarize() {
+  local app="$1"
+  local sign_rc=0
+  set +e
+  sign_app "$app"
+  sign_rc=$?
+  step_end sign "$sign_rc"
+  if [[ "$sign_rc" -ne 0 ]]; then
+    return "$sign_rc"
+  fi
+  if [[ "$NOTARIZE" -eq 1 ]]; then
+    notarize_app "$app"
+    return $?
+  fi
+  return 0
+}
+
 do_sign_source() {
   local src="$1"
   local staged=""
@@ -619,8 +695,9 @@ do_sign_source() {
   # Each phase that can exit on refusal or failure runs in a subshell, so the
   # cleanup below is still reached. The keychain lease is taken and ended here,
   # in the main shell, around the only phase that uses the keychain: after
-  # every refusal, before stapling and the zip. The EXIT trap ends it if this
-  # shell exits first.
+  # every refusal, before stapling and the zip. That phase runs as its own job
+  # (run_leased_job); the EXIT trap stops it and ends the lease if this shell
+  # exits first.
   # set +e is deliberate: each status is checked, and the zip runs only after sign.
   set +e
   (
@@ -630,6 +707,7 @@ do_sign_source() {
   )
   rc=$?
   if [[ "$rc" -eq 0 && "${C11_SIGN_DRY:-0}" != "1" ]]; then
+    catch_signals
     take_keychain_lease || rc=$?
   fi
   if [[ "$rc" -ne 0 ]]; then
@@ -638,23 +716,11 @@ do_sign_source() {
     if [[ "$NOTARIZE" -eq 1 ]]; then
       NOTARY_RECORD="$(dirname "$staged")/notary-record.txt"
     fi
-    (
-      set +e
-      sign_app "$staged"
-      sign_rc=$?
-      step_end sign "$sign_rc"
-      if [[ "$sign_rc" -ne 0 ]]; then
-        exit "$sign_rc"
-      fi
-      if [[ "$NOTARIZE" -eq 1 ]]; then
-        notarize_app "$staged"
-        exit $?
-      fi
-      exit 0
-    )
+    run_leased_job sign_and_notarize "$staged"
     rc=$?
   fi
   end_keychain_lease
+  release_signals
   if [[ "$rc" -eq 0 ]]; then
     (
       set +e

@@ -501,6 +501,7 @@ class ReleaseTests(unittest.TestCase):
         write_app(app, BUNDLE)
         for name, value in (("C11_RELEASE_KEYCHAIN", "c11"), ("C11_KEYCHAIN", str(self.keychain)),
                             ("C11_KEYCHAIN_PASS_FILE", str(self.root / "pass")),
+                            ("C11_REF_RELEASE_KEYCHAIN", str(self.keychain)),
                             ("C11_REF_RELEASE_KEYCHAIN_PASS", str(self.root / "pass"))):
             with self.subTest(name):
                 proc = self.run_release(["--sign-app", str(app)], env=self.env(**{name: value}))

@@ -4,11 +4,19 @@
 #   scripts/c11-release.sh --build
 #   scripts/c11-release.sh --sign-app /path/to/c11.app [--remote-artifacts <dir>]
 #
-# Signs only an app whose bundle id is already com.stage11.c11. A staging
-# app (LSEnvironment set) and com.stage11.c11 are refused before the keychain
-# is unlocked. Nothing is published. Notarization runs only with --notarize
-# and C11_NOTARIZE_GO=1: the signed app is notarized and stapled before the
-# zip is written, so the zip carries a stapled app.
+# Signs only an app whose bundle id is already com.stage11.c11. Any other
+# bundle id and a staging app (LSEnvironment set) are refused before the
+# keychain is opened. Nothing is published. Notarization runs only with
+# --notarize and C11_NOTARIZE_GO=1: the signed app is notarized and stapled
+# before the zip is written, so the zip carries a stapled app.
+#
+# The release keychain is shared with other releases and locked at rest. This
+# script opens it only through one launchd unlock lease from the helper
+# scripts/release-local.sh uses (C11_SIGNING_KEYCHAIN_HELPER), with the same
+# calls: request-unlock before the first signature, lock when the keychain work
+# is done, and the exit trap ends the lease on every other exit path. It reads
+# no keychain password, passes none to any command, and never locks, unlocks or
+# edits the keychain itself, so it cannot lock it under another release's lease.
 #
 # Every run records its time: one JSON line per run in release-timing.jsonl
 # beside the zip (C11_TIMING_LOG overrides it), with each step's seconds
@@ -19,8 +27,18 @@ set -euo pipefail
 EXPECTED_BUNDLE_ID="com.stage11.c11"
 IDENTITY="${C11_SIGNING_IDENTITY:-Developer ID Application: Authentic Technologies Inc. (UKQ4QALWD4)}"
 # The notarytool profile stored in the release keychain itself (not the login
-# keychain). The keychain is unlocked only for the submission, then relocked.
+# keychain), read under the run's keychain lease.
 NOTARY_PROFILE="${C11_NOTARY_PROFILE:-acetate-notary}"
+# The lease helper is scripts/release-local.sh's (same variable, same default).
+# The helper is told no path: it leases its own keychain, so C11_SIGNING_KEYCHAIN
+# names that keychain for codesign and notarytool. Its default is
+# scripts/atlas-signing-check.sh's; release-local.sh leaves it empty to mean the
+# login keychain, which this script never signs from.
+KEYCHAIN="${C11_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/acetate-release.keychain-db}"
+KEYCHAIN_HELPER="${C11_SIGNING_KEYCHAIN_HELPER:-$HOME/.acetate-release/bin/release_keychain.sh}"
+KEYCHAIN_LEASED=0
+# The pid (and process group) of the job that signs and notarizes under the lease.
+LEASED_JOB=""
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENTITLEMENTS="$ROOT/c11.entitlements"
@@ -34,7 +52,7 @@ ARTIFACT="${C11_ARTIFACT:-$HOME/c11h-run/artifacts/c11/c11-macos.zip}"
 TAG="${C11_RELEASE_TAG:-c11-b}"
 BUILD_ROOT="${C11_BUILD_ROOT:-$HOME/c11-builds}"
 ATLAS_BUILD="${C11_ATLAS_BUILD:-$HOME/c11h-run/bin/atlas-build}"
-SECURITY="${C11_SECURITY:-/usr/bin/security}"
+PLISTBUDDY="${C11_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 CODESIGN="${C11_CODESIGN:-/usr/bin/codesign}"
 XCRUN="${C11_XCRUN:-/usr/bin/xcrun}"
 STAPLE_TRIES="${C11_STAPLE_TRIES:-4}"
@@ -71,9 +89,14 @@ the bundle id, version, commit and the zip's sha256, and <zip>.sha256 holds the
 same hash in shasum's format. --build signs only an app
 whose C11Commit is this HEAD. No appcast and no GitHub release.
 
-C11_RELEASE_KEYCHAIN=acetate (default) uses acetate-release.keychain-db.
-C11_RELEASE_KEYCHAIN=c11 uses C11_REF_RELEASE_KEYCHAIN and
-C11_REF_RELEASE_KEYCHAIN_PASS, and stops if those are unset.
+The release keychain is C11_SIGNING_KEYCHAIN (default
+~/Library/Keychains/acetate-release.keychain-db), shared with other releases
+and locked at rest. It is opened only through one launchd unlock lease from
+C11_SIGNING_KEYCHAIN_HELPER (default ~/.acetate-release/bin/release_keychain.sh),
+the helper scripts/release-local.sh uses: taken after the app passes its
+checks, held for signing and notarization, ended before stapling and the zip,
+and ended by the exit trap on any earlier exit. No keychain password is read
+or passed to any command. A dry run (C11_SIGN_DRY=1) takes no lease.
 
 --notarize submits the signed app with notarytool (profile acetate-notary in
 the release keychain, C11_NOTARY_PROFILE), staples and validates the ticket,
@@ -110,9 +133,17 @@ timing_start() {
   TIMING_STEPS="$(mktemp "${TMPDIR:-/tmp}/c11-release-timing.XXXXXX" 2>/dev/null)" || TIMING_STEPS=""
   [[ -n "$TIMING_STEPS" ]] || return 0
   printf 'start %s\n' "$(clock)" >> "$TIMING_STEPS" 2>/dev/null || true
-  # Called in an || list, so set -e is off inside it and nothing in it can
-  # replace the script's exit status.
-  trap 'timing_finish $? || :' EXIT
+}
+
+# The EXIT trap, armed before anything can take the lease. On every exit path
+# (an error, a die, a signal) it first stops the leased job, so nothing signs or
+# submits once the lease is gone, then ends the lease, then records the run.
+# Called in an || list, so set -e is off inside it and nothing in it can replace
+# the script's exit status.
+on_exit() {
+  stop_leased_job
+  end_keychain_lease
+  timing_finish "$1"
 }
 
 # What this run signs, read from its staged copy, so a later rebuild of the
@@ -120,7 +151,7 @@ timing_start() {
 timing_note_build() {
   local info="$1/Contents/Info.plist" key
   for key in C11Version CFBundleShortVersionString CFBundleVersion C11Commit; do
-    timing_note "$key" "$(/usr/libexec/PlistBuddy -c "Print :$key" "$info" 2>/dev/null || true)"
+    timing_note "$key" "$("$PLISTBUDDY" -c "Print :$key" "$info" 2>/dev/null || true)"
   done
 }
 
@@ -239,34 +270,96 @@ slug_of() {
 
 bundle_id_of() {
   local app="$1"
-  /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null \
+  "$PLISTBUDDY" -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null \
     || die "no bundle id in $app"
 }
 
 has_launch_environment() {
   local app="$1"
-  /usr/libexec/PlistBuddy -c 'Print :LSEnvironment' "$app/Contents/Info.plist" >/dev/null 2>&1
+  "$PLISTBUDDY" -c 'Print :LSEnvironment' "$app/Contents/Info.plist" >/dev/null 2>&1
 }
 
-select_keychain() {
-  local which="${C11_RELEASE_KEYCHAIN:-acetate}"
-  case "$which" in
-    acetate)
-      KEYCHAIN="${C11_KEYCHAIN:-$HOME/Library/Keychains/acetate-release.keychain-db}"
-      PASSFILE="${C11_KEYCHAIN_PASS_FILE:-$HOME/.config/acetate/release-keychain.pass}"
-      ;;
-    c11)
-      KEYCHAIN="${C11_REF_RELEASE_KEYCHAIN:-}"
-      PASSFILE="${C11_REF_RELEASE_KEYCHAIN_PASS:-}"
-      [[ -n "$KEYCHAIN" && -n "$PASSFILE" ]] \
-        || die "c11 build-host release keychain is not configured"
-      ;;
-    *)
-      die "C11_RELEASE_KEYCHAIN must be acetate or c11"
-      ;;
-  esac
-  [[ -f "$KEYCHAIN" ]] || die "release keychain is missing"
-  [[ -f "$PASSFILE" ]] || die "release keychain password file is missing"
+# The run's keychain lease, through the same helper and calls as
+# scripts/release-local.sh. KEYCHAIN_LEASED is set before the request: the
+# helper can unlock and still fail its probe afterwards, and that keychain must
+# not stay unlocked. Taken and ended in the main shell, never in a subshell,
+# so the EXIT trap sees it.
+take_keychain_lease() {
+  [[ "$KEYCHAIN_LEASED" -eq 0 ]] || return 0
+  if [[ ! -f "$KEYCHAIN" ]]; then
+    printf 'c11-release: release keychain not found: %s\n' "$KEYCHAIN" >&2
+    return 1
+  fi
+  if [[ ! -x "$KEYCHAIN_HELPER" ]]; then
+    printf 'c11-release: release keychain helper not found: %s\n' "$KEYCHAIN_HELPER" >&2
+    return 1
+  fi
+  KEYCHAIN_LEASED=1
+  # release-local.sh's hour, the length the helper is known to grant. A
+  # notarization that runs past it (Apple's wait is capped at an hour too)
+  # finds the keychain locked and fails: no zip is written.
+  if ! perl -e 'alarm 90; exec @ARGV' "$KEYCHAIN_HELPER" request-unlock 3600 $$ >/dev/null; then
+    printf 'c11-release: could not unlock the release keychain %s through %s\n' "$KEYCHAIN" "$KEYCHAIN_HELPER" >&2
+    return 1
+  fi
+  printf 'c11-release: release keychain unlocked for this run (lease %s)\n' "$$" >&2
+}
+
+# Ends this run's lease once. The helper locks the keychain only when no other
+# release still holds a lease, and its own deadline ends a lease that cannot be
+# ended here.
+end_keychain_lease() {
+  [[ "$KEYCHAIN_LEASED" -eq 1 ]] || return 0
+  KEYCHAIN_LEASED=0
+  perl -e 'alarm 30; exec @ARGV' "$KEYCHAIN_HELPER" lock $$ >/dev/null 2>&1 || true
+}
+
+# From the lease request until the lease ends, TERM, INT and HUP make this shell
+# exit with the usual 128+n status, so the exit trap stops the leased job and
+# ends the lease. A signal that lands while the helper is still answering takes
+# effect when it returns (its alarm bounds that at 90 s), so a lease it grants
+# late is still ended.
+catch_signals() {
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
+}
+
+release_signals() {
+  trap - TERM INT HUP
+}
+
+# Runs the keychain phase ("$@") as a job in its own process group and waits
+# for it. A trapped signal interrupts the wait at once. Its own group means
+# the job is stopped whole (shell, python, codesign, notarytool) and never
+# outlives the lease, whether the signal reached this shell alone or the
+# terminal's whole foreground group.
+run_leased_job() {
+  local rc=0
+  set -m
+  ( set +m; "$@" ) </dev/null &
+  LEASED_JOB=$!
+  set +m
+  wait "$LEASED_JOB" || rc=$?
+  LEASED_JOB=""
+  return "$rc"
+}
+
+# Stops the leased job's whole process group and waits for it to go, before the
+# lease ends: TERM, then KILL after 10 s for anything still there.
+stop_leased_job() {
+  [[ -n "$LEASED_JOB" ]] || return 0
+  local job="$LEASED_JOB" tries=0 watchdog
+  LEASED_JOB=""
+  kill -TERM -- "-$job" 2>/dev/null || true
+  perl -e 'sleep 10; kill "KILL", -$ARGV[0]' "$job" </dev/null >/dev/null 2>&1 &
+  watchdog=$!
+  wait "$job" 2>/dev/null || true
+  while kill -0 -- "-$job" 2>/dev/null && [[ "$tries" -lt 200 ]]; do
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  kill "$watchdog" 2>/dev/null || true
 }
 
 # c11 2.0 updates through c11's Sparkle feed (C11H-265): the packaged app carries c11's
@@ -286,7 +379,9 @@ with open(path, "wb") as handle:
 PY
 }
 
-sign_app() {
+# The refusals, and the edits the signature seals. Runs before the lease is
+# taken, so a refused app never opens the keychain. Can exit on refusal.
+prepare_app() {
   local app="$1"
   local bid
   bid="$(bundle_id_of "$app")"
@@ -307,151 +402,110 @@ sign_app() {
     "$ROOT/scripts/c11-remote-artifacts.sh" stamp --app "$app" --dir "$REMOTE_ARTIFACTS" >&2 || return $?
   fi
   set_sparkle "$app" || return $?
+}
+
+# Signs inside the run's keychain lease. codesign reads the identity from the
+# unlocked release keychain; no password is read or passed.
+sign_app() {
+  local app="$1"
   if [[ "${C11_SIGN_DRY:-0}" == "1" ]]; then
     printf 'sign-dry %s\n' "$app"
     return 0
   fi
-  select_keychain
   C11_SIGN_APP="$app" \
   C11_SIGN_KEYCHAIN="$KEYCHAIN" \
-  C11_SIGN_PASSFILE="$PASSFILE" \
   C11_SIGN_IDENTITY="$IDENTITY" \
   C11_SIGN_ENTITLEMENTS="$ENTITLEMENTS" \
-  C11_SIGN_SECURITY="$SECURITY" \
   C11_SIGN_CODESIGN="$CODESIGN" \
   python3 - <<'PY'
 import hashlib, json, os, subprocess, sys
 
 app = os.environ["C11_SIGN_APP"]
 keychain = os.environ["C11_SIGN_KEYCHAIN"]
-passfile = os.environ["C11_SIGN_PASSFILE"]
 identity = os.environ["C11_SIGN_IDENTITY"]
 entitlements = os.environ["C11_SIGN_ENTITLEMENTS"]
-security = os.environ["C11_SIGN_SECURITY"]
 codesign = os.environ["C11_SIGN_CODESIGN"]
 MACHO_MAGIC = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
                b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
 
-def scrub(text, secret):
-    if secret:
-        text = text.replace(secret, "<redacted>")
-    return text
-
-def run(argv, secret, timeout):
+def run(argv, timeout):
     try:
         proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
         sys.stderr.write("c11-release: timed out: %s\n" % os.path.basename(argv[0]))
         return 1
     if proc.returncode != 0:
-        err = scrub(proc.stderr.decode("utf-8", "replace"), secret)
-        out = scrub(proc.stdout.decode("utf-8", "replace"), secret)
-        sys.stderr.write(err)
-        sys.stderr.write(out)
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        sys.stderr.write(proc.stdout.decode("utf-8", "replace"))
         sys.stderr.write("c11-release: command failed: %s\n" % os.path.basename(argv[0]))
         return proc.returncode or 1
     return 0
 
 status = 0
-password = ""
-lock_status = 0
-try:
-    with open(passfile, "r", encoding="utf-8") as handle:
-        password = handle.read()
-    if password.endswith("\r\n"):
-        password = password[:-2]
-    elif password.endswith("\n"):
-        password = password[:-1]
-    if not password:
-        sys.stderr.write("c11-release: release keychain password file is empty\n")
+targets = []
+mac_os = os.path.join(app, "Contents", "MacOS")
+if os.path.isdir(mac_os):
+    for name in sorted(os.listdir(mac_os)):
+        path = os.path.join(mac_os, name)
+        if os.path.isfile(path) and not os.path.islink(path):
+            targets.append(path)
+# Every Mach-O in Resources/bin (c11, ghostty, any later helper):
+# codesign --deep does not reach Resources, and notarization rejects
+# an unsigned or unhardened executable. Scripts stay sealed resources.
+bundled_bin = os.path.join(app, "Contents", "Resources", "bin")
+if os.path.isdir(bundled_bin):
+    for name in sorted(os.listdir(bundled_bin)):
+        path = os.path.join(bundled_bin, name)
+        if name.startswith("._") or os.path.islink(path) or not os.path.isfile(path):
+            continue
+        with open(path, "rb") as handle:
+            magic = handle.read(4)
+        if magic in MACHO_MAGIC:
+            targets.append(path)
+for path in targets:
+    status = run([codesign, "--force", "--options", "runtime", "--timestamp",
+                  "--sign", identity, "--entitlements", entitlements,
+                  "--keychain", keychain, path], 180)
+    if status != 0:
+        break
+if status == 0:
+    status = run([codesign, "--force", "--options", "runtime", "--timestamp",
+                  "--sign", identity, "--entitlements", entitlements,
+                  "--keychain", keychain, "--deep", app], 180)
+# C11H-66: the bundled hc core. --deep above gave it the app's
+# entitlements; it is signed again alone, hardened and with none (what
+# passed the hc contract suite). The signed file's hash goes into the
+# sealed hc-pin.json, then the app is signed again without --deep so the
+# helper keeps its own signature.
+helper = os.path.join(app, "Contents", "Helpers", "herdr-core")
+manifest = os.path.join(app, "Contents", "Resources", "hc-pin.json")
+if status == 0 and os.path.isfile(helper):
+    if not os.path.isfile(manifest):
+        sys.stderr.write("c11-release: Contents/Helpers/herdr-core has no hc-pin.json\n")
         status = 1
     else:
-        status = run([security, "unlock-keychain", "-p", password, keychain], password, 30)
-        # Lets codesign use the key without a GUI dialog. Does not export the key.
-        if status == 0:
-            status = run([security, "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:",
-                          "-s", "-k", password, keychain], password, 30)
-        targets = []
-        if status == 0:
-            mac_os = os.path.join(app, "Contents", "MacOS")
-            if os.path.isdir(mac_os):
-                for name in sorted(os.listdir(mac_os)):
-                    path = os.path.join(mac_os, name)
-                    if os.path.isfile(path) and not os.path.islink(path):
-                        targets.append(path)
-            # Every Mach-O in Resources/bin (c11, ghostty, any later helper):
-            # codesign --deep does not reach Resources, and notarization rejects
-            # an unsigned or unhardened executable. Scripts stay sealed resources.
-            bundled_bin = os.path.join(app, "Contents", "Resources", "bin")
-            if os.path.isdir(bundled_bin):
-                for name in sorted(os.listdir(bundled_bin)):
-                    path = os.path.join(bundled_bin, name)
-                    if name.startswith("._") or os.path.islink(path) or not os.path.isfile(path):
-                        continue
-                    with open(path, "rb") as handle:
-                        magic = handle.read(4)
-                    if magic in MACHO_MAGIC:
-                        targets.append(path)
-            for path in targets:
-                status = run([codesign, "--force", "--options", "runtime", "--timestamp",
-                              "--sign", identity, "--entitlements", entitlements,
-                              "--keychain", keychain, path], password, 180)
-                if status != 0:
-                    break
-        if status == 0:
-            status = run([codesign, "--force", "--options", "runtime", "--timestamp",
-                          "--sign", identity, "--entitlements", entitlements,
-                          "--keychain", keychain, "--deep", app], password, 180)
-        # C11H-66: the bundled hc core. --deep above gave it the app's
-        # entitlements; it is signed again alone, hardened and with none (what
-        # passed the hc contract suite). The signed file's hash goes into the
-        # sealed hc-pin.json, then the app is signed again without --deep so the
-        # helper keeps its own signature.
-        helper = os.path.join(app, "Contents", "Helpers", "herdr-core")
-        manifest = os.path.join(app, "Contents", "Resources", "hc-pin.json")
-        if status == 0 and os.path.isfile(helper):
-            if not os.path.isfile(manifest):
-                sys.stderr.write("c11-release: Contents/Helpers/herdr-core has no hc-pin.json\n")
-                status = 1
-            else:
-                helpers = os.path.dirname(helper)
-                os.chmod(helpers, 0o755)
-                status = run([codesign, "--force", "--options", "runtime", "--timestamp",
-                              "--identifier", "com.stage11.c11.herdr-core", "--sign", identity,
-                              "--keychain", keychain, helper], password, 180)
-            if status == 0:
-                with open(manifest, "r", encoding="utf-8") as handle:
-                    record = json.load(handle)
-                digest = hashlib.sha256()
-                with open(helper, "rb") as handle:
-                    for chunk in iter(lambda: handle.read(1 << 20), b""):
-                        digest.update(chunk)
-                record["executableSHA256"] = digest.hexdigest()
-                with open(manifest + ".tmp", "w", encoding="utf-8") as handle:
-                    json.dump(record, handle, separators=(",", ":"))
-                    handle.write("\n")
-                os.replace(manifest + ".tmp", manifest)
-                status = run([codesign, "--force", "--options", "runtime", "--timestamp",
-                              "--sign", identity, "--entitlements", entitlements,
-                              "--keychain", keychain, app], password, 180)
-        if status == 0:
-            status = run([codesign, "--verify", "--deep", "--strict", "--verbose=2", app], password, 60)
-finally:
-    try:
-        lock = subprocess.run([security, "lock-keychain", keychain],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-    except subprocess.TimeoutExpired:
-        lock_status = 1
-        sys.stderr.write("c11-release: timed out locking the release keychain\n")
-    else:
-        if lock.returncode != 0:
-            lock_status = lock.returncode or 1
-            sys.stderr.write(scrub(lock.stderr.decode("utf-8", "replace"), password))
-            sys.stderr.write(scrub(lock.stdout.decode("utf-8", "replace"), password))
-            sys.stderr.write("c11-release: could not lock the release keychain\n")
-    password = ""
-if status == 0 and lock_status != 0:
-    status = lock_status
+        helpers = os.path.dirname(helper)
+        os.chmod(helpers, 0o755)
+        status = run([codesign, "--force", "--options", "runtime", "--timestamp",
+                      "--identifier", "com.stage11.c11.herdr-core", "--sign", identity,
+                      "--keychain", keychain, helper], 180)
+    if status == 0:
+        with open(manifest, "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+        digest = hashlib.sha256()
+        with open(helper, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        record["executableSHA256"] = digest.hexdigest()
+        with open(manifest + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump(record, handle, separators=(",", ":"))
+            handle.write("\n")
+        os.replace(manifest + ".tmp", manifest)
+        status = run([codesign, "--force", "--options", "runtime", "--timestamp",
+                      "--sign", identity, "--entitlements", entitlements,
+                      "--keychain", keychain, app], 180)
+if status == 0:
+    status = run([codesign, "--verify", "--deep", "--strict", "--verbose=2", app], 60)
 raise SystemExit(status)
 PY
 }
@@ -577,7 +631,7 @@ stage_app() {
 check_commit() {
   local app="$1" want got
   want="$(git -C "$ROOT" rev-parse --short=9 HEAD)" || die "cannot read HEAD"
-  got="$(/usr/libexec/PlistBuddy -c 'Print :C11Commit' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  got="$("$PLISTBUDDY" -c 'Print :C11Commit' "$app/Contents/Info.plist" 2>/dev/null || true)"
   [[ "$got" == "$want" ]] || die "refusing to sign $app: built from ${got:-unknown commit}, HEAD is $want"
 }
 
@@ -591,7 +645,7 @@ pristine_app() {
   for products in "$tag_dir/derived-release.noindex/Build/Products/Release" \
                   "$tag_dir/derived-release/Build/Products/Release"; do
     [[ -d "$products/c11.app" ]] || continue
-    if [[ "$(/usr/libexec/PlistBuddy -c 'Print :C11Commit' "$products/c11.app/Contents/Info.plist" 2>/dev/null)" == "$head" ]]; then
+    if [[ "$("$PLISTBUDDY" -c 'Print :C11Commit' "$products/c11.app/Contents/Info.plist" 2>/dev/null)" == "$head" ]]; then
       printf '%s\n' "$products/c11.app"
       return 0
     fi
@@ -599,6 +653,24 @@ pristine_app() {
   done
   [[ -z "$first" ]] || { printf '%s\n' "$first"; return 0; }
   die "no pristine app under $tag_dir/derived-release.noindex or $tag_dir/derived-release"
+}
+
+# The keychain phase, run as the leased job: sign, then notarize when asked.
+sign_and_notarize() {
+  local app="$1"
+  local sign_rc=0
+  set +e
+  sign_app "$app"
+  sign_rc=$?
+  step_end sign "$sign_rc"
+  if [[ "$sign_rc" -ne 0 ]]; then
+    return "$sign_rc"
+  fi
+  if [[ "$NOTARIZE" -eq 1 ]]; then
+    notarize_app "$app"
+    return $?
+  fi
+  return 0
 }
 
 do_sign_source() {
@@ -620,33 +692,53 @@ do_sign_source() {
     fi
     return 1
   fi
-  # sign_app can exit on refusal. The subshell still reaches the cleanup below.
+  # Each phase that can exit on refusal or failure runs in a subshell, so the
+  # cleanup below is still reached. The keychain lease is taken and ended here,
+  # in the main shell, around the only phase that uses the keychain: after
+  # every refusal, before stapling and the zip. That phase runs as its own job
+  # (run_leased_job); the EXIT trap stops it and ends the lease if this shell
+  # exits first.
   # set +e is deliberate: each status is checked, and the zip runs only after sign.
   set +e
   (
     set +e
     step_begin sign
-    sign_app "$staged"
-    sign_rc=$?
-    step_end sign "$sign_rc"
-    if [[ "$sign_rc" -ne 0 ]]; then
-      exit "$sign_rc"
-    fi
-    if [[ "$NOTARIZE" -eq 1 ]]; then
-      NOTARY_RECORD="$(dirname "$staged")/notary-record.txt"
-      notarize_app "$staged"
-      notary_rc=$?
-      if [[ "$notary_rc" -ne 0 ]]; then
-        exit "$notary_rc"
-      fi
-    fi
-    step_begin zip
-    write_zip "$staged"
-    zip_rc=$?
-    step_end zip "$zip_rc"
-    exit "$zip_rc"
+    prepare_app "$staged"
   )
   rc=$?
+  if [[ "$rc" -eq 0 && "${C11_SIGN_DRY:-0}" != "1" ]]; then
+    catch_signals
+    take_keychain_lease || rc=$?
+  fi
+  if [[ "$rc" -ne 0 ]]; then
+    step_end sign "$rc"
+  else
+    if [[ "$NOTARIZE" -eq 1 ]]; then
+      NOTARY_RECORD="$(dirname "$staged")/notary-record.txt"
+    fi
+    run_leased_job sign_and_notarize "$staged"
+    rc=$?
+  fi
+  end_keychain_lease
+  release_signals
+  if [[ "$rc" -eq 0 ]]; then
+    (
+      set +e
+      if [[ "$NOTARIZE" -eq 1 ]]; then
+        staple_app "$staged"
+        staple_rc=$?
+        if [[ "$staple_rc" -ne 0 ]]; then
+          exit "$staple_rc"
+        fi
+      fi
+      step_begin zip
+      write_zip "$staged"
+      zip_rc=$?
+      step_end zip "$zip_rc"
+      exit "$zip_rc"
+    )
+    rc=$?
+  fi
   set -e
   rm -rf "$(dirname "$staged")"
   return "$rc"
@@ -668,7 +760,7 @@ do_build() {
     step_end locate 1
     return 1
   fi
-  # A non-c11 product is refused by sign_app with its own message.
+  # A non-c11 product is refused by prepare_app with its own message.
   if [[ "$(bundle_id_of "$app")" == "$EXPECTED_BUNDLE_ID" ]]; then
     check_commit "$app"
   fi
@@ -676,11 +768,12 @@ do_build() {
   do_sign_source "$app"
 }
 
-# Notarize the signed app in place and staple its ticket. Runs before the zip
-# is written, so a rejected or unstapled app is never published.
+# Notarize the signed app, inside the run's keychain lease: notarytool reads
+# its profile from the release keychain. Runs before the zip is written, so a
+# rejected app is never published.
 notarize_app() {
   local app="$1"
-  local work submit attempt
+  local work submit
   if [[ "${C11_SIGN_DRY:-0}" == "1" ]]; then
     printf 'notarize-dry %s\n' "$app"
     return 0
@@ -695,7 +788,6 @@ notarize_app() {
     printf 'c11-release: could not archive the app for notarization\n' >&2
     return 1
   fi
-  select_keychain
   if ! mkdir -p "$(dirname "$ARTIFACT")"; then
     rm -f "$submit"
     step_end notarize 1
@@ -707,8 +799,6 @@ notarize_app() {
     C11_NOTARY_LOG="$ARTIFACT.notary-log.json" \
     C11_NOTARY_PROFILE_NAME="$NOTARY_PROFILE" \
     C11_SIGN_KEYCHAIN="$KEYCHAIN" \
-    C11_SIGN_PASSFILE="$PASSFILE" \
-    C11_SIGN_SECURITY="$SECURITY" \
     C11_NOTARY_XCRUN="$XCRUN" \
     python3 -I - <<'PY'
 import json, os, subprocess, sys
@@ -718,81 +808,43 @@ record = os.environ["C11_NOTARY_RECORD"]
 log_path = os.environ["C11_NOTARY_LOG"]
 profile = os.environ["C11_NOTARY_PROFILE_NAME"]
 keychain = os.environ["C11_SIGN_KEYCHAIN"]
-passfile = os.environ["C11_SIGN_PASSFILE"]
-security = os.environ["C11_SIGN_SECURITY"]
 xcrun = os.environ["C11_NOTARY_XCRUN"]
 creds = ["--keychain-profile", profile, "--keychain", keychain]
 
-def scrub(text, secret):
-    return text.replace(secret, "<redacted>") if secret else text
-
-def run(argv, secret, timeout):
+def run(argv, timeout):
     try:
         proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
         sys.stderr.write("c11-release: timed out: %s %s\n" % (os.path.basename(argv[0]), argv[1]))
         return 1, ""
-    out = scrub(proc.stdout.decode("utf-8", "replace"), secret)
+    out = proc.stdout.decode("utf-8", "replace")
     if proc.returncode != 0:
-        sys.stderr.write(scrub(proc.stderr.decode("utf-8", "replace"), secret))
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
     return proc.returncode, out
 
 status = 1
-password = ""
-lock_status = 0
+# notarytool exits non-zero on Invalid; its JSON still names the id.
+rc, out = run([xcrun, "notarytool", "submit", submit, *creds,
+               "--wait", "--timeout", "1h", "--output-format", "json"], 3900)
 try:
-    with open(passfile, "r", encoding="utf-8") as handle:
-        password = handle.read()
-    if password.endswith("\r\n"):
-        password = password[:-2]
-    elif password.endswith("\n"):
-        password = password[:-1]
-    if not password:
-        sys.stderr.write("c11-release: release keychain password file is empty\n")
-    else:
-        # notarytool reads the profile from this keychain; locked, it would
-        # wait on a GUI prompt. Unlocked only for the submission.
-        rc, _ = run([security, "unlock-keychain", "-p", password, keychain], password, 30)
-        if rc != 0:
-            sys.stderr.write("c11-release: command failed: security\n")
-        else:
-            # notarytool exits non-zero on Invalid; its JSON still names the id.
-            rc, out = run([xcrun, "notarytool", "submit", submit, *creds,
-                           "--wait", "--timeout", "1h", "--output-format", "json"], password, 3900)
-            try:
-                result = json.loads(out) if out.strip() else {}
-            except ValueError:
-                result = {}
-            if not isinstance(result, dict):
-                result = {}
-            sub_id = str(result.get("id", ""))
-            sub_status = str(result.get("status", ""))
-            print("notarization %s: %s" % (sub_id or "<no id>", sub_status or "<no status>"))
-            if sub_status == "Accepted" and rc == 0:
-                with open(record, "w", encoding="utf-8") as handle:
-                    handle.write("notary_id=%s\nnotary_status=Accepted\n" % sub_id)
-                status = 0
-            else:
-                if sub_id:
-                    run([xcrun, "notarytool", "log", sub_id, *creds, log_path], password, 300)
-                    if os.path.exists(log_path):
-                        sys.stderr.write("c11-release: notary log at %s\n" % log_path)
-                sys.stderr.write("c11-release: notarization failed: %s\n" % (sub_status or "submit error"))
-finally:
-    try:
-        lock = subprocess.run([security, "lock-keychain", keychain],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-    except subprocess.TimeoutExpired:
-        lock_status = 1
-        sys.stderr.write("c11-release: timed out locking the release keychain\n")
-    else:
-        if lock.returncode != 0:
-            lock_status = lock.returncode or 1
-            sys.stderr.write(scrub(lock.stderr.decode("utf-8", "replace"), password))
-            sys.stderr.write("c11-release: could not lock the release keychain\n")
-    password = ""
-if status == 0 and lock_status != 0:
-    status = lock_status
+    result = json.loads(out) if out.strip() else {}
+except ValueError:
+    result = {}
+if not isinstance(result, dict):
+    result = {}
+sub_id = str(result.get("id", ""))
+sub_status = str(result.get("status", ""))
+print("notarization %s: %s" % (sub_id or "<no id>", sub_status or "<no status>"))
+if sub_status == "Accepted" and rc == 0:
+    with open(record, "w", encoding="utf-8") as handle:
+        handle.write("notary_id=%s\nnotary_status=Accepted\n" % sub_id)
+    status = 0
+else:
+    if sub_id:
+        run([xcrun, "notarytool", "log", sub_id, *creds, log_path], 300)
+        if os.path.exists(log_path):
+            sys.stderr.write("c11-release: notary log at %s\n" % log_path)
+    sys.stderr.write("c11-release: notarization failed: %s\n" % (sub_status or "submit error"))
 raise SystemExit(status)
 PY
   then
@@ -802,6 +854,18 @@ PY
   fi
   rm -f "$submit"
   step_end notarize 0
+  return 0
+}
+
+# Staple the accepted ticket and validate it. Needs no keychain, so it runs
+# after the lease has ended, and before the zip, so an unstapled app is never
+# published.
+staple_app() {
+  local app="$1"
+  local attempt
+  if [[ "${C11_SIGN_DRY:-0}" == "1" ]]; then
+    return 0
+  fi
   step_begin staple
   # The ticket service is reached over the network; stapler fails transiently.
   attempt=1
@@ -849,7 +913,15 @@ done
 
 [[ -x "$INSTALL_SH" ]] || die "missing $INSTALL_SH"
 [[ -f "$GUIDE" ]] || die "missing $GUIDE"
-# Before any build, unlock or submission: notarization needs the Orchestrator's go.
+# The keychain is chosen only by C11_SIGNING_KEYCHAIN and opened only through its
+# lease. A password-file setting would otherwise be ignored silently.
+for retired in C11_RELEASE_KEYCHAIN C11_KEYCHAIN C11_KEYCHAIN_PASS_FILE \
+  C11_REF_RELEASE_KEYCHAIN C11_REF_RELEASE_KEYCHAIN_PASS; do
+  if [[ -n "${!retired:-}" ]]; then
+    die "$retired is not read: the keychain is C11_SIGNING_KEYCHAIN, opened through the lease helper C11_SIGNING_KEYCHAIN_HELPER"
+  fi
+done
+# Before any build, lease or submission: notarization needs the Orchestrator's go.
 if [[ "$NOTARIZE" -eq 1 && "${C11_NOTARIZE_GO:-0}" != "1" ]]; then
   die "refusing notarization without the Orchestrator's go (C11_NOTARIZE_GO=1)"
 fi
@@ -861,6 +933,7 @@ if [[ "$BUILD" -eq 0 && -z "$SIGN_APP" ]]; then
   exit 2
 fi
 
+trap 'on_exit $? || :' EXIT
 if [[ -n "$SIGN_APP" ]]; then
   [[ -d "$SIGN_APP" ]] || die "not an app: $SIGN_APP"
   MODE="sign-app"

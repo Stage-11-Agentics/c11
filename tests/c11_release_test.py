@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Behavioral tests for scripts/c11-release.sh. They do not unlock a keychain."""
+"""Behavioral tests for scripts/c11-release.sh. Every signing tool and the
+keychain lease helper are stubs: nothing is unlocked, signed or submitted.
+
+The keychain lease and secret boundary also run on CI, portably:
+tests/test_c11_release_keychain_lease.py.
+"""
 
 import datetime
 import hashlib
@@ -18,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = Path(os.environ.get("C11_RELEASE_BIN", ROOT / "scripts" / "c11-release.sh"))
 BUNDLE = "com.stage11.c11"
 LEGACY_BUNDLE = "com.stage11.c11h"  # c11-2.0:keep (the retired bundle release never signs)
-PASSWORD = "test-pass-not-real"
 
 
 def write_app(path: Path, bundle_id: str, extra=None):
@@ -51,10 +55,11 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.artifact = self.root / "out" / "c11-macos.zip"
+        # The script never runs security; the stub records it if it does.
         self.security_log = self.root / "security.log"
         self.codesign_log = self.root / "codesign.log"
-        self.passfile = self.root / "pass"
-        self.passfile.write_text(PASSWORD + "\n", encoding="utf-8")
+        self.helper_log = self.root / "helper.log"
+        self.helper = self.root / "release_keychain.sh"
         self.keychain = self.root / "dummy.keychain-db"
         self.keychain.write_bytes(b"dummy")
         self.security = self.root / "security"
@@ -64,12 +69,6 @@ class ReleaseTests(unittest.TestCase):
         self.security_ok = (
             "#!/bin/bash\n"
             "printf '%s\\n' \"$1\" >> " + repr(str(self.security_log)) + "\n"
-            "if [[ \"$1\" == \"show-keychain-info\" ]]; then exit 99; fi\n"
-            "secret=$(cat " + repr(str(self.passfile)) + ")\n"
-            "for arg in \"$@\"; do\n"
-            "  if [[ \"$arg\" == \"$secret\" ]]; then printf 'password-argv\\n' >> "
-            + repr(str(self.security_log)) + "; fi\n"
-            "done\n"
             "exit 0\n"
         )
         self.codesign_ok = (
@@ -86,8 +85,8 @@ class ReleaseTests(unittest.TestCase):
             C11_BUILD_ROOT=str(self.root / "builds"),
             C11_SECURITY=str(self.security),
             C11_CODESIGN=str(self.codesign),
-            C11_KEYCHAIN=str(self.keychain),
-            C11_KEYCHAIN_PASS_FILE=str(self.passfile),
+            C11_SIGNING_KEYCHAIN=str(self.keychain),
+            C11_SIGNING_KEYCHAIN_HELPER=str(self.helper),
             C11_XCRUN=str(self.xcrun),
             C11_STAPLE_SLEEP="0",
         )
@@ -145,8 +144,7 @@ class ReleaseTests(unittest.TestCase):
         proc = self.run_release(["--help"])
         self.assertEqual(proc.returncode, 0)
         self.assertIn("--build", proc.stdout)
-        self.assertNotIn(PASSWORD, proc.stdout + proc.stderr)
-        self.assertFalse(self.security_log.exists())
+        self.assertFalse(self.helper_log.exists())
 
     def test_no_args_does_not_build(self):
         proc = self.run_release([])
@@ -164,10 +162,9 @@ class ReleaseTests(unittest.TestCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("refusing to sign bundle id %s" % LEGACY_BUNDLE, proc.stderr)
-        self.assertFalse(self.security_log.exists())
+        self.assertFalse(self.helper_log.exists())
         self.assertFalse(self.codesign_log.exists())
         self.assertFalse(self.artifact.exists())
-        self.assertNotIn(PASSWORD, proc.stdout + proc.stderr)
 
     def test_build_picks_c11_app_when_the_retired_app_is_beside_it(self):
         old = self.pristine("c11h.app", LEGACY_BUNDLE, {"C11Fixture": "from-c11h"})  # c11-2.0:keep
@@ -187,8 +184,7 @@ class ReleaseTests(unittest.TestCase):
         command = log.read_text(encoding="utf-8")
         self.assertIn("--tag c11-b --mode release --clean --wmo --universal", command)
         self.assertNotIn("c11-rel", command)
-        self.assertFalse(self.security_log.exists())
-        self.assertNotIn(PASSWORD, proc.stdout + proc.stderr)
+        self.assertFalse(self.helper_log.exists())
         with zipfile.ZipFile(self.artifact) as archive:
             plist_name = next(name for name in archive.namelist() if name.endswith("c11.app/Contents/Info.plist"))
             info = plistlib.loads(archive.read(plist_name))
@@ -216,12 +212,12 @@ class ReleaseTests(unittest.TestCase):
                     )
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn("HEAD is " + HEAD, proc.stderr)
-                    self.assertFalse(self.security_log.exists())
+                    self.assertFalse(self.helper_log.exists())
                     self.assertFalse(self.codesign_log.exists())
                     self.assertFalse(self.artifact.exists())
                 finally:
                     shutil.rmtree(app)
-                    for leftover in (self.security_log, self.codesign_log, self.artifact):
+                    for leftover in (self.helper_log, self.codesign_log, self.artifact):
                         if leftover.exists():
                             leftover.unlink()
 
@@ -311,7 +307,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("sign-dry", proc.stdout)
         self.assertIn(str(self.artifact), proc.stdout)
-        self.assertFalse(self.security_log.exists())
+        self.assertFalse(self.helper_log.exists())
         source = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
         self.assertEqual(source["SUFeedURL"], "https://example.invalid/appcast.xml")
         with zipfile.ZipFile(self.artifact) as archive:
@@ -390,6 +386,7 @@ class ReleaseTests(unittest.TestCase):
 
     def success_tools(self):
         self._tool(self.security, self.security_ok)
+        self.fake_helper()
         self._tool(self.codesign, self.codesign_ok)
         self.fake_xcrun()
 
@@ -400,11 +397,6 @@ class ReleaseTests(unittest.TestCase):
             self.xcrun,
             "#!/bin/bash\n"
             "printf '%s\\n' \"$*\" >> " + repr(str(self.xcrun_log)) + "\n"
-            "secret=$(cat " + repr(str(self.passfile)) + ")\n"
-            "for arg in \"$@\"; do\n"
-            "  if [[ \"$arg\" == \"$secret\" ]]; then printf 'password-argv\\n' >> "
-            + repr(str(self.xcrun_log)) + "; fi\n"
-            "done\n"
             "case \"$1 $2\" in\n"
             "  'notarytool submit')\n"
             "    [[ -s \"$3\" ]] || exit 64\n"
@@ -433,28 +425,27 @@ class ReleaseTests(unittest.TestCase):
         path.write_text(body, encoding="utf-8")
         path.chmod(0o755)
 
-    def failing_security(self, command):
+    def fake_helper(self, request_rc=0):
+        # The lease helper's two calls, as release-local.sh makes them.
         self._tool(
-            self.security,
+            self.helper,
             "#!/bin/bash\n"
-            "printf '%s\\n' \"$1\" >> " + repr(str(self.security_log)) + "\n"
-            "if [[ \"$1\" == \"show-keychain-info\" ]]; then exit 99; fi\n"
-            "secret=$(cat " + repr(str(self.passfile)) + ")\n"
-            "for arg in \"$@\"; do\n"
-            "  if [[ \"$arg\" == \"$secret\" ]]; then printf 'password-argv\\n' >> "
-            + repr(str(self.security_log)) + "; fi\n"
-            "done\n"
-            "if [[ \"$1\" == " + repr(command) + " ]]; then printf '%s\\n' \"$secret\" >&2; exit 73; fi\n"
+            "printf '%s\\n' \"$*\" >> " + repr(str(self.helper_log)) + "\n"
+            "if [[ \"$1\" == request-unlock ]]; then exit " + str(request_rc) + "; fi\n"
             "exit 0\n",
         )
+
+    def helper_calls(self):
+        if not self.helper_log.exists():
+            return []
+        return [line.split()[0] for line in self.helper_log.read_text(encoding="utf-8").splitlines()]
 
     def failing_codesign(self, first_arg):
         self._tool(
             self.codesign,
             "#!/bin/bash\n"
             "printf '%s\\n' \"$*\" >> " + repr(str(self.codesign_log)) + "\n"
-            "secret=$(cat " + repr(str(self.passfile)) + ")\n"
-            "if [[ \"$1\" == " + repr(first_arg) + " ]]; then printf '%s\\n' \"$secret\" >&2; exit 73; fi\n"
+            "if [[ \"$1\" == " + repr(first_arg) + " ]]; then echo 'codesign: stub failure' >&2; exit 73; fi\n"
             "exit 0\n",
         )
 
@@ -463,74 +454,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0, combined)
         self.assertNotIn("artifact ", proc.stdout)
         self.assertFalse(self.artifact.exists())
-        self.assertNotIn(PASSWORD, combined)
-        self.assertIn("<redacted>", proc.stderr)
-        commands = self.security_log.read_text(encoding="utf-8").splitlines()
-        self.assertIn("lock-keychain", commands)
+        self.assertEqual(self.helper_calls(), ["request-unlock", "lock"])
+        self.assertFalse(self.security_log.exists())
 
-    def test_fake_security_never_prints_the_password_or_inspects_the_keychain(self):
+    def test_signing_tool_failures_publish_nothing_and_end_the_lease(self):
         app = self.root / "c11.app"
         write_app(app, BUNDLE)
-        proc = self.run_release(["--sign-app", str(app)])
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        combined = proc.stdout + proc.stderr
-        self.assertNotIn(PASSWORD, combined)
-        self.assertNotIn("show-keychain-info", self.security_log.read_text(encoding="utf-8"))
-        commands = self.security_log.read_text(encoding="utf-8").splitlines()
-        self.assertIn("unlock-keychain", commands)
-        self.assertIn("set-key-partition-list", commands)
-        self.assertIn("lock-keychain", commands)
-        self.assertIn("password-argv", commands)
-        self.assertEqual(commands[-1], "lock-keychain")
-        self.assertTrue(self.artifact.exists())
-        signed = self.codesign_log.read_text(encoding="utf-8")
-        self.assertIn("--verify", signed)
-        self.assertIn("--deep", signed)
-        self.assertIn("--timestamp", signed)
-        self.assertIn("runtime", signed)
-
-    def test_signing_tool_failures_publish_nothing_and_relock(self):
-        app = self.root / "c11.app"
-        write_app(app, BUNDLE)
-        cases = (
-            ("unlock-keychain", None),
-            ("set-key-partition-list", None),
-            (None, "--force"),
-            (None, "--verify"),
-        )
-        for security_fail, codesign_fail in cases:
-            with self.subTest(security=security_fail, codesign=codesign_fail):
-                self.security_log.unlink(missing_ok=True)
+        for codesign_fail in ("--force", "--verify"):
+            with self.subTest(codesign=codesign_fail):
+                self.helper_log.unlink(missing_ok=True)
                 self.codesign_log.unlink(missing_ok=True)
                 if self.artifact.exists():
                     self.artifact.unlink()
                 self.success_tools()
-                if security_fail:
-                    self.failing_security(security_fail)
-                if codesign_fail:
-                    self.failing_codesign(codesign_fail)
+                self.failing_codesign(codesign_fail)
                 proc = self.run_release(["--sign-app", str(app)])
                 self.assert_failed_release(proc)
                 self.assertIn("c11-release: command failed:", proc.stderr)
-
-    def test_failed_relock_after_a_successful_sign_publishes_nothing(self):
-        app = self.root / "c11.app"
-        write_app(app, BUNDLE)
-        self.failing_security("lock-keychain")
-        proc = self.run_release(["--sign-app", str(app)])
-        self.assert_failed_release(proc)
-        self.assertIn("c11-release: could not lock the release keychain", proc.stderr)
-        self.assertNotIn("c11-release: command failed:", proc.stderr)
-
-    def test_failed_sign_and_failed_relock_report_both(self):
-        app = self.root / "c11.app"
-        write_app(app, BUNDLE)
-        self.failing_security("lock-keychain")
-        self.failing_codesign("--force")
-        proc = self.run_release(["--sign-app", str(app)])
-        self.assert_failed_release(proc)
-        self.assertIn("c11-release: command failed: codesign", proc.stderr)
-        self.assertIn("c11-release: could not lock the release keychain", proc.stderr)
 
     def test_archive_failure_removes_a_partial_zip(self):
         app = self.root / "c11.app"
@@ -556,16 +496,41 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("artifact ", proc.stdout)
         self.assertFalse(self.artifact.exists())
 
-    def test_c11_keychain_switch_stops_until_configured(self):
+    def test_password_keychain_settings_are_refused(self):
         app = self.root / "c11.app"
         write_app(app, BUNDLE)
-        proc = self.run_release(
-            ["--sign-app", str(app)],
-            env=self.env(C11_RELEASE_KEYCHAIN="c11"),
-        )
+        for name, value in (("C11_RELEASE_KEYCHAIN", "c11"), ("C11_KEYCHAIN", str(self.keychain)),
+                            ("C11_KEYCHAIN_PASS_FILE", str(self.root / "pass")),
+                            ("C11_REF_RELEASE_KEYCHAIN_PASS", str(self.root / "pass"))):
+            with self.subTest(name):
+                proc = self.run_release(["--sign-app", str(app)], env=self.env(**{name: value}))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("%s is not read" % name, proc.stderr)
+                self.assertFalse(self.helper_log.exists())
+                self.assertFalse(self.codesign_log.exists())
+
+    def test_a_refused_lease_signs_and_submits_nothing(self):
+        app = self.root / "c11.app"
+        write_app(app, BUNDLE)
+        self.fake_helper(request_rc=51)
+        proc = self.run_release(["--sign-app", str(app), "--notarize"], env=self.notarize_env())
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("not configured", proc.stderr)
-        self.assertFalse(self.security_log.exists())
+        self.assertIn("could not unlock the release keychain", proc.stderr)
+        self.assertFalse(self.codesign_log.exists())
+        self.assertEqual(self.xcrun_calls(), [])
+        self.assertFalse(self.artifact.exists())
+        # The helper can unlock and still fail: the lease is ended all the same.
+        self.assertEqual(self.helper_calls(), ["request-unlock", "lock"])
+
+    def test_a_missing_helper_signs_nothing(self):
+        app = self.root / "c11.app"
+        write_app(app, BUNDLE)
+        proc = self.run_release(["--sign-app", str(app)],
+                                env=self.env(C11_SIGNING_KEYCHAIN_HELPER=str(self.root / "absent")))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("release keychain helper not found", proc.stderr)
+        self.assertFalse(self.codesign_log.exists())
+        self.assertFalse(self.artifact.exists())
 
     def test_notarize_without_go_does_not_submit(self):
         app = self.root / "c11.app"
@@ -587,7 +552,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("C11_NOTARIZE_GO=1", proc.stderr)
         self.assertFalse(log.exists())
-        self.assertFalse(self.security_log.exists())
+        self.assertFalse(self.helper_log.exists())
         self.assertFalse(self.codesign_log.exists())
         self.assertEqual(self.xcrun_calls(), [])
         self.assertFalse(self.artifact.exists())
@@ -598,22 +563,17 @@ class ReleaseTests(unittest.TestCase):
         proc = self.run_release(["--sign-app", str(app), "--notarize"], env=self.notarize_env())
         self.assertEqual(proc.returncode, 0, proc.stderr)
         combined = proc.stdout + proc.stderr
-        self.assertNotIn(PASSWORD, combined)
         self.assertIn("notarization fake-sub-1: Accepted", proc.stdout)
         calls = self.xcrun_calls()
-        self.assertNotIn("password-argv", calls)
         self.assertEqual([c.split()[:2] for c in calls],
                          [["notarytool", "submit"], ["stapler", "staple"], ["stapler", "validate"]])
         submit = calls[0].split()
         self.assertEqual(submit[submit.index("--keychain-profile") + 1], "acetate-notary")
         self.assertEqual(submit[submit.index("--keychain") + 1], str(self.keychain))
         self.assertIn("--wait", submit)
-        # The keychain was unlocked for signing and again for the submission,
-        # and is locked at the end.
-        sec = self.security_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(sec.count("unlock-keychain"), 2)
-        self.assertEqual(sec.count("lock-keychain"), 2)
-        self.assertEqual(sec[-1], "lock-keychain")
+        # One lease covers signing and the submission; the script never runs security.
+        self.assertEqual(self.helper_calls(), ["request-unlock", "lock"])
+        self.assertFalse(self.security_log.exists())
         with zipfile.ZipFile(self.artifact) as archive:
             names = archive.namelist()
         self.assertIn("c11/c11.app/Contents/fake-staple-ticket", names)
@@ -633,7 +593,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("notarize-dry", proc.stdout)
         self.assertEqual(self.xcrun_calls(), [])
-        self.assertFalse(self.security_log.exists())
+        self.assertFalse(self.helper_log.exists())
         record = Path(str(self.artifact) + ".identity.txt").read_text(encoding="utf-8")
         self.assertNotIn("notary_", record)
 
@@ -653,7 +613,6 @@ class ReleaseTests(unittest.TestCase):
         proc = self.run_release(["--sign-app", str(app), "--notarize"], env=self.notarize_env())
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("notarization failed: Invalid", proc.stderr)
-        self.assertNotIn(PASSWORD, proc.stdout + proc.stderr)
         self.assertNotIn("artifact ", proc.stdout)
         self.assertFalse(self.artifact.exists())
         self.assertFalse(Path(str(self.artifact) + ".identity.txt").exists())
@@ -661,7 +620,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(Path(str(self.artifact) + ".notary-log.json").exists())
         calls = [c.split()[:2] for c in self.xcrun_calls()]
         self.assertEqual(calls, [["notarytool", "submit"], ["notarytool", "log"]])
-        self.assertEqual(self.security_log.read_text(encoding="utf-8").splitlines()[-1], "lock-keychain")
+        self.assertEqual(self.helper_calls(), ["request-unlock", "lock"])
 
     def test_staple_failure_publishes_nothing(self):
         app = self.root / "c11.app"
@@ -690,45 +649,6 @@ class ReleaseTests(unittest.TestCase):
         self.assert_nothing_published()
         self.assertEqual([c.split()[:2] for c in self.xcrun_calls()],
                          [["notarytool", "submit"], ["stapler", "staple"], ["stapler", "validate"]])
-
-    def test_failed_relock_after_the_submission_publishes_nothing(self):
-        app = self.root / "c11.app"
-        write_app(app, BUNDLE)
-        # The signing relock (first lock) works; the post-submission relock fails.
-        self._tool(
-            self.security,
-            "#!/bin/bash\n"
-            "printf '%s\\n' \"$1\" >> " + repr(str(self.security_log)) + "\n"
-            "if [[ \"$1\" == lock-keychain ]] && [[ $(grep -c '^lock-keychain$' "
-            + repr(str(self.security_log)) + ") -ge 2 ]]; then exit 52; fi\n"
-            "exit 0\n",
-        )
-        proc = self.run_release(["--sign-app", str(app), "--notarize"], env=self.notarize_env())
-        self.assertNotEqual(proc.returncode, 0, proc.stdout)
-        self.assertIn("could not lock the release keychain", proc.stderr)
-        self.assertNotIn("artifact ", proc.stdout)
-        self.assert_nothing_published()
-        # Accepted, but never stapled or zipped while the keychain stayed unlocked.
-        self.assertEqual([c.split()[:2] for c in self.xcrun_calls()], [["notarytool", "submit"]])
-        self.assertEqual(self.security_log.read_text(encoding="utf-8").splitlines().count("lock-keychain"), 2)
-
-    def test_failed_unlock_for_notarization_submits_nothing(self):
-        app = self.root / "c11.app"
-        write_app(app, BUNDLE)
-        # The second unlock (for the submission) fails; the first (signing) works.
-        self._tool(
-            self.security,
-            "#!/bin/bash\n"
-            "printf '%s\\n' \"$1\" >> " + repr(str(self.security_log)) + "\n"
-            "if [[ \"$1\" == unlock-keychain ]] && [[ $(grep -c '^unlock-keychain$' "
-            + repr(str(self.security_log)) + ") -ge 2 ]]; then exit 51; fi\n"
-            "exit 0\n",
-        )
-        proc = self.run_release(["--sign-app", str(app), "--notarize"], env=self.notarize_env())
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.xcrun_calls(), [])
-        self.assertFalse(self.artifact.exists())
-        self.assertEqual(self.security_log.read_text(encoding="utf-8").splitlines()[-1], "lock-keychain")
 
     def timing_records(self):
         log = self.artifact.parent / "release-timing.jsonl"

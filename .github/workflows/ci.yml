@@ -93,6 +93,10 @@ jobs:
       - name: Validate unpublished signing producer with synthetic tools
         run: python3 tests/test_sign_artifact.py
 
+      # Stub tools only: no keychain, no signing, no secret.
+      - name: Validate the friend-zip signer takes the keychain only through its lease
+        run: python3 tests/test_c11_release_keychain_lease.py
+
       - name: Validate the build lock serializes builds
         run: ./tests/test_with_build_lock.sh
 

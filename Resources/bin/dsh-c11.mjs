@@ -3,7 +3,12 @@
 // `dsh web` is a server: it prints a sign-in address and reads nothing from its terminal. This plugin
 //  1. binds one session to the panel: a new one, or the one C11_DSH_SESSION names;
 //  2. gives the terminal a line prompt for that session (the console);
-//  3. reports the session's turns, waits, model, conversation id and prompt cache counts to c11.
+//  3. reports the session's turns, waits, model, conversation id and prompt cache counts to c11;
+//  4. takes c11's mail doorbell as a queued prompt while the session is idle (nativeMail).
+//
+// On another machine (C11_DSH_RELAY=1, set by the wrapper) c11 is reached through its relay, which
+// carries (1), (2) and the turns and waits of (3). The session's state then also goes to the terminal
+// itself, as OSC 7501, which is how c11 knows that an agent there is at its prompt.
 //
 // It answers no approval and no question, stores nothing, and writes no dsh setting. While the
 // console is up, the sign-in token reaches the screen only when `/url` asks for it. dsh treats an uncaught error anywhere in
@@ -27,6 +32,7 @@ const DISPLAY_NAME = 'DeepSeek Harness'
 const PASTE_START = '\x1b[200~'
 const PASTE_END = '\x1b[201~'
 const APPROVAL_GRACE_MS = 400
+const MAIL_CLAIM_MS = 1500 // c11 gives up on a doorbell after 2 s
 
 // ---- text ----
 
@@ -125,39 +131,45 @@ function makeReporter(sessionID) {
   const socket = env.C11_SOCKET_PATH || env.CMUX_SOCKET_PATH
   const panel = env.C11_PANEL_ID || env.C11_TAB_ID || env.CMUX_SURFACE_ID
   const workspace = env.C11_WORKSPACE_ID || env.CMUX_WORKSPACE_ID
-  const on = Boolean(cli && socket && panel)
+  const relay = env.C11_DSH_RELAY === '1'
+  const on = Boolean(cli && panel && (relay || socket))
   // c11 accepts lifecycle reports from the process that owns the terminal.
-  const childEnv = { ...env, C11_AGENT_INTERACTIVE_PID: String(process.pid), CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC: '1.5' }
+  const childEnv = { ...env, C11_AGENT_INTERACTIVE_PID: String(process.pid) }
+  if (!relay) childEnv.CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC = '1.5' // the relay keeps its own time
   let tail = Promise.resolve()
   let queued = 0
   const run = (args, stdin) => {
     if (!on || queued >= 200) return
     queued++
     tail = tail.then(() => new Promise(resolve => {
-      const child = spawn(cli, ['--socket', socket, ...args], {
+      const child = spawn(cli, relay ? args : ['--socket', socket, ...args], {
         env: childEnv, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'ignore', 'ignore'],
       })
       const done = () => { clearTimeout(timer); resolve() }
-      const timer = setTimeout(() => { child.kill(); done() }, 3000)
+      const timer = setTimeout(() => { child.kill(); done() }, relay ? 10000 : 3000)
       timer.unref()
       child.on('error', done)
       child.on('close', done)
       if (stdin !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(stdin) }
     })).catch(() => {}).then(() => { queued-- })
   }
+  // Through the relay the event has no session id: c11 knows that panel's agent by its terminal, and
+  // an event that names another owner is dropped.
   // The turn's id lets c11 see a turn that began and ended between two of its looks.
   const event = (kind, nativeEvent, extra) => JSON.stringify({
     schema_version: 1, event_id: randomUUID(), kind, emitted_at_ms: Date.now(),
     tab_id: panel && workspace ? panel : null, workspace_id: panel && workspace ? workspace : null,
-    session_id: sessionID(), agent_kind: 'dsh', source: 'plugin', adapter: 'dsh_plugin',
+    session_id: relay ? null : sessionID(), agent_kind: 'dsh', source: 'plugin', adapter: 'dsh_plugin',
     native_event: nativeEvent, ...(state.turn && !kind.startsWith('agent.session') ? { turn_id: state.turn } : {}), ...extra,
   })
   return {
-    run, event, panel,
+    run, event, panel, relay,
     journal: (kind, nativeEvent, extra = {}) => run(['agent-event', 'append', '--stdin'], event(kind, nativeEvent, extra)),
-    activity: value => run(['agent-hook', value]),
+    // The relay refuses these three; there the terminal's own status says when a turn ends.
+    activity: value => { if (!relay) run(['agent-hook', value]) },
+    conversation: args => { if (!relay) run(['conversation', 'push', ...args]) },
     notify: (flag, body) => run(['notify', flag, '--title', DISPLAY_NAME, '--body', body]),
-    promptCache: payload => run(['rpc', 'agent.prompt_cache.report', JSON.stringify({ panel_id: panel, ...payload })]),
+    promptCache: payload => { if (!relay) run(['rpc', 'agent.prompt_cache.report', JSON.stringify({ panel_id: panel, ...payload })]) },
   }
 }
 
@@ -320,6 +332,67 @@ function makeConsole({ onSubmit, onInterrupt, guard }) {
   }
 }
 
+// ---- mail at idle ----
+// c11 sends its doorbell line over a stream (mailbox-native.mjs) and the line goes in as a queued
+// prompt, so a draft in the console stays as it is. The answer to c11 is yes only once the session has
+// claimed that prompt. A prompt it does not claim in time is taken back before c11 hears no, so the
+// typed doorbell that follows is the only one. The mail itself never comes this way; the agent reads
+// it with `c11 mailbox recv --ack`. When it is unclear what happened the answer is no: a second
+// invitation finds an empty inbox, while one too few would leave mail unread.
+function nativeMail({ ctx, guard, panel, sessionID, idle, open, prompt }) {
+  const env = process.env
+  const socketPath = env.C11_SOCKET_PATH || env.CMUX_SOCKET_PATH
+  let current = null, unsubscribe = null, stopped = false
+  const queued = agent => [...agent.inbox.nextTurn, ...agent.inbox.nextStep]
+  const withdraw = ({ agent, requestId }) => {
+    const message = agent && queued(agent).find(({ source }) => source?.rpcId === requestId)
+    if (message) agent.inbox.remove(message.id)
+  }
+  const deliver = async text => {
+    if (current || !idle()) throw new Error('busy')
+    const mine = current = { agent: null, requestId: randomUUID(), claimed: false, settle: () => {} }
+    let timer
+    try {
+      const agent = await open()
+      if (stopped || !idle() || agent.status !== 'idle' || queued(agent).length) throw new Error('busy')
+      mine.agent = agent
+      const settled = new Promise(resolve => { mine.settle = resolve; timer = setTimeout(resolve, MAIL_CLAIM_MS) })
+      const admitted = prompt(mine.requestId, text)
+      await Promise.race([settled, admitted.then(() => settled)])
+      if (mine.claimed) return
+      withdraw(mine)
+      // One that dsh admits only now is taken back then.
+      admitted.then(guard(() => { if (!mine.claimed) withdraw(mine) }), () => {})
+      throw new Error('not claimed')
+    } finally {
+      clearTimeout(timer)
+      if (current === mine) current = null
+    }
+  }
+  ctx.on('agent/inbox/claimed', guard(({ message }) => {
+    if (!current || message?.source?.rpcId !== current.requestId) return
+    current.claimed = true
+    current.settle()
+  }), { global: true })
+  return {
+    // Only for the process c11 can see in this terminal, and only when a prompt can be taken back.
+    async start(agent) {
+      if (env.C11_DSH_NATIVE_MAIL_DISABLED === '1' || !socketPath || !panel || typeof agent.inbox?.remove !== 'function') return
+      if (Number(env.C11_AGENT_INTERACTIVE_PID) !== process.pid) return
+      const { subscribeNativeMailbox } = await import('./mailbox-native.mjs').catch(() => ({}))
+      if (stopped || unsubscribe || !subscribeNativeMailbox) return
+      unsubscribe = subscribeNativeMailbox({
+        socketPath, panelID: panel, agentPID: process.pid, sessionID: sessionID(), route: 'dsh_plugin', canQueue: false, deliver,
+      })
+    },
+    stop() {
+      stopped = true
+      unsubscribe?.()
+      if (current && !current.claimed) { withdraw(current); current.settle() }
+    },
+  }
+}
+
 // Tells the wrapper that this end was orderly; without the mark it prints dsh's error file.
 const mark = closed => {
   const file = new URL('./console-closed', import.meta.url)
@@ -380,13 +453,14 @@ function start(ctx) {
   }
 
   // ---- submitting ----
+  const prompt = async (requestId, text) => controller.prompt({
+    requestId, sessionId: state.sessionId, mode: 'queue', content: [{ type: 'text', text }],
+  }, new AbortController().signal)
   const submit = async text => {
     const requestId = randomUUID()
     ownRequests.add(requestId)
     try {
-      await controller.prompt({
-        requestId, sessionId: state.sessionId, mode: 'queue', content: [{ type: 'text', text }],
-      }, new AbortController().signal)
+      await prompt(requestId, text)
     } catch (error) {
       ownRequests.delete(requestId)
       say(`✗ dsh: ${oneLine(error?.message, 300)}\n`)
@@ -443,7 +517,9 @@ function start(ctx) {
       state.signInUrl = (entries.find(entry => entry.open) ?? entries[0])?.url ?? state.signInUrl
       if (state.announced) return
       state.announced = true
-      say(`c11: this terminal is the prompt for one dsh session. Its web page is on port ${inner.webServer.port}; /url prints the sign-in address.\n`)
+      say(c11.relay
+        ? `c11: this terminal is the prompt for one dsh session. Its web page is on port ${inner.webServer.port} of this machine only; c11 cannot open it from yours.\n`
+        : `c11: this terminal is the prompt for one dsh session. Its web page is on port ${inner.webServer.port}; /url prints the sign-in address.\n`)
     })
     // The list of addresses is empty until dsh has finished loading.
     Promise.resolve(inner.get('loader')?.await()).then(ask, () => {})
@@ -491,17 +567,27 @@ function start(ctx) {
       else pushed = false
       return
     }
-    c11.run(['conversation', 'push', '--kind', 'dsh', '--id', state.sessionId, '--source', 'hook', '--state', 'alive',
+    c11.conversation(['--kind', 'dsh', '--id', state.sessionId, '--source', 'hook', '--state', 'alive',
       '--cwd', session.header?.cwd ?? process.cwd(), '--payload', JSON.stringify({ session_directory_path: directory })])
     // From here c11 can resume the session, so the wrapper keeps this server's folder.
     const own = process.env.C11_DSH_STORAGE_ROOT
     if (own && path.basename(own) === state.sessionId) fs.writeFileSync(path.join(own, '.c11-session'), directory)
   }
 
+  // The terminal's own word for the session's state (OSC 7501), for a panel on another machine.
+  let told = null
+  const tell = word => {
+    if (!c11.relay || word === told) return
+    told = word
+    const { stdout } = process
+    ;(state.stdoutWrite ?? stdout.write).call(stdout, `\x1b]7501;state=${word}:app=dsh\x1b\\`)
+  }
+
   const waits = state.waits
   const waitFor = (id, kind, line, body) => {
     waits.set(id, kind)
     say(line)
+    tell('blocked')
     ask(id, kind)
     c11.notify('--needs-you', body)
   }
@@ -514,6 +600,7 @@ function start(ctx) {
     // c11 follows one request at a time; another that is still open must not look answered.
     const open = [...waits].at(-1)
     if (open) ask(...open)
+    else if (running) tell('working')
   }
   // Nothing can wait in a turn that is over. The newest is the one c11 follows.
   const settleAll = () => {
@@ -600,6 +687,7 @@ function start(ctx) {
     running = now
     cancelledAt = 0
     c11.activity(running ? 'working' : 'idle')
+    tell(running ? 'working' : interrupted ? 'idle' : 'done')
     if (!running && !interrupted) c11.notify('--turn-end', 'Waiting for input')
   }), { global: true })
 
@@ -615,6 +703,12 @@ function start(ctx) {
     if (mine) Promise.resolve(answer).then(guard(() => settle(id, 'resumed')), guard(() => settle(id, 'unknown')))
     return answer
   }, { global: true, prepend: true })
+
+  const mail = nativeMail({
+    ctx, guard, panel: c11.panel, sessionID: () => state.sessionId, open: () => reopen(state.sessionId), prompt,
+    idle: () => ready && !running && !sending && !state.waiting.length && !waits.size && !stopped,
+  })
+  cleanup.push(() => mail.stop())
 
   // ---- bind ----
   const reopen = async id => {
@@ -672,6 +766,8 @@ function start(ctx) {
     if (resumed) pushConversation(agent.session)
     ready = true
     c11.activity(running ? 'working' : 'idle')
+    tell(running ? 'working' : 'idle')
+    if (!c11.relay) guard(() => mail.start(agent))()
     if (launch.prompt) {
       say(echoBlock(launch.prompt))
       state.waiting.unshift(launch.prompt)

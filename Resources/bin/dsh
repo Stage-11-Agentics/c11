@@ -14,11 +14,16 @@
 #      it follows the session through resume. Many such servers can run at once, and dsh runs a
 #      scheduled task once in every server that shares the folder.
 #
+# In a c11 terminal on another machine there is no c11 socket: c11 gives that terminal C11_RELAY_BIN,
+# the folder of the c11 that reaches it through the machine link. The same steps run there, except that
+# c11 names the panel's agent from the terminal itself (1) and cannot reopen the session (2). A slow or
+# broken link never holds dsh back.
+#
 # Everything else runs the real dsh unchanged: outside c11, with C11_DSH_HOOKS_DISABLED=1, without a
 # terminal, any other profile (headless, acp, sdk, one with its own terminal UI), `dsh plugin`,
 # help, config dumps, a dsh started from inside a dsh agent, and another program named dsh.
 # Nothing is written to the dsh home. C11_DSH_CONSOLE_DISABLED=1 keeps the reports and drops the
-# prompt.
+# prompt. C11_DSH_NATIVE_MAIL_DISABLED=1 leaves c11's mail doorbell to be typed.
 #
 # See `Resources/bin/claude` for the reference wrapper and the constraints all wrappers honour.
 
@@ -28,6 +33,15 @@ set -uo pipefail
 unset C11_AGENT_INTERACTIVE_PID
 
 self_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# A c11 terminal on another machine, by the marks c11 gives it (the same test as in `claude`).
+relay_bin=""
+if [[ "${C11_RELAY_BIN:-}" == "${HOME:-/nonexistent}/.local/share/c11/relay/"*/bin &&
+      "$C11_RELAY_BIN" =~ ^/[A-Za-z0-9._/@\ -]+$ && "$C11_RELAY_BIN" != *..* && -x "$C11_RELAY_BIN/c11" &&
+      "${HC_TERMINAL_ID:-}" =~ ^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$ &&
+      "${C11_PANEL_ID:-}" =~ ^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$ ]]; then
+    relay_bin="$C11_RELAY_BIN"
+fi
 
 # Skips this wrapper, and another c11 bundle's copy of it: two would otherwise call each other forever.
 find_real_dsh() {
@@ -42,7 +56,7 @@ find_real_dsh() {
 
 REAL_DSH="$(find_real_dsh)" || { echo "Error: dsh not found in PATH" >&2; exit 127; }
 
-[[ -n "${CMUX_SURFACE_ID:-}" && "${C11_DSH_HOOKS_DISABLED:-}" != "1" && -t 0 && -t 1 ]] || exec "$REAL_DSH" "$@"
+[[ -n "${CMUX_SURFACE_ID:-$relay_bin}" && "${C11_DSH_HOOKS_DISABLED:-}" != "1" && -t 0 && -t 1 ]] || exec "$REAL_DSH" "$@"
 
 # Started in the background (`dsh web &`), taking the keyboard would stop the whole server.
 read -r job_state job_tty < <(ps -o stat=,tty= -p $$ 2>/dev/null) || true
@@ -78,9 +92,14 @@ c11_bin="$self_dir/c11"
 [[ -x "$c11_bin" ]] || c11_bin="$(command -v c11 || true)"
 socket="${CMUX_SOCKET_PATH:-}"
 c11_call() {
+    if [[ -n "$relay_bin" ]]; then "$c11_bin" "$@" >/dev/null 2>&1; return; fi
     CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC=0.75 "$c11_bin" --socket "$socket" "$@" >/dev/null 2>&1
 }
-if [[ -z "$c11_bin" || -z "$socket" || ! -S "$socket" ]] || ! c11_call ping; then
+unset C11_DSH_RELAY
+if [[ -n "$relay_bin" ]]; then
+    c11_bin="$relay_bin/c11"
+    export C11_DSH_RELAY=1
+elif [[ -z "$c11_bin" || -z "$socket" || ! -S "$socket" ]] || ! c11_call ping; then
     exec "$REAL_DSH" "${profile_args[@]}" "$@"
 fi
 
@@ -94,7 +113,7 @@ else
 fi
 clear_run() {
     local file
-    for file in dsh-c11.patch.yml dsh-c11.mjs note.txt ended.json console-closed stderr.log; do
+    for file in dsh-c11.patch.yml dsh-c11.mjs mailbox-native.mjs note.txt ended.json console-closed stderr.log; do
         /bin/rm -f "$1/$file" 2>/dev/null
     done
     /bin/rmdir "$1" 2>/dev/null
@@ -116,6 +135,9 @@ if [[ -z "$run_dir" ]] || ! cp "$self_dir/dsh-c11.patch.yml" "$self_dir/dsh-c11.
     [[ -z "$run_dir" ]] || clear_run "$run_dir"
     exec "$REAL_DSH" "${profile_args[@]}" "$@"
 fi
+
+# c11's mail stream, for the plugin. Without it c11 types its mail doorbell.
+[[ -n "$relay_bin" ]] || cp "$self_dir/mailbox-native.mjs" "$run_dir/" 2>/dev/null || true
 
 # The folder of (4). A new session's id is chosen here, because dsh needs the folder before it has a
 # session; C11_DSH_SESSION names the one to resume.
@@ -157,7 +179,7 @@ if [[ "$own_port" == 1 ]]; then
     fi
     # A session still open in another dsh cannot be reopened here, and its folder is taken.
     if [[ -z "$session" ]] || { is_session_id "$session" && is_live "$(owner_of "$runtime/sessions/$session")"; }; then
-        session="session-$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+        session="session-$({ uuidgen || cat /proc/sys/kernel/random/uuid; } 2>/dev/null | tr '[:upper:]' '[:lower:]')"
         is_session_id "$session" && export C11_DSH_NEW_SESSION="$session"
     fi
     storage="$runtime/sessions/$session"
@@ -179,8 +201,10 @@ export C11_AGENT_INTERACTIVE_PID=$$
 export C11_DSH_OWNER_PID=$$
 export C11_AGENT_HOOK_CLI="$c11_bin"
 
-( c11_call set-agent --type dsh; c11_call conversation claim --kind dsh --cwd "$PWD" ) &
-disown 2>/dev/null || true
+if [[ -z "$relay_bin" ]]; then
+    ( c11_call set-agent --type dsh; c11_call conversation claim --kind dsh --cwd "$PWD" ) &
+    disown 2>/dev/null || true
+fi
 
 set -- "${profile_args[@]}" --patch "$run_dir/dsh-c11.patch.yml" "$@"
 

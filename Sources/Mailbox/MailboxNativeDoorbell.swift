@@ -10,7 +10,7 @@ final class MailboxNativeDoorbell {
     enum Route: String {
         case typed, piExtension = "pi_extension", ompExtension = "omp_extension"
         case codexQueue = "codex_queue", claudeInbox = "claude_inbox", opencodePlugin = "opencode_plugin"
-        case grokLeader = "grok_leader"
+        case grokLeader = "grok_leader", dshPlugin = "dsh_plugin"
 
         /// The native route a harness kind can register, if any. Exact kind
         /// names, the same ones `Registration.matches` accepts.
@@ -22,6 +22,7 @@ final class MailboxNativeDoorbell {
             case "claude-code", "claude": return .claudeInbox
             case "opencode": return .opencodePlugin
             case "grok": return .grokLeader
+            case "dsh": return .dshPlugin
             default: return nil
             }
         }

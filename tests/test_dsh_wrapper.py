@@ -42,7 +42,7 @@ if "--patch" in argv and os.environ.get("REAL_CLOSED"):
     open(os.path.join(os.path.dirname(argv[argv.index("--patch") + 1]), "console-closed"), "w").close()
 if "--patch" in argv:
     folder = os.path.dirname(argv[argv.index("--patch") + 1])
-    json.dump({{n: open(os.path.join(folder, n)).read() for n in ("dsh-c11.patch.yml", "dsh-c11.mjs", "note.txt")}},
+    json.dump({{n: open(os.path.join(folder, n)).read() for n in os.listdir(folder)}},
               open(os.environ["REAL_LOG"] + ".files", "w"))
     if os.environ.get("REAL_ENDED"):
         open(os.path.join(folder, "ended.json"), "w").write('{{"kind":"agent.session.ended","emitted_at_ms":0,"x":1}}')
@@ -74,7 +74,7 @@ class DshWrapper(unittest.TestCase):
         self.system = f"{tools}:/usr/bin:/bin"
         self.path = f"{self.bundle}:{self.real}:{self.system}"
         self.assertIsNone(shutil.which("dsh", path=self.system), "a real dsh is in reach of this test")
-        for name in ("dsh", "dsh-c11.patch.yml", "dsh-c11.mjs", "c11-agent-note.sh", "c11-agent-note.txt"):
+        for name in ("dsh", "dsh-c11.patch.yml", "dsh-c11.mjs", "mailbox-native.mjs", "c11-agent-note.sh", "c11-agent-note.txt"):
             shutil.copy2(BIN / name, self.bundle / name)
         executable(self.bundle / "c11", '#!/bin/sh\necho "$@" >> "$C11_LOG"\ncase "$*" in *--stdin*) echo "pid=$C11_AGENT_INTERACTIVE_PID $(cat)" >> "$C11_LOG";; esac\nexit "${C11_EXIT:-0}"\n')
         executable(self.real / "dsh", REAL.format(marker="@deepseek-ai/dsh"))
@@ -131,6 +131,7 @@ class DshWrapper(unittest.TestCase):
             self.assertEqual(seen["argv"][len(profile) + 2:], argv[-4:])
             self.assertEqual(seen["files"]["dsh-c11.mjs"], (BIN / "dsh-c11.mjs").read_text())
             self.assertEqual(seen["files"]["dsh-c11.patch.yml"], (BIN / "dsh-c11.patch.yml").read_text() + STORAGE_ROW)
+            self.assertEqual(seen["files"]["mailbox-native.mjs"], (BIN / "mailbox-native.mjs").read_text())
             # dsh stops and restarts a row that has no id.
             self.assertIn("- id: c11\n      name: './dsh-c11.mjs'\n", seen["files"]["dsh-c11.patch.yml"])
             self.assertIn("c11 guide", seen["files"]["note.txt"])
@@ -142,6 +143,34 @@ class DshWrapper(unittest.TestCase):
         self.assertIn("set-agent --type dsh", (self.tmp / "c11.log").read_text())
         self.assertIn(f"conversation claim --kind dsh --cwd {self.home}", (self.tmp / "c11.log").read_text())
         self.assertFalse((self.home / ".dsh").exists(), "nothing is written to the dsh home")
+
+    def relay_terminal(self) -> dict:
+        """What c11 gives a terminal on another machine: a c11 that goes through the link, and no socket."""
+        relay = self.home / ".local/share/c11/relay/c11/bin"
+        relay.mkdir(parents=True, exist_ok=True)
+        executable(relay / "c11", '#!/bin/sh\necho "relay $@" >> "$C11_LOG"\ncase "$*" in *--stdin*) echo "pid=$C11_AGENT_INTERACTIVE_PID $(cat)" >> "$C11_LOG";; esac\nexit 1\n')
+        executable(relay / "dsh", f"#!/bin/sh\n# c11 dsh wrapper: relay entry\nexec '{self.bundle}/dsh' \"$@\"\n")
+        sentinel = self.home / "no-socket"
+        sentinel.touch()
+        return {"C11_RELAY_BIN": str(relay), "HC_TERMINAL_ID": "t7", "C11_PANEL_ID": PANEL, "CMUX_SOCKET_PATH": str(sentinel),
+                "C11_SOCKET_PATH": str(sentinel), "PATH": f"{relay}:{self.path}"}
+
+    def test_a_terminal_on_another_machine_gets_the_prompt_through_the_relay(self) -> None:
+        relay = self.relay_terminal()
+        # The link is down here (that c11 exits 1), and dsh still starts with the prompt.
+        seen = self.launch("web", "--port", "0", REAL_ENDED="1", **relay)
+        self.assertEqual(seen["argv"][1], "--patch")
+        self.assertEqual(seen["env"]["C11_DSH_RELAY"], "1")
+        self.assertEqual(seen["env"]["C11_AGENT_HOOK_CLI"], f"{relay['C11_RELAY_BIN']}/c11")
+        self.assertEqual(seen["env"]["C11_DSH_STORAGE_ROOT"], str(self.storage / seen["env"]["C11_DSH_NEW_SESSION"]))
+        self.assertNotIn("mailbox-native.mjs", seen["files"], "the mail stream does not cross the link")
+        calls = [line for line in (self.tmp / "c11.log").read_text().splitlines() if not line.startswith("pid=")]
+        self.assertEqual(calls, ["relay agent-event append --stdin"])
+        # Any mark missing, or a folder that is not c11's: dsh as it is.
+        for change in ({"HC_TERMINAL_ID": "x7"}, {"C11_PANEL_ID": "panel"}, {"C11_RELAY_BIN": str(self.real)}):
+            self.assertEqual(self.launch("web", **{**relay, **change})["argv"], ["web"], change)
+        # A local panel never reads as one, whatever it inherited.
+        self.assertNotIn("C11_DSH_RELAY", self.launch("web", C11_DSH_RELAY="1")["env"])
 
     def test_everything_else_runs_unchanged(self) -> None:
         cases = [

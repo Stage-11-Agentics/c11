@@ -9,6 +9,7 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 ### Added
 
 - **DeepSeek Harness (dsh) is a c11 agent.** Pick it in the agent picker or run `c11 launch-agent --type dsh`. dsh has no terminal interface of its own, so c11 gives its panel a line prompt: replies print above it, and `c11 send`, mail, Waiting and Done work as they do for any agent. It resumes the same session after a restart. Approvals and questions are answered on dsh's web page, and `/url` prints its address. Agents start with full access: no approval prompts and no dsh sandbox. `C11_DSH_CONSOLE_DISABLED=1` drops the prompt, and `C11_DSH_HOOKS_DISABLED=1` runs dsh as it is outside c11.
+- **dsh works across your machines, and its mail and tokens are counted.** Mail now reaches a dsh agent as a message of its own, so a line you are typing in its panel stays as it is. `c11 launch-agent --type dsh --on <machine>` starts dsh on a linked machine with the same prompt; update that machine's link first (`c11 machine link --host <ssh-target> --update`). dsh's web page there cannot be opened from your Mac. `c11 usage` counts dsh sessions beside Claude Code and Codex.
 
 ### Fixed
 

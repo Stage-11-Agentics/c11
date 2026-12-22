@@ -96,7 +96,7 @@ check "codex: no panel id, nothing appended" "[ ! -s '$events' ]"
 make_app() { # <dir> <cli>: a throwaway c11.app around <cli>
   mkdir -p "$1/Contents/Resources/bin" "$1/Contents/Resources/skills"
   cp "$2" "$1/Contents/Resources/bin/c11"
-  for f in claude c11-agent-note.sh c11-agent-note.txt; do cp "$here/Resources/bin/$f" "$1/Contents/Resources/bin/$f"; done
+  for f in claude c11-agent-note.sh c11-agent-note.txt dsh dsh-c11.patch.yml dsh-c11.mjs; do cp "$here/Resources/bin/$f" "$1/Contents/Resources/bin/$f"; done
   cp -R "$here/skills/c11" "$1/Contents/Resources/skills/c11"
   /usr/bin/plutil -create xml1 "$1/Contents/Info.plist"
   /usr/bin/plutil -insert C11Version -string 9.9.9-h1 "$1/Contents/Info.plist"
@@ -266,6 +266,25 @@ check "claude: with an operator shim, that reinstall keeps the shim and says its
   "run install --session c11-t --cli '$tmp/standalone/c11' >/dev/null 2>'$tmp/chain.err' && [ ! -e '$root/libexec/claude' ] &&
    [ \"\$(shasum '$root/bin/claude')\" = \"\$shim_sum\" ] && grep -q 'still runs $root/libexec/claude, which is removed' '$tmp/chain.err'"
 /bin/rm -f "$kit_bin/claude" "$root/bin/claude"
+run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null
+
+# dsh: bin/dsh runs the kit's wrapper, which runs the next dsh on PATH with c11's plugin.
+dsh_args="$tmp/dsh-args"
+printf '#!/bin/sh\n# @deepseek-ai/dsh\n{ echo CALL; for a in "$@"; do printf "%%s\\n" "$a"; done; echo "relay=$C11_DSH_RELAY"; } >> "$C11_TEST_ARGS"\n' > "$home/brew/bin/dsh"
+chmod 755 "$home/brew/bin/dsh"
+tty_dsh() { /bin/rm -f "$dsh_args"; script -q /dev/null "${claude_env[@]}" C11_TEST_ARGS="$dsh_args" CMUX_SURFACE_ID=0D3E2A5C-1111-4222-8333-944455556666 dsh "$@" >/dev/null 2>&1 </dev/null || true; }
+tty_dsh web --port 3080
+check "dsh: a relay launch reaches the real dsh once, with c11's plugin from the kit" \
+  "[ \"\$(grep -c '^CALL\$' '$dsh_args')\" = 1 ] && [ \"\$(sed -n '2,3p' '$dsh_args' | tr '\n' ' ')\" = 'web --patch ' ] && grep -q '^relay=1\$' '$dsh_args'"
+tty_dsh --version
+check "dsh: anything but the web profile passes through unchanged" "[ \"\$(sed -n 2p '$dsh_args')\" = --version ] && grep -q '^relay=\$' '$dsh_args'"
+check "dsh: a standalone-CLI reinstall keeps it, and the manifest owns it" \
+  "run install --session c11-t --cli '$tmp/standalone/c11' >/dev/null 2>&1 && [ -x '$root/bin/dsh' ] && [ -x '$kit_bin/dsh' ] &&
+   python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))[\"files\"]; k=\"c11-relay.app/Contents/Resources/bin/\"; assert {\"bin/dsh\",k+\"dsh\",k+\"dsh-c11.mjs\",k+\"dsh-c11.patch.yml\"} <= set(f), f' '$root/manifest.json'"
+printf '# edited\n' >> "$kit_bin/dsh-c11.mjs"
+check "dsh: with one of its three files no longer c11's, a standalone reinstall takes bin/dsh away" \
+  "run install --session c11-t --cli '$tmp/standalone/c11' >/dev/null 2>&1 && [ ! -e '$root/bin/dsh' ] && [ ! -e '$kit_bin/dsh' ]"
+/bin/rm -f "$kit_bin/dsh-c11.mjs"
 run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null
 
 stamp="$(stat -f %m "$kit_bin/c11")"; sleep 1

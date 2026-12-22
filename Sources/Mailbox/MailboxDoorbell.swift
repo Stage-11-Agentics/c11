@@ -963,7 +963,9 @@ enum MailboxIdleScreen {
 
     /// The hold a panel's mail waits under while its turn is unknown and its screen does not show it idle.
     static let hold = "turn_unknown"
-    /// The agents whose working rows `WaitingCheckScreen.isBusy` reads.
+    /// The agents whose working rows `WaitingCheckScreen.isBusy` reads. dsh is left out on purpose: its
+    /// console draws no row for a running turn, so its screen can never show it idle. Its plugin reports
+    /// every turn edge instead.
     static let harnesses: Set<String> = ["claude-code", "codex"]
     /// How long a turn-unknown hold lasts before the panel says so. A doorbell that waits for a turn end
     /// waits as long as the turn does, and most turns end inside ten minutes; this is the held series' own
@@ -1402,7 +1404,7 @@ enum MailboxDoorbellRecovery {
     static let confirmLooks = 8
     /// The key that clears the line, as `c11 send-key` names it, and the composers it is proven to clear.
     static let clearKey = "ctrl+u"
-    static let harnesses: Set<String> = ["codex", "claude-code"]
+    static let harnesses: Set<String> = ["codex", "claude-code", "dsh"]
 
     /// What the composer held at one look.
     enum Composer: Equatable {

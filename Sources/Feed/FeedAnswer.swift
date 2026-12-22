@@ -147,6 +147,36 @@ enum FeedAnswerTiming {
     }
 }
 
+/// A draft too wide for a one-row prompt, as c11's dsh plugin draws it:
+/// `…<n>…<tail>`, where n is how many Unicode scalars are hidden before the
+/// tail. A row too narrow even for that shows a bare `…` (`unreadable`).
+struct ClippedDraft: Equatable {
+    static let unreadable = "…"
+
+    let hidden: Int
+    let tail: [Unicode.Scalar]
+
+    var draftLength: Int { hidden + tail.count }
+
+    init?(_ text: String) {
+        let scalars = Array(text.unicodeScalars)
+        guard scalars.first == "…", let close = scalars.dropFirst().firstIndex(of: "…"), close > 1,
+              scalars[1..<close].allSatisfy({ ("0"..."9").contains($0) }),
+              let hidden = Int(String(String.UnicodeScalarView(scalars[1..<close]))) else { return nil }
+        self.hidden = hidden
+        tail = Array(scalars[(close + 1)...])
+    }
+
+    /// `matches` when this is the clipped form of exactly `expected`,
+    /// `notVisible` when it is the start of it (still landing).
+    func compare(expected: String) -> FeedAnswerComposerCheck {
+        let scalars = Array(expected.unicodeScalars)
+        guard hidden <= scalars.count, draftLength <= scalars.count,
+              scalars[hidden..<draftLength].elementsEqual(tail) else { return .changed }
+        return draftLength == scalars.count ? .matches : .notVisible
+    }
+}
+
 enum FeedAnswerComposerCheck: Equatable {
     case matches
     case notVisible
@@ -159,6 +189,8 @@ enum FeedAnswerComposerCheck: Equatable {
         case .draft:
             guard let composer else { return .changed }
             if composer == expected || unwrapped(composer) == expected { return .matches }
+            if let clipped = ClippedDraft(composer) { return clipped.compare(expected: expected) }
+            if composer == ClippedDraft.unreadable { return .notVisible }
             return expected.hasPrefix(composer) ? .notVisible : .changed
         case .dialog, .unknown, .unavailable:
             return .changed

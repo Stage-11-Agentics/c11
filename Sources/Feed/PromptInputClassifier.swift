@@ -169,7 +169,7 @@ enum PromptInputClassifier {
 
     /// A composer shape is read only for the harness that owns it. `harness`
     /// is the panel's `terminal_type` (`claude-code`, `codex`, `grok`,
-    /// `opencode`, `pi`). Anything else, including omp and GitHub Copilot,
+    /// `opencode`, `pi`, `dsh`). Anything else, including omp and GitHub Copilot,
     /// runs the unboxed prefix reader only to refuse a draft or a dialog.
     /// Empty and suggestion on those panels stay unknown, so they are not rung.
     static func classify(_ region: PromptRegionSnapshot, harness: String?, forSupervisor: Bool = false) -> PromptInputClassification {
@@ -190,6 +190,7 @@ enum PromptInputClassifier {
         case grok
         case openCode
         case pi
+        case dsh
     }
 
     /// Grok keeps its composer at the bottom of the screen and, unfocused,
@@ -212,7 +213,7 @@ enum PromptInputClassifier {
     static func readsScreenBottom(harness: String?, afterCursorRead cursor: PromptRegionSnapshot) -> Bool {
         guard !cursor.complete else { return false }
         switch composerReader(for: harness) {
-        case .prefix, .openCode, .pi:
+        case .prefix, .openCode, .pi, .dsh:
             return true
         case .grok, nil:
             return false
@@ -262,6 +263,8 @@ enum PromptInputClassifier {
             return .openCode
         case "pi":
             return .pi
+        case "dsh":
+            return .dsh
         default:
             return nil
         }
@@ -326,6 +329,8 @@ enum PromptInputClassifier {
             return openCodeComposer(lines, cursorIndex: cursorIndex, cursorX: region.cursorX) ?? unknown
         case .pi:
             return piComposer(lines, cursorIndex: cursorIndex) ?? unknown
+        case .dsh:
+            return dshComposer(region, bytes: bytes) ?? unknown
         case .grok:
             if let unfocused = grokUnfocusedComposer(
                 lines,
@@ -371,6 +376,45 @@ enum PromptInputClassifier {
                 return unknown
             }
         }
+    }
+
+    /// The one-row prompt c11's bundled dsh plugin draws (`Resources/bin/dsh-c11.mjs`):
+    /// `› ` at column 0, then the draft, with the cursor at its end and nothing
+    /// below. c11 owns both sides, so the shape is exact and anything else is
+    /// unknown. Spaces are a draft: only a cursor right after the prefix with
+    /// nothing behind it is empty. Read by cell, because the cursor's column,
+    /// not the last visible character, is where the draft ends.
+    ///
+    /// The row shows a newline as `⏎` and a tab as `⇥`; the text returned has
+    /// them back. A draft too wide for the row is drawn `…<hidden>…<tail>`
+    /// (`ClippedDraft`) and is returned that way.
+    private static func dshComposer(_ region: PromptRegionSnapshot, bytes: [UInt8]) -> Analysis? {
+        guard !region.cursorPendingWrap,
+              let row = region.rows.first(where: { $0.screenY == region.cursorY }),
+              !row.softWrap, !row.wrapContinuation else { return nil }
+        // Bounds were checked by `makeLines`.
+        func text(_ cell: PromptRegionCell) -> String {
+            String(decoding: bytes[cell.textOffset..<(cell.textOffset + cell.textLength)], as: UTF8.self)
+        }
+        func isBlankCell(_ cell: PromptRegionCell) -> Bool { cell.textLength == 0 || text(cell) == " " }
+        guard region.rows.allSatisfy({ $0.screenY <= region.cursorY || region.cells[$0.cellRange].allSatisfy(isBlankCell) })
+        else { return nil }
+
+        let cells = Array(region.cells[row.cellRange])
+        // The plugin never draws in the last column.
+        guard cells.count > 2, region.cursorX >= 2, isBlankCell(cells[cells.count - 1]),
+              text(cells[0]) == "›", !cells[0].faint, text(cells[1]) == " ", !cells[1].faint else { return nil }
+        let drawnEnd = (cells.lastIndex { !isBlankCell($0) } ?? 0) + 1
+        let content = cells[2..<max(2, region.cursorX, drawnEnd)]
+        guard !content.isEmpty else {
+            return Analysis(classification: PromptInputClassification(state: .empty, draftLength: nil), composerText: "")
+        }
+        guard !content.contains(where: \.faint) else { return nil }
+        let draft = content.map(text).joined()
+            .replacingOccurrences(of: "⏎", with: "\n")
+            .replacingOccurrences(of: "⇥", with: "\t")
+        let length = ClippedDraft(draft)?.draftLength ?? draft.unicodeScalars.count
+        return Analysis(classification: PromptInputClassification(state: .draft, draftLength: length), composerText: draft)
     }
 
     /// Claude Code and Codex share the unboxed `❯` / `›` reader, including

@@ -15,7 +15,7 @@ enum WaitingCheckScreen {
     static let withheldPlaceholder = "[line withheld by c11]"
     /// Harnesses whose message markers this reader knows. Every other agent
     /// is read by Jev alone.
-    static let conventionHarnesses: Set<String> = ["claude-code", "codex"]
+    static let conventionHarnesses: Set<String> = ["claude-code", "codex", "dsh"]
     /// What may follow `Needs you:` for the reply to read as done.
     static let nothingPhrases: Set<String> = ["nothing", "none", "nothing yet", "nothing for now", "n/a"]
 
@@ -77,7 +77,7 @@ enum WaitingCheckScreen {
     // MARK: Latest message
 
     /// The agent's latest message: from the last line starting (column 0)
-    /// with `⏺ ` (Claude) or `• ` (Codex) to the end of the stripped screen,
+    /// with `⏺ ` (Claude) or `• ` (Codex, dsh) to the end of the stripped screen,
     /// without the turn summary (`✻ Cooked for 2m 5s`) or blank tail. Nil when
     /// there is no marker, or when a user prompt's echo or an interruption
     /// follows the last marker (the agent has not answered since).
@@ -101,7 +101,7 @@ enum WaitingCheckScreen {
         let start = stripped.lastIndex(where: isMessageStart)
         var message = Array(stripped[(start ?? stripped.startIndex)...])
         let afterStart = start == nil ? message[...] : message.dropFirst()
-        if afterStart.contains(where: { isPromptEcho($0) || isInterruption($0) }) { return nil }
+        if afterStart.contains(where: { isPromptEcho($0) || isInterruption($0) || isDshStop($0) }) { return nil }
         while let last = message.last, isBlank(last) || isStatusLine(last) {
             message.removeLast()
         }
@@ -126,6 +126,13 @@ enum WaitingCheckScreen {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("⎿") || trimmed.hasPrefix("■") else { return false }
         return trimmed.range(of: "interrupted", options: .caseInsensitive) != nil
+    }
+
+    /// The dsh console's own rows for a turn that failed (`✗ dsh: …`) or that
+    /// waits on a person (`? dsh is waiting for …`). At column 0 only: a
+    /// reply's continuation lines are indented.
+    private static func isDshStop(_ line: String) -> Bool {
+        line.hasPrefix("✗ dsh: ") || line.hasPrefix("? dsh is waiting for ")
     }
 
     // MARK: Convention

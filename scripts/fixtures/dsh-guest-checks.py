@@ -243,7 +243,9 @@ def send():
 
 
 def mailed(panel, body):
-    """Sends `body` to the panel from another one; returns a function giving that mail's rings: (route, native failure)."""
+    """Sends `body` to the panel from another one; returns a function giving that panel's rings since: (route, native failure)."""
+    panel_id = (row(panel).get("panel_id") or "").lower()
+    expect("fleet names the panel", panel_id)
     name = f"dsh-{time.time_ns()}"
     c("set-metadata", "--panel", panel, "--key", "mailbox.address", "--value", name, "--type", "string")
 
@@ -252,6 +254,7 @@ def mailed(panel, body):
         for log in glob.glob(HOME + "/Library/Application Support/c11*/**/_dispatch.log", recursive=True):
             with open(log, errors="replace") as f:
                 found += [json.loads(line) for line in f if '"outcome":"doorbell"' in line.replace(" ", "")]
+        found = [r for r in found if (r.get("recipient_panel") or "").lower() == panel_id]
         return [r for r in found if r.get("reason") != "started"]  # each ring is logged as it starts, then as it goes in
 
     before = len(rows())

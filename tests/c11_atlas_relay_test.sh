@@ -315,6 +315,15 @@ check "each manifest names its own shard session" \
 check "each shim reaches its own shard socket" "'$home/.local/share/c11/relay/c11-t-s2/bin/c11' x | grep -q 'socket=$home/.local/share/c11/run/c11-t-s2.sock session=c11-t-s2 '"
 check "uninstalling one shard leaves the others" "run uninstall --session c11-t-s2 >/dev/null && [ ! -e '$home/.local/share/c11/relay/c11-t-s2' ] && [ -f '$home/.local/share/c11/relay/c11-t-s1/manifest.json' ] && [ -f '$home/.local/share/c11/relay/c11-t-s3/manifest.json' ]"
 check "uninstall --shards removes the rest" "run uninstall --session c11-t --shards 3 >/dev/null && [ -z \"\$(ls -A '$home/.local/share/c11/relay')\" ]"
+# The kit has dsh here, so the second install meets a bin/dsh in every shard.
+rdir="$home/.local/share/c11/relay"
+run install --session c11-t --shards 3 --cli "$app/Resources/bin/c11" >/dev/null
+printf '// a newer c11\n' >> "$app/Resources/bin/dsh-c11.mjs"
+check "shards with dsh: a reinstall updates those same three, and makes no other" \
+  "run install --session c11-t --shards 3 --cli '$app/Resources/bin/c11' >/dev/null && [ \"\$(ls '$rdir' | tr '\n' ' ')\" = 'c11-t-s1 c11-t-s2 c11-t-s3 ' ] &&
+   for n in 1 2 3; do cmp -s '$app/Resources/bin/dsh-c11.mjs' '$rdir/c11-t-s'\$n/c11-relay.app/Contents/Resources/bin/dsh-c11.mjs && grep -q \"^# Session c11-t-s\$n\\.\" '$rdir/c11-t-s'\$n/bin/dsh || exit 1; done"
+cp "$here/Resources/bin/dsh-c11.mjs" "$app/Resources/bin/dsh-c11.mjs"
+check "shards with dsh: uninstall removes all three" "run uninstall --session c11-t --shards 3 >/dev/null && [ -z \"\$(ls -A '$rdir')\" ]"
 after2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)"
 check "shards wrote nothing outside the relay folder" "[ \"\$before2\" = \"\$after2\" ]"
 

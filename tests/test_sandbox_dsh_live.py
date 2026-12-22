@@ -118,7 +118,7 @@ def here(b):
         b = b.replace(old, new)
     return b
 script = command.endswith("zsh -s")
-env = {"HOME": guest + "/home", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": os.environ["FAKE_TMP"]}
+env = {"HOME": guest + "/home", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": os.environ["FAKE_TMP"], "SUDO_UID": "501"}
 code = subprocess.run(["/bin/zsh", "-c", here(command.encode()).decode()], input=here(data) if script else data, env=env).returncode
 for name in ("dsh-shim.sh", "dsh-live-net.sh"):  # these arrive packed, so they are moved after they land
     packed = guest + "/home/c11-sandbox/agents/dsh/" + name
@@ -129,11 +129,12 @@ for name in ("dsh-shim.sh", "dsh-live-net.sh"):  # these arrive packed, so they 
 sys.exit(code)
 '''
 
-# The guest's packet filter: remembers the rules it was given and whether it is on.
+# The guest's packet filter: the real pfctl parses the rules and loads nothing (-n); this keeps what it
+# printed, and whether the filter is on. The name in the table becomes an address, so nothing is looked up.
 FAKE_PFCTL = r'''#!/bin/sh
 d="$(dirname "$0")"
 case "$*" in
-  *"-f -"*) cat > "$d/pf.rules" ;;
+  *"-f -"*) sed 's/{ openrouter.ai }/{ 192.0.2.1 }/' | /sbin/pfctl -nvf - 2>/dev/null | grep -Ev '^(set|table) ' > "$d/pf.rules" ;;
   *-E*) touch "$d/pf.on" ;;
   *"-s info"*) [ ! -e "$d/pf.on" ] || echo "Status: Enabled" ;;
   *"-s rules"*) cat "$d/pf.rules" 2>/dev/null || true ;;
@@ -267,7 +268,7 @@ class AgentStage(Base):
 
     def guest_dsh(self, *args, **env):
         return subprocess.run([str(self.guest / "usr/local/bin/dsh"), *args], capture_output=True, text=True,
-                              env={"HOME": str(self.guest / "home"), "PATH": "/usr/bin:/bin", **env})
+                              env={"HOME": str(self.guest / "home"), "PATH": "/usr/bin:/bin", "SUDO_UID": "501", **env})
 
     def ran(self):
         return (self.guest / "home/dsh-ran.txt").read_text()
@@ -306,8 +307,17 @@ class AgentStage(Base):
         self.assertNotIn("API_KEY", ran)
 
         # It starts only behind the guest's own filter, which covers what dsh starts as well.
-        rules = (self.guest / "pf.rules").read_text()
-        self.assertRegex(rules, r"pass out quick proto tcp from any to <openrouter> port 443 user \S+\nblock return out quick proto tcp from any to any user \S+ flags S/SA\nblock return out quick proto udp")
+        loaded = self.guest / "pf.rules"
+        rules = loaded.read_text()
+        only, tcp, udp = rules.splitlines()
+        self.assertEqual(only, "pass out quick proto tcp from any to <openrouter> port = 443 user = 501 flags S/SA keep state")
+        for wrong in (rules.replace("501", "502"), f"{tcp}\n{udp}\n", f"{only}\n{tcp}\n", f"pass out quick all\n{rules}", ""):
+            loaded.write_text(wrong)
+            refused = self.guest_dsh("web", "--no-open")
+            self.assertEqual(refused.returncode, 1, wrong)
+            self.assertIn("network filter is off", refused.stderr)
+        loaded.write_text(rules)
+        self.assertEqual(self.guest_dsh("web", "--no-open").returncode, 0)
         (self.guest / "pf.on").unlink()
         off = self.guest_dsh("web", "--no-open")
         self.assertEqual(off.returncode, 1)

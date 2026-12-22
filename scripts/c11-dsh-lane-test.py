@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tests"))
@@ -434,6 +435,27 @@ class GuestChecks(unittest.TestCase):
         self.assertIn("KeyError", rows[2]["reason"])
         self.assertIn("passed its 1 s", rows[3]["reason"])
         self.assertEqual(lane.verdict(rows)[:2], ("failure", "4 of 6 checks failed; left out: last"))
+
+    def test_only_the_panels_own_rings_count(self):
+        own, other = "14E9C72F-50B7-42FD-9E5E-EA3A49A5B8BE", "31575d3b-a82a-44ec-83ee-22482b4af5c3"
+        with tempfile.TemporaryDirectory() as tmp:
+            log = pathlib.Path(tmp, "Library/Application Support/c11-dev/x/mailboxes/_dispatch.log")
+            log.parent.mkdir(parents=True)
+
+            def ring(panel, route, reason):
+                with open(log, "a") as f:
+                    f.write(json.dumps({"event": "handler", "outcome": "doorbell", "reason": reason, "recipient_panel": panel.lower(), "route": route}) + "\n")
+
+            ring(own, "dsh_plugin", "submitted")  # before this mail
+            with unittest.mock.patch.multiple(checks, HOME=tmp, c=lambda *a, **k: None, shell=lambda *a: None,
+                                              row=lambda panel: {"panel_id": own}), contextlib.redirect_stdout(io.StringIO()):
+                rings = checks.mailed("panel:6", "BODY")
+                ring(other, "dsh_plugin", "started")
+                ring(other, "dsh_plugin", "submitted")
+                self.assertEqual(rings(), [], "another panel's ring")
+                ring(own, "typed", "started")
+                ring(own, "typed", "submitted")
+                self.assertEqual(rings(), [("typed", "submitted")])
 
     def test_every_check_says_what_it_proves(self):
         self.assertGreaterEqual(len(checks.CHECKS), 14)

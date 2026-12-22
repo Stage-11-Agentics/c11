@@ -6,11 +6,19 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+## [2.0.7] - 2026-12-22
+
+Headline: **c11 2.0.7. An agent that raised its own flag gets its mail at once, a mail notice that was typed but not sent is sent within seconds, and c11 commands no longer look up the macOS Keychain.**
+
 ### Fixed
 
-- **An agent whose mail notice was typed but not sent now gets it within seconds.** When an agent was slow to draw the line c11 typed, c11 held back the Return and then never came back to it, so the agent missed its mail until someone pressed Return by hand. c11 now keeps looking, and presses Return as soon as its own line is in the composer with nothing else, the agent is idle, and you have not typed in the panel in the last moments. It never sends or clears anything you typed. If the agent still does not take the line after three tries, c11 stops, and `c11 mailbox status` and `c11 fleet` say so (`stranded_unrecovered`).
-- **c11 commands no longer look up the macOS Keychain.** A `c11` command that found no socket password in `--password`, the environment or the password file asked the Keychain for one before it talked to the app. In the default setup that was every command. c11 never writes that Keychain item, so the lookup could only come back empty. The password now comes from `--password`, then the `C11_SOCKET_PASSWORD` environment variable (`CMUX_SOCKET_PASSWORD` still works when that one is not set), then the password file that Settings saves in password mode. When both variables are set, `C11_SOCKET_PASSWORD` now wins in the CLI, as it already did in the app. (C11-745)
 - **An agent that raised its own flag to ask you something now gets its mail at once.** Its mail used to wait until you typed in its panel, sometimes for hours. The flag stays up after the mail rings, and c11 still never types its mail line into a draft you are writing or into a panel you typed in a moment ago. `c11 mailbox status` also names every reason c11 does not ring a panel, such as `mailbox.doorbell=off`, where it used to say the mail was waiting for the agent's next idle prompt. (C11-742)
+- **An agent whose mail notice was typed but not sent now gets it within seconds.** When an agent was slow to draw the line c11 typed, c11 held back the Return and then never came back to it, so the agent missed its mail until someone pressed Return by hand. c11 now keeps looking, and presses Return as soon as its own line is in the composer with nothing else, the agent is idle, and you have not typed in the panel in the last moments. It never sends or clears anything you typed. If the agent still does not take the line after three tries, c11 stops, and `c11 mailbox status` and `c11 fleet` say so (`stranded_unrecovered`). (C11-748)
+- **c11 commands no longer look up the macOS Keychain.** A `c11` command that found no socket password in `--password`, the environment or the password file asked the Keychain for one before it talked to the app. In the default setup that was every command. c11 never writes that Keychain item, so the lookup could only come back empty. The password now comes from `--password`, then the `C11_SOCKET_PASSWORD` environment variable (`CMUX_SOCKET_PASSWORD` still works when that one is not set), then the password file that Settings saves in password mode. When both variables are set, `C11_SOCKET_PASSWORD` now wins in the CLI, as it already did in the app. (C11-745)
+
+### Thanks to 1 contributor!
+
+[@BenevolentFutures](https://github.com/BenevolentFutures)
 
 ## [2.0.6] - 2026-12-12
 

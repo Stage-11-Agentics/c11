@@ -190,13 +190,18 @@ enum MailboxDrain {
     /// Why a file could not be read, or nil when it is simply not there any
     /// more: another consumer took it.
     static func readFailure(_ file: URL) -> Failure? {
-        let fd = open(file.path, O_RDONLY | O_CLOEXEC)
-        guard fd < 0 else {
+        let path = file.path
+        let fd = open(path, O_RDONLY | O_CLOEXEC)
+        var code = errno
+        if fd >= 0 {
+            // Readable by now: a peer put it back, or it was only just made.
+            var byte: UInt8 = 0
+            let count = read(fd, &byte, 1)
+            code = errno
             close(fd)
-            return Failure(operation: .read, path: file.path, code: EIO)
+            if count >= 0 { return nil }
         }
-        let code = errno
-        return code == ENOENT ? nil : Failure(operation: .read, path: file.path, code: code)
+        return code == ENOENT ? nil : Failure(operation: .read, path: path, code: code)
     }
 
     /// Why a folder could not be listed; nil when it can be, or when there is
@@ -209,6 +214,38 @@ enum MailboxDrain {
         }
         closedir(directory)
         return nil
+    }
+
+    /// The inboxes of one panel, in any workspace, that could not be listed.
+    /// `panelInboxURLs` leaves out an inbox it cannot see, so mail kept in a
+    /// workspace the panel left would be missed without a word.
+    static func panelInboxFailures(
+        workspacesRoot: URL,
+        panelId: UUID,
+        fileManager: FileManager = .default
+    ) -> [Failure] {
+        if let failure = listingFailure(workspacesRoot) { return [failure] }
+        return ((try? fileManager.contentsOfDirectory(atPath: workspacesRoot.path)) ?? []).compactMap { workspace in
+            listingFailure(panelInboxURL(
+                mailboxesRoot: workspacesRoot
+                    .appendingPathComponent(workspace, isDirectory: true)
+                    .appendingPathComponent(MailboxLayout.mailboxesDirectoryName, isDirectory: true),
+                panelId: panelId
+            ))
+        }
+    }
+
+    /// The dispatch logs that could not be read, across every workspace.
+    static func dispatchLogFailures(workspacesRoot: URL, fileManager: FileManager = .default) -> [Failure] {
+        if let failure = listingFailure(workspacesRoot) { return [failure] }
+        return ((try? fileManager.contentsOfDirectory(atPath: workspacesRoot.path)) ?? [])
+            .filter { UUID(uuidString: $0) != nil }
+            .compactMap { workspace in
+                readFailure(workspacesRoot
+                    .appendingPathComponent(workspace, isDirectory: true)
+                    .appendingPathComponent(MailboxLayout.mailboxesDirectoryName, isDirectory: true)
+                    .appendingPathComponent(MailboxLayout.dispatchLogFileName, isDirectory: false))
+            }
     }
 
     /// `claimOutcome` for a caller that only needs to know whether it owns the
@@ -229,7 +266,8 @@ enum MailboxDrain {
     /// stay and the read copy keeps its text).
     static func claimOutcome(
         _ entry: URL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        retry: Bool = true
     ) -> ClaimOutcome {
         let readDir = readURL(inbox: entry.deletingLastPathComponent())
         var createFailure: Int32?
@@ -247,17 +285,22 @@ enum MailboxDrain {
         if code == 0 { return .claimed(target) }
         if code == EEXIST {
             if let held = try? Data(contentsOf: target), let pending = try? Data(contentsOf: entry), held == pending {
-                if unlink(entry.path) == 0 || errno == ENOENT { return .gone }
-                return .failed(Failure(operation: .moveToRead, path: readDir.path, code: errno))
+                let failure = unlink(entry.path) == 0 ? 0 : errno
+                if failure == 0 || failure == ENOENT { return .gone }
+                return .failed(Failure(operation: .moveToRead, path: readDir.path, code: failure))
             }
             let fresh = readDir.appendingPathComponent(MailboxLayout.envelopeFilename(id: MailboxULID.make()))
             code = renameExclusive(entry, to: fresh)
             if code == 0 { return .claimed(fresh) }
         }
-        // ENOENT is a lost race when the entry is gone, and a missing `_read/`
-        // when it is still there.
+        // ENOENT is a lost race when the entry is gone. When it is there, either
+        // `_read/` is missing or the winner put the entry back: try once more.
         var info = stat()
-        if lstat(entry.path, &info) != 0, errno == ENOENT { return .gone }
+        let missing = lstat(entry.path, &info) == 0 ? 0 : errno
+        if missing == ENOENT { return .gone }
+        if code == ENOENT, createFailure == nil, retry {
+            return claimOutcome(entry, fileManager: fileManager, retry: false)
+        }
         if let createFailure, code == ENOENT {
             return .failed(Failure(operation: .createReadFolder, path: readDir.path, code: createFailure))
         }
@@ -322,8 +365,8 @@ enum MailboxDrain {
     static func unclaimFailure(_ claimed: URL) -> Failure? {
         let inbox = claimed.deletingLastPathComponent().deletingLastPathComponent()
         let target = inbox.appendingPathComponent(claimed.lastPathComponent)
-        guard rename(claimed.path, target.path) != 0 else { return nil }
-        return Failure(operation: .putBack, path: claimed.path, code: errno)
+        let code = rename(claimed.path, target.path) == 0 ? 0 : errno
+        return code == 0 ? nil : Failure(operation: .putBack, path: claimed.path, code: code)
     }
 
     struct ClaimedMessage {

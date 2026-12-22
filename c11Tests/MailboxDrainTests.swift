@@ -1429,7 +1429,9 @@ final class MailboxAdmissionCLITests: XCTestCase {
 
     private func recvOwn(_ flags: [String]) throws -> (status: Int32, stdout: String, stderr: String) {
         try run(["mailbox", "recv"] + flags, extraEnvironment: ["C11_PANEL_ID": caller.uuidString],
-                answer: ["mailbox.resolve": .failure("internal_error")])
+                answer: ["mailbox.resolve": .failure("internal_error"),
+                         "panel.get_metadata": .success(["panel_id": caller.uuidString, "workspace_id": workspace.uuidString,
+                                                         "metadata": ["title": "watcher"]])])
     }
 
     func testRecvThatCannotCreateTheReadFolderPrintsTheMailAndFails() throws {
@@ -1489,6 +1491,30 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertNotEqual(result.status, 0)
         XCTAssertTrue(result.stderr.contains(locked.path), result.stderr)
         XCTAssertTrue(result.stdout.contains("c11-40 seeded mail"), "one unreadable file hid later mail")
+    }
+
+    /// Mail kept in a workspace the panel left, behind a folder c11 may not search.
+    func testRecvNamesARetainedInboxItMayNotReach() throws {
+        let old = UUID()
+        _ = try seed(MailboxLayout.inboxURL(state: state, workspaceId: old, panelId: caller))
+        let mailboxes = MailboxLayout.mailboxesRoot(state: state, workspaceId: old)
+        try setMode(0, mailboxes)
+        defer { try? setMode(0o700, mailboxes) }
+        let result = try run(["mailbox", "recv", "--panel", caller.uuidString, "--ack"], answer: [
+            "panel.get_metadata": .success(["panel_id": caller.uuidString, "workspace_id": workspace.uuidString,
+                                            "metadata": ["title": "watcher"]])])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains(mailboxes.path), result.stderr)
+    }
+
+    func testStatusBehindALogItMayNotReadNamesIt() throws {
+        let log = MailboxLayout.dispatchLogURL(state: state, workspaceId: workspace)
+        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}\n".utf8).write(to: log)
+        try setMode(0, log)
+        let result = try run(["mailbox", "status", mailID], answer: [:])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains(log.path), result.stderr)
     }
 
     func testTraceOfALogItMayNotReadFails() throws {

@@ -39682,43 +39682,43 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "c11 could not write mail to its output and stopped. Mail it did not print is still in the inbox."
+            "value": "c11 could not write mail to its output and stopped."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "c11 はメールを出力に書き込めなかったため、停止しました。出力されなかったメールは受信トレイに残っています。"
+            "value": "c11 はメールを出力に書き込めなかったため、停止しました。"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "c11 не вдалося записати пошту у вивід, тому роботу зупинено. Пошта, яку не було виведено, залишається у вхідних."
+            "value": "c11 не вдалося записати пошту у вивід, тому роботу зупинено."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "c11가 메일을 출력에 쓰지 못해 중단했습니다. 출력되지 않은 메일은 받은 편지함에 그대로 있습니다."
+            "value": "c11가 메일을 출력에 쓰지 못해 중단했습니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "c11 无法将邮件写入输出，已停止。未打印的邮件仍在收件箱中。"
+            "value": "c11 无法将邮件写入输出，已停止。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "c11 無法將郵件寫入輸出，已停止。未印出的郵件仍在收件匣中。"
+            "value": "c11 無法將郵件寫入輸出，已停止。"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "c11 не удалось записать почту в вывод, и работа остановлена. Невыведенная почта остаётся во входящих."
+            "value": "c11 не удалось записать почту в вывод, и работа остановлена."
           }
         }
       }

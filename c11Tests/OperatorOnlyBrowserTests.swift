@@ -75,6 +75,12 @@ final class OperatorOnlyBrowserTests: XCTestCase {
     // A server that answers without a redirect leaves the token in WebKit's own address and history.
     func testTheTokenStaysOutAndTheCookieStaysHome() async throws {
         let (first, second) = (try Server(), try Server())
+        // The history is the machine's own, kept between runs: tokens of this run only, and nothing left behind.
+        let (token, later) = ("SECRET\(UUID().uuidString)", "LATER\(UUID().uuidString)")
+        func visited() -> [String] {
+            BrowserHistoryStore.shared.entries.map(\.url).filter { $0.hasPrefix(first.origin) || $0.hasPrefix(second.origin) }
+        }
+        defer { visited().forEach { _ = BrowserHistoryStore.shared.removeHistoryEntry(urlString: $0) } }
         defer { first.stop(); second.stop() }
         // In a remote workspace too, the page is this Mac's.
         let panel = BrowserPanel(workspaceId: UUID(), isRemoteWorkspace: true, operatorOnly: OperatorOnlyBrowser(owner: UUID(), origin: first.origin))
@@ -90,13 +96,12 @@ final class OperatorOnlyBrowserTests: XCTestCase {
             for _ in 0..<500 where server.pages.count == before || panel.webView.isLoading { try await Task.sleep(nanoseconds: 10_000_000) }
             XCTAssertTrue(panel.webView.url?.absoluteString.contains(token) == true, "control: WebKit itself holds the token")
         }
-        let later = "LATERlaterLATERlater"
         try await load(first, token)
         try await load(first, later)
         XCTAssertEqual(first.pages.map(\.cookie), [nil, "sid=home"], "the page stays signed in to its own server")
         XCTAssertTrue(panel.webView.backForwardList.backList.contains { $0.url.absoluteString.contains(token) }, "control")
         let seen = [panel.currentURL?.absoluteString ?? "", panel.preferredURLStringForOmnibar() ?? "", "\(panel.sessionNavigationHistorySnapshot())",
-                    panel.displayTitle, "\(BrowserHistoryStore.shared.entries)"].joined(separator: " ")
+                    panel.displayTitle, "\(visited())"].joined(separator: " ")
         XCTAssertTrue(seen.contains(first.origin))
         XCTAssertFalse(seen.contains(token), seen)
         XCTAssertFalse(seen.contains(later), seen)

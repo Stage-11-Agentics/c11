@@ -37,6 +37,8 @@ SHIPPED_HELPER_SHA256 = frozenset({
     "fdbe03db295dae01d2a546b646fd27de51c637056e1fd7bcc50d2b81d546507a",
     # c11 2.0.6 (build 206, 30a9f0550), from the published release's hc-pin.json.
     "7198ca280ce270d42382600ccecb310bfa708bbb38e0bfc25e65c6d96456baa0",
+    # c11 2.0.7 (build 207, ce8f2c746), from the published release's hc-pin.json.
+    "016eeae74293d23b605e6a6b00788cf961e1f32fefc475f3e2825a620a2b8c6c",
 })
 RELEASE_TEAM = "UKQ4QALWD4"
 APP_IDENTIFIER = "com.stage11.c11"

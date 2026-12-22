@@ -308,6 +308,10 @@ extension TerminalController {
                     result = .err(code: "invalid_state", message: "Reload is only available for browser panels", data: nil)
                     return
                 }
+                if browserPanel.operatorOnly != nil {
+                    result = Self.operatorOnlyRefusal(surfaceId)
+                    return
+                }
                 browserPanel.reload()
                 finish()
 
@@ -316,6 +320,10 @@ extension TerminalController {
                       let paneId = workspace.paneId(forPanelId: surfaceId),
                       let browserPanel = workspace.browserPanel(for: surfaceId) else {
                     result = .err(code: "invalid_state", message: "Duplicate is only available for browser panels", data: nil)
+                    return
+                }
+                if browserPanel.operatorOnly != nil {
+                    result = Self.operatorOnlyRefusal(surfaceId)
                     return
                 }
                 // C11H-353: a `c11 show` viewer is never copied into an ordinary panel.
@@ -594,23 +602,7 @@ extension TerminalController {
                 defaultValue: "Captain routing requires a verified live calling panel; no envelope was written."), data: nil)
         }
         let callerWorkspace = located.workspace
-        let verified: Bool
-        if context.relayMachine != nil {
-            // Only the authenticated relay executor sets this context field;
-            // its policy replaces every caller alias with the verified panel.
-            verified = true
-        } else if let key = HCProcessAdmission.shared.panelIdentity(claimed)?.key
-            ?? context.hcInventory?.panelBindings[claimed] {
-            verified = MailboxCaptainCaller.verify(
-                panel: claimed, key: key, peerPID: context.callerPID,
-                inventory: context.hcInventory, admitted: context.verifiedHCTerminal
-            )
-        } else if let device = context.callerTTYDevice,
-                  let tty = callerWorkspace.panelTTYNames[claimed],
-                  let panelDevice = TerminalPIDResolver.ttyDevice(for: tty) {
-            verified = UInt32(bitPattern: panelDevice) == device
-        } else { verified = false }
-        guard verified else {
+        guard context.cameFrom(panel: claimed, in: callerWorkspace) else {
             return .err(code: "captain_caller_unverified", message: String(localized: "mailbox.captain.callerUnverified",
                 defaultValue: "Captain routing requires a verified live calling panel; no envelope was written."), data: nil)
         }

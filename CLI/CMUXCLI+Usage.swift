@@ -186,6 +186,7 @@ extension CMUXCLI {
 
           browser [--panel <id|ref|index> | <panel>] <subcommand> ...
           browser open [url] [--allow-insecure-http]   (place beside caller; explicit browser panel navigates in place)
+          browser open --operator-only --url-stdin [--local-storage <key=value>] [--if-open]   (a panel agents cannot drive)
           browser open-split [url] [--allow-insecure-http]
           browser goto|navigate <url> [--snapshot-after] [--allow-insecure-http]
           browser back|forward|reload [--snapshot-after]

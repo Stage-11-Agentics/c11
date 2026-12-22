@@ -201,6 +201,7 @@ extension TerminalController {
         v2MainSync {
             guard let ws = v2ResolveWorkspace(params: params, workspaceManager: workspaceManager),
                   let browserPanel = ws.browserPanel(for: surfaceId) else { return }
+            if let refusal = Self.automationRefusal(browserPanel) { result = refusal; return }
             // C11H-377: a local agent's back, forward or reload acts on the
             // page, so a download it brings may proceed (`navigate` stamps
             // through `navigateSmart`).
@@ -269,6 +270,7 @@ extension TerminalController {
         v2MainSync {
             guard let ws = v2ResolveWorkspace(params: params, workspaceManager: workspaceManager),
                   let browserPanel = ws.browserPanel(for: surfaceId) else { return }
+            if let refusal = Self.automationRefusal(browserPanel) { result = refusal; return }
 
             if workspaceManager.selectedWorkspaceId != ws.id {
                 workspaceManager.selectWorkspace(ws)

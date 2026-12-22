@@ -266,7 +266,8 @@ enum WorkspacePlanCapture {
         }
 
         private func url(for panel: any Panel) -> String? {
-            guard let browser = panel as? BrowserPanel, !showsLinkedMachine(browser) else { return nil }
+            // C11-754: nor an operator-only page, which an ordinary panel would open signed out.
+            guard let browser = panel as? BrowserPanel, !showsLinkedMachine(browser), browser.operatorOnly == nil else { return nil }
             return browser.currentURL?.absoluteString
         }
 

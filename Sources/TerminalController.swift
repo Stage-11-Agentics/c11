@@ -238,6 +238,21 @@ enum DefaultAgentLaunchComposition: Equatable {
 /// One socket request, carried explicitly across worker → main hops. Never a
 /// process-wide stack: overlapping connections must not lend each other focus.
 final class SocketCommandContext: @unchecked Sendable {
+    /// Whether the request really came from inside `panel`'s terminal, rather
+    /// than only saying so.
+    @MainActor func cameFrom(panel: UUID, in workspace: Workspace) -> Bool {
+        // Only the authenticated relay executor sets this field; its policy
+        // replaces every caller alias with the verified panel.
+        if relayMachine != nil { return true }
+        if let key = HCProcessAdmission.shared.panelIdentity(panel)?.key ?? hcInventory?.panelBindings[panel] {
+            return MailboxCaptainCaller.verify(panel: panel, key: key, peerPID: callerPID,
+                                               inventory: hcInventory, admitted: verifiedHCTerminal)
+        }
+        guard let device = callerTTYDevice, let tty = workspace.panelTTYNames[panel],
+              let panelDevice = TerminalPIDResolver.ttyDevice(for: tty) else { return false }
+        return UInt32(bitPattern: panelDevice) == device
+    }
+
     static let threadKey = "com.stage11.c11.socket-request"
     static var current: SocketCommandContext? {
         Thread.current.threadDictionary[threadKey] as? SocketCommandContext
@@ -8996,6 +9011,7 @@ class TerminalController {
     /// C11-726: a linked machine's page viewer is display only here as on
     /// v2: no v1 verb navigates, goes back or forward in, or reloads it.
     static func v1ShowViewerRefusal(_ panel: BrowserPanel) -> String? {
+        if panel.operatorOnly != nil { return "ERROR: " + OperatorOnlyBrowser.refusalMessage }
         guard panel.showViewer?.origin.isRemote == true else { return nil }
         return "ERROR: " + String(localized: "show.error.displayOnly",
             defaultValue: "This panel shows content for the operator and is display only. Use c11 show to refresh it, or open your own browser panel to test.")
@@ -9140,6 +9156,10 @@ class TerminalController {
             guard let workspace = target,
                   let panelId = UUID(uuidString: panelArg),
                   let browserPanel = workspace.browserPanel(for: panelId) else {
+                return
+            }
+            if browserPanel.operatorOnly != nil {
+                result = "ERROR: " + OperatorOnlyBrowser.refusalMessage
                 return
             }
             let manager = workspace.owningWorkspaceManager ?? workspaceManager

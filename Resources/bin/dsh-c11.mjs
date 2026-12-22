@@ -5,9 +5,12 @@
 //  2. gives the terminal a line prompt for that session (the console);
 //  3. reports the session's turns, waits, model, conversation id and prompt cache counts to c11.
 //
+//  4. opens the session's web page in a c11 panel only the operator drives (`/web`).
+//
 // It answers no approval and no question, stores nothing, and writes no dsh setting. While the
-// console is up, the sign-in token reaches the screen only when `/url` asks for it. dsh treats an uncaught error anywhere in
-// the process as fatal, so every callback here is guarded: a failure costs a c11 feature, never dsh.
+// console is up, the sign-in token never reaches the screen: c11 gets it on the standard input of
+// `c11 browser open`, and nothing else does. dsh treats an uncaught error anywhere in the process
+// as fatal, so every callback here is guarded: a failure costs a c11 feature, never dsh.
 // It imports nothing from dsh and declares no dsh version, because a mismatch would disable it.
 //
 // The shapes drawn here are read back by c11 (PromptInputClassifier.swift, WaitingCheckJudge.swift).
@@ -102,6 +105,7 @@ export const internals = { promptRow, textWidth, echoBlock, replyBlock, toolLine
 const state = (globalThis[Symbol.for('com.stage11.c11.dsh')] ??= {
   launch: null, stdoutWrite: null, stderrWrite: null, sessionId: null, draft: '', pasting: false,
   waiting: [], waits: new Map(), turn: null, signInUrl: null, announced: false, terminalWatched: false,
+  web: { panel: null, shown: null, tail: Promise.resolve() }, hungUp: false, disposed: false,
 })
 
 function readLaunch() {
@@ -152,8 +156,33 @@ function makeReporter(sessionID) {
     session_id: sessionID(), agent_kind: 'dsh', source: 'plugin', adapter: 'dsh_plugin',
     native_event: nativeEvent, ...(state.turn && !kind.startsWith('agent.session') ? { turn_id: state.turn } : {}), ...extra,
   })
+  // One call whose answer matters. The sign-in address goes in on stdin, so no argument list has it.
+  const call = (args, stdin) => new Promise(resolve => {
+    if (!on) { resolve({ error: 'c11 is not reachable from this panel' }); return }
+    const child = spawn(cli, ['--socket', socket, ...args], {
+      env: { ...env, CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC: '12' }, stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let out = '', err = ''
+    const timer = setTimeout(() => child.kill(), 15000)
+    timer.unref()
+    child.stdout.on('data', data => { out += data })
+    child.stderr.on('data', data => { err += data })
+    child.on('error', error => { clearTimeout(timer); resolve({ error: error.message }) })
+    child.on('close', code => {
+      clearTimeout(timer)
+      let reply = null
+      try { reply = JSON.parse(out) } catch { /* not an answer */ }
+      resolve(code === 0 && reply ? { reply } : { error: err.trim() || 'c11 did not answer' })
+    })
+    child.stdin.on('error', () => {})
+    child.stdin.end(stdin ?? '')
+  })
+  // For the process's last moment: nothing waits for the answer.
+  const leave = args => {
+    if (on) spawn(cli, ['--socket', socket, ...args], { env: childEnv, stdio: 'ignore', detached: true }).unref()
+  }
   return {
-    run, event, panel,
+    run, call, leave, event, panel,
     journal: (kind, nativeEvent, extra = {}) => run(['agent-event', 'append', '--stdin'], event(kind, nativeEvent, extra)),
     activity: value => run(['agent-hook', value]),
     notify: (flag, body) => run(['notify', flag, '--title', DISPLAY_NAME, '--body', body]),
@@ -315,8 +344,6 @@ function makeConsole({ onSubmit, onInterrupt, guard }) {
       stdout.write = state.stdoutWrite
       stderr.write = state.stderrWrite
     },
-    // `/url` is the one line that may show the token.
-    sayUnfiltered(text) { queue += text; paint() },
   }
 }
 
@@ -328,6 +355,49 @@ const mark = closed => {
 
 const signInToken = () => {
   try { return new URL(state.signInUrl).searchParams.get('token') } catch { return null }
+}
+
+// ---- the web page in a panel of its own ----
+// c11 owns that panel: one per agent panel, closed with it, and no agent can read or drive it.
+// Here it is opened on request, given each new server's address, and closed when dsh stops.
+const SELECTED_SESSION = 'dsh.sessions.current' // where dsh's page keeps the session it shows
+function makeWebPanel({ c11, say, guard }) {
+  const web = state.web
+  // `onlyIfOpen`: this server's address for a panel that is already there; it never opens one.
+  const show = guard(({ onlyIfOpen = false, attempt = 0 } = {}) => {
+    if (!state.signInUrl || !state.sessionId) {
+      if (!onlyIfOpen) say(`c11: ${state.signInUrl ? 'the session is not ready' : 'the web page has no address'} yet; try /web again in a moment\n`)
+      return
+    }
+    if (onlyIfOpen) {
+      if (web.shown === state.signInUrl && !attempt) return
+      web.shown = state.signInUrl
+    }
+    web.tail = web.tail.then(async () => {
+      const { reply, error } = await c11.call([
+        '--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin',
+        '--local-storage', `${SELECTED_SESSION}=${JSON.stringify({ sessionId: state.sessionId })}`,
+        ...(onlyIfOpen ? ['--if-open'] : []),
+      ], state.signInUrl)
+      if (error) {
+        // c11 may still be starting; a panel left on the old address would only show an error.
+        if (onlyIfOpen && attempt < 5) setTimeout(() => show({ onlyIfOpen, attempt: attempt + 1 }), 2000).unref()
+        else if (!onlyIfOpen) say(`✗ c11: the web page could not be opened: ${oneLine(error, 200)}\n`)
+        return
+      }
+      web.panel = reply.panel_id ?? reply.surface_id ?? null
+      web.shown = state.signInUrl
+      if (web.panel) say(`c11: the web page ${reply.opened === 'new' ? 'is open beside this panel' : 'shows this session'}, signed in; only the operator can use it\n`)
+    }).catch(() => {})
+  })
+  // An orderly end closes the panel. A crash leaves it, so the resumed server can take it over; and
+  // when the terminal itself is gone, c11 has closed it already or is quitting and will restore it.
+  if (!web.watched) process.on('exit', () => {
+    if (!state.disposed || state.hungUp || !web.panel) return
+    try { c11.leave(['close-panel', '--panel', web.panel]) } catch { /* the agent panel's close still takes it */ }
+  })
+  web.watched = true
+  return { show }
 }
 
 export function apply(ctx) {
@@ -355,12 +425,14 @@ function start(ctx) {
   const report = error => {
     if (++failures <= 3) try { say(`c11: ${oneLine(error?.message ?? error, 200)}\n`) } catch { /* no screen */ }
   }
+  state.disposed = false
   ctx.effect(() => () => {
-    stopped = true
+    stopped = state.disposed = true
     for (const undo of cleanup.reverse()) try { undo() } catch { /* keep undoing */ }
   }, 'c11')
 
   const c11 = makeReporter(() => state.sessionId)
+  const web = makeWebPanel({ c11, say, guard })
   let running = false, lastInterrupt = 0, cancelledAt = 0
   let model = null, pushed = false, interrupted = false
   const ownRequests = new Set()
@@ -373,7 +445,7 @@ function start(ctx) {
     let forwarded = false
     process.on('SIGHUP', () => {
       if (forwarded) return
-      forwarded = true
+      forwarded = state.hungUp = true
       process.kill(process.pid, 'SIGTERM')
     })
     for (const stream of [process.stdin, process.stdout]) stream.on('error', () => {})
@@ -406,9 +478,12 @@ function start(ctx) {
   }
   const commands = {
     '/cancel': cancel,
-    '/url': () => state.signInUrl
-      ? screen.sayUnfiltered(`c11: ${state.signInUrl}\n`)
-      : say('c11: the web page has no address yet\n'),
+    '/web': () => web.show(),
+    // The address alone. The sign-in token is a key to every session on this server, and a line in
+    // a terminal is read by any agent that looks.
+    '/url': () => say(state.signInUrl
+      ? `c11: ${new URL('/', state.signInUrl).href} needs a sign-in; /web opens it signed in, beside this panel\n`
+      : 'c11: the web page has no address yet\n'),
   }
   const onSubmit = guard(text => {
     const command = commands[text.trim()]
@@ -441,9 +516,10 @@ function start(ctx) {
       const entries = []
       inner.emit(inner.webServer, 'webserver/entry-url', inner.webApp.getAdvertisedUrl(), entries)
       state.signInUrl = (entries.find(entry => entry.open) ?? entries[0])?.url ?? state.signInUrl
+      web.show({ onlyIfOpen: true })
       if (state.announced) return
       state.announced = true
-      say(`c11: this terminal is the prompt for one dsh session. Its web page is on port ${inner.webServer.port}; /url prints the sign-in address.\n`)
+      say(`c11: this terminal is the prompt for one dsh session. Its web page is on port ${inner.webServer.port}; /web opens it beside this panel.\n`)
     })
     // The list of addresses is empty until dsh has finished loading.
     Promise.resolve(inner.get('loader')?.await()).then(ask, () => {})
@@ -565,7 +641,7 @@ function start(ctx) {
       // dsh records an ask even when its policy answers at once.
       const timer = setTimeout(guard(() => {
         asks.delete(data.id)
-        waitFor(data.id, 'approval', `? dsh is waiting for an approval: ${oneLine(data.toolName, 60)}. Answer it on the web page (/url).\n`, 'Approval needed')
+        waitFor(data.id, 'approval', `? dsh is waiting for an approval: ${oneLine(data.toolName, 60)}. Answer it on the web page (/web).\n`, 'Approval needed')
       }), APPROVAL_GRACE_MS)
       timer.unref()
       asks.set(data.id, timer)
@@ -609,7 +685,7 @@ function start(ctx) {
     let mine = false
     guard(() => {
       mine = request?.agent?.id === state.sessionId
-      if (mine) waitFor(id, 'question', `? dsh is waiting for an answer: ${oneLine(request.questions?.[0]?.question, 120)} Answer it on the web page (/url).\n`, 'Question waiting')
+      if (mine) waitFor(id, 'question', `? dsh is waiting for an answer: ${oneLine(request.questions?.[0]?.question, 120)} Answer it on the web page (/web).\n`, 'Question waiting')
     })()
     const answer = next()
     if (mine) Promise.resolve(answer).then(guard(() => settle(id, 'resumed')), guard(() => settle(id, 'unknown')))
@@ -671,6 +747,7 @@ function start(ctx) {
     if (current) setModel(current.provider, current.model)
     if (resumed) pushConversation(agent.session)
     ready = true
+    web.show({ onlyIfOpen: true })
     c11.activity(running ? 'working' : 'idle')
     if (launch.prompt) {
       say(echoBlock(launch.prompt))

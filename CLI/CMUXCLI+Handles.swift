@@ -1812,7 +1812,8 @@ extension CMUXCLI {
         values.insert("--panel")
         switch verb {
         case "open", "open-split", "new":
-            flags.insert("--allow-insecure-http")
+            flags.formUnion(["--allow-insecure-http", "--operator-only", "--url-stdin", "--if-open"])
+            values.insert("--local-storage")
             values.formUnion(["--workspace", "--window", "--profile", "--area"])
         case "profiles":
             switch subArgs.first?.lowercased() {

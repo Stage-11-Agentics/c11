@@ -158,10 +158,10 @@ enum SendSubmitConfirmation {
 
     /// A line the agent handles itself, without a turn: a slash command (`/clear`, `/model opus`) or a `!` shell
     /// line. An absolute path (`/Users/me/brief.md, read it`) is a message, not a command.
-    /// c11's dsh console has two of its own, `/cancel` and `/url`; every other line starts a dsh turn.
+    /// c11's dsh console has three of its own, `/cancel`, `/url` and `/web`; every other line starts a dsh turn.
     static func isLocalCommand(_ body: String, harness: String? = nil) -> Bool {
         if harness == "dsh" {
-            return ["/cancel", "/url"].contains(body.trimmingCharacters(in: .whitespacesAndNewlines))
+            return ["/cancel", "/url", "/web"].contains(body.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         let trimmed = body.drop { $0 == " " || $0 == "\t" }
         if trimmed.first == "!" { return true }

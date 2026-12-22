@@ -158,12 +158,12 @@ async function mailbox({ env = {}, prompt } = {}) {
     })
   })
   await new Promise(resolve => server.listen(socketPath, resolve))
-  const queue = []
+  const queue = [], asked = []
   const inbox = {
     nextStep: [], get nextTurn() { return [...queue] },
     remove(id) { const at = queue.findIndex(message => message.id === id); if (at >= 0) queue.splice(at, 1); return at >= 0 },
   }
-  const admit = request => { queue.push({ id: `m-${request.requestId}`, source: { kind: 'user', rpcId: request.requestId }, text: request.content[0].text }); return { accepted: true } }
+  const admit = request => { asked.push(request); queue.push({ id: `m-${request.requestId}`, source: { kind: 'user', rpcId: request.requestId }, text: request.content[0].text }); return { accepted: true } }
   const dsh = await boot({
     env: { C11_SOCKET_PATH: socketPath, C11_AGENT_INTERACTIVE_PID: String(process.pid), ...env },
     controller: { prompt: request => (prompt ? prompt(request, admit) : admit(request)) },
@@ -171,7 +171,7 @@ async function mailbox({ env = {}, prompt } = {}) {
   })
   dsh.agentFor('session-new').inbox = inbox
   return {
-    dsh, queue, frames, subscribed,
+    dsh, queue, asked, frames, subscribed,
     ring: id => peers.at(-1).write(JSON.stringify({ type: 'deliver', delivery_id: id, text: DOORBELL }) + '\n'),
     claim: () => { const message = queue.shift(); dsh.fire('agent/inbox/claimed', { agent: dsh.agentFor('session-new'), message, turn: 1 }); return message },
     end: () => { dsh.stop(); for (const peer of peers) peer.destroy(); server.close() },
@@ -548,6 +548,7 @@ const tests = {
     await until('the second refusal', () => mail.frames.length === 2)
     assert.deepEqual(mail.frames.map(({ type }) => type), ['rejected', 'rejected'])
     assert.deepEqual(mail.queue.map(({ id }) => id), ['theirs'])
+    assert.deepEqual(mail.asked, [], 'dsh was asked for nothing')
     mail.end()
   },
 

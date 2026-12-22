@@ -167,7 +167,9 @@ class DshWrapper(unittest.TestCase):
         calls = [line for line in (self.tmp / "c11.log").read_text().splitlines() if not line.startswith("pid=")]
         self.assertEqual(calls, ["relay agent-event append --stdin"])
         # Any mark missing, or a folder that is not c11's: dsh as it is.
-        for change in ({"HC_TERMINAL_ID": "x7"}, {"C11_PANEL_ID": "panel"}, {"C11_RELAY_BIN": str(self.real)}):
+        elsewhere = self.tmp / "elsewhere"
+        shutil.copytree(relay["C11_RELAY_BIN"], elsewhere)
+        for change in ({"HC_TERMINAL_ID": "x7"}, {"C11_PANEL_ID": "panel"}, {"C11_RELAY_BIN": str(elsewhere)}):
             self.assertEqual(self.launch("web", **{**relay, **change})["argv"], ["web"], change)
         # A local panel never reads as one, whatever it inherited.
         self.assertNotIn("C11_DSH_RELAY", self.launch("web", C11_DSH_RELAY="1")["env"])

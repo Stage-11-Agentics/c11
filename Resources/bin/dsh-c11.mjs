@@ -349,7 +349,7 @@ function nativeMail({ ctx, guard, panel, sessionID, idle, open, prompt }) {
     if (message) agent.inbox.remove(message.id)
   }
   const deliver = async text => {
-    if (current || !idle()) throw new Error('busy')
+    if (current) throw new Error('busy')
     const mine = current = { agent: null, requestId: randomUUID(), claimed: false, settle: () => {} }
     let timer
     try {

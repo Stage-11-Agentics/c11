@@ -44,6 +44,7 @@ KEEP_STAGES = 2                # dsh installs kept on disk, the one under test i
 STAGE_TIMEOUT_S = 900
 GUEST_TIMEOUT_S = 2700         # clone through teardown
 GUEST_WAIT_S = 900             # how long a built run waits for a free guest before deferring
+GUEST_POLL_S = 30
 RUN_TIMEOUT_S = 7500           # stage, slot admission, build, guest wait and guest
 RETEST_GREEN_S = 24 * 60 * 60  # a new main tip on an already green dsh waits this long
 RETEST_RED_S = 6 * 60 * 60     # and this long on a red one
@@ -289,7 +290,7 @@ def take_guest_turn(ht, events: Path):
         lock.close()
         if time.monotonic() >= deadline:
             return None, reason
-        time.sleep(min(30, max(0.1, deadline - time.monotonic())))
+        time.sleep(min(GUEST_POLL_S, max(0.1, deadline - time.monotonic())))
 
 
 # ---------------------------------------------------------------- run / health / stop

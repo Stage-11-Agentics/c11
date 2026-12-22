@@ -233,6 +233,24 @@ class Lane(Base):
         self.assertEqual(self.tart("clone") + self.rows(), [])
         self.assertEqual(json.loads(self.vms.read_text())["c11-sb-owner"], "running")
 
+    def test_it_waits_for_a_running_guest_to_go(self):
+        self.vms.write_text('{"c11-sandbox-golden": "stopped", "c11-sb-owner": "running"}')
+        self.patch(lane, "GUEST_WAIT_S", 20)
+        self.patch(lane, "GUEST_POLL_S", 0.1)
+
+        def once_it_has_looked():
+            end = time.monotonic() + 15
+            while not self.tart("list") and time.monotonic() < end:
+                time.sleep(0.05)
+            time.sleep(0.5)
+            self.vms.write_text('{"c11-sandbox-golden": "stopped"}')
+        worker = threading.Thread(target=once_it_has_looked)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.assertEqual(self.run_lane(), 0)
+        self.assertEqual(self.rows()[-1]["state"], "success")
+        self.assertGreater(self.rows()[-1]["guest_wait_seconds"], 0.3)
+
     def test_the_two_lanes_never_overlap(self):
         (self.t / "sandbox").mkdir()
         with (self.t / "sandbox/host-tests.run.lock").open("a+") as other:

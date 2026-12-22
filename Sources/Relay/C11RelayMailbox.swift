@@ -128,9 +128,15 @@ struct C11RelayMailbox {
         }
         let wanted = Set(ids)
         var claimed: [MailboxDrain.ClaimedMessage] = []
+        var failure: MailboxDrain.Failure?
         for entry in pending(caller) where wanted.contains(entry.lastPathComponent) {
             let data = try? Data(contentsOf: entry)
-            guard let moved = MailboxDrain.claim(entry, fileManager: fileManager) else { continue }
+            let moved: URL
+            switch MailboxDrain.claimOutcome(entry, fileManager: fileManager) {
+            case .claimed(let url): moved = url
+            case .gone: continue
+            case .failed(let reason): failure = failure ?? reason; continue
+            }
             let envelope = data.flatMap { try? MailboxEnvelope.validate(data: $0) }
             claimed.append(MailboxDrain.ClaimedMessage(
                 id: envelope?.id ?? entry.deletingPathExtension().lastPathComponent,
@@ -142,6 +148,14 @@ struct C11RelayMailbox {
             MailboxDeliveryReceipt(panelId: caller.panel,
                                    deliveries: messages.map { .init(id: $0.id, recipient: $0.recipient ?? "") })
                 .writeAll(mailboxesRoot: URL(fileURLWithPath: root, isDirectory: true))
+        }
+        // C11-756: mail that would not move is still unread, so the ack says
+        // so. The reason goes to the linked machine; this Mac's path does not.
+        if let failure {
+            throw C11RelayPolicy.Refusal(code: "mailbox_not_marked_read", message: String(
+                format: String(localized: "relay.error.mailboxNotMarkedRead",
+                    defaultValue: "c11 could not move mail out of the inbox on its own machine (%@)."),
+                failure.reason))
         }
         return claimed.count
     }

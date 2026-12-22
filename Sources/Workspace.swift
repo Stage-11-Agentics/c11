@@ -2946,7 +2946,16 @@ final class WorkspaceRemoteDaemonPendingCallRegistry {
     }
 }
 
-private final class WorkspaceRemoteDaemonRPCClient: RemoteProxyStreamTransport {
+/// What c11's own ssh and scp inherit: the app's environment (the ssh agent's
+/// variables included) without the socket password, which an ssh config that
+/// sends `C11_*` (SendEnv) would hand to the other machine (C11-752).
+enum WorkspaceRemoteSSHEnvironment {
+    static func current() -> [String: String] {
+        ProcessInfo.processInfo.environment.filter { !["C11_SOCKET_PASSWORD", "CMUX_SOCKET_PASSWORD"].contains($0.key) }
+    }
+}
+
+final class WorkspaceRemoteDaemonRPCClient: RemoteProxyStreamTransport {
     private static let maxStdoutBufferBytes = 256 * 1024
     static let requiredProxyStreamCapability = "proxy.stream.push"
 
@@ -2993,7 +3002,7 @@ private final class WorkspaceRemoteDaemonRPCClient: RemoteProxyStreamTransport {
 
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         process.arguments = Self.daemonArguments(configuration: configuration, remotePath: remotePath)
-        process.environment = ProcessInfo.processInfo.environment
+        process.environment = WorkspaceRemoteSSHEnvironment.current()
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
@@ -5397,9 +5406,7 @@ final class WorkspaceRemoteSessionController {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        if let environment {
-            process.environment = environment
-        }
+        process.environment = environment ?? WorkspaceRemoteSSHEnvironment.current()
         if let currentDirectory {
             process.currentDirectoryURL = currentDirectory
         }

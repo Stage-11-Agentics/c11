@@ -113,6 +113,8 @@ git diff "$(git describe --tags --abbrev=0 --match 'v*')..HEAD" -- \
   Sources/Mailbox/MailboxDoorbell.swift \
   Sources/Mailbox/MailboxPanelResolver.swift \
   Sources/Mailbox/MailboxLayout.swift \
+  CLI/CLISocketConfig.swift \
+  Sources/Workspace.swift \
   Resources/bin/
 ```
 

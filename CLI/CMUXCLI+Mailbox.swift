@@ -746,6 +746,7 @@ extension CMUXCLI {
         // The UUID-keyed inbox plus, when one exists on disk, the title-keyed
         // inbox an older build wrote, merged in ULID (send) order.
         let stateURL = try MailboxLayout.defaultStateURL()
+        var failures: [MailboxDrain.Failure] = []
         var inboxURLs = MailboxLayout.recvInboxURLs(
             state: stateURL,
             workspaceId: workspaceId,
@@ -795,16 +796,33 @@ extension CMUXCLI {
             where !inboxURLs.contains(where: { $0.standardizedFileURL == inbox.standardizedFileURL }) {
                 inboxURLs.append(inbox)
             }
+            failures += MailboxDrain.panelInboxFailures(
+                workspacesRoot: stateURL.appendingPathComponent(MailboxLayout.workspacesDirectoryName, isDirectory: true),
+                panelId: panelId
+            )
+        }
+        // C11-756: an inbox c11 may not list looks empty, so say it is not.
+        failures += inboxURLs.compactMap(MailboxDrain.listingFailure)
+        signal(SIGPIPE, SIG_IGN)
+        var outputFailed = false
+        // C11H-359: escaped for a terminal; `--json` prints the stored bytes.
+        func show(_ data: Data) -> Bool {
+            guard !outputFailed else { return false }
+            outputFailed = !Self.writeStdout(MailboxFraming.displayText(data: data, printable: !jsonOutput) + "\n")
+            return !outputFailed
         }
         guard drain else {
             let entries = inboxURLs
                 .flatMap { MailboxDrain.pendingEntries(inbox: $0) }
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
             for url in entries {
-                let data = try Data(contentsOf: url)
-                // C11H-359: escaped for a terminal; `--json` prints the stored bytes.
-                print(MailboxFraming.displayText(data: data, printable: !jsonOutput))
+                guard let data = try? Data(contentsOf: url) else {
+                    if let failure = MailboxDrain.readFailure(url) { failures.append(failure) }
+                    continue
+                }
+                guard show(data) else { break }
             }
+            try Self.throwMailboxFailures(failures, outputFailed: outputFailed)
             return
         }
 
@@ -812,8 +830,8 @@ extension CMUXCLI {
         // UUID inbox and any legacy title inbox merged in ULID order (as peek
         // prints them). A failed write (closed pipe, full disk) puts that
         // envelope back and stops, so nothing reaches `_read/` unless it
-        // reached stdout.
-        signal(SIGPIPE, SIG_IGN)
+        // reached stdout. An envelope that can be read but not claimed is
+        // printed all the same and stays unread; recv then exits nonzero.
         let claimed: [MailboxDrain.ClaimedMessage]
         do {
             claimed = try MailboxRecvAdmission.consume(
@@ -822,10 +840,13 @@ extension CMUXCLI {
                 acknowledged: parsed.ack,
                 retryCommand: MailboxRecvAdmission.retryCommand(
                     arguments: CommandLine.arguments
-                )
+                ),
+                failed: { failure, text in
+                    failures.append(failure)
+                    if let text { _ = show(Data(text.utf8)) }
+                }
             ) { message in
-                let shown = MailboxFraming.displayText(data: Data(message.text.utf8), printable: !jsonOutput)
-                return Self.writeStdout(shown + "\n")
+                show(Data(message.text.utf8))
             }.claimed
         } catch let refusal as MailboxRecvAdmission.Refusal {
             throw CLIError(message: refusal.description)
@@ -853,6 +874,21 @@ extension CMUXCLI {
                                       recipient: { _ in recipient?.name ?? panelName })
             }
         }
+        try Self.throwMailboxFailures(failures, outputFailed: outputFailed)
+    }
+
+    /// Ends a mailbox command that could not do all it was asked, after what it
+    /// could read was printed: one line per distinct failure, exit nonzero.
+    static func throwMailboxFailures(_ failures: [MailboxDrain.Failure], outputFailed: Bool) throws {
+        var lines: [String] = []
+        for line in failures.map(\.description) where !lines.contains(line) { lines.append(line) }
+        if outputFailed {
+            lines.append(String(
+                localized: "mailbox.cli.error.recv-output",
+                defaultValue: "c11 could not write mail to its output and stopped."
+            ))
+        }
+        guard lines.isEmpty else { throw CLIError(message: lines.joined(separator: "\n")) }
     }
 
     /// C11H-16: `recv` through the relay, in two steps so a dropped link never
@@ -878,12 +914,18 @@ extension CMUXCLI {
         let messages = peeked["messages"] as? [[String: Any]] ?? []
         signal(SIGPIPE, SIG_IGN)
         var shown: [String] = []
+        var outputFailed = false
         for message in messages {
             guard let id = message["id"] as? String, let raw = message["envelope"] as? String else { continue }
-            guard Self.writeStdout(MailboxFraming.displayText(data: Data(raw.utf8), printable: !jsonOutput) + "\n") else { break }
+            guard Self.writeStdout(MailboxFraming.displayText(data: Data(raw.utf8), printable: !jsonOutput) + "\n") else {
+                outputFailed = true
+                break
+            }
             shown.append(id)
         }
-        guard parsed.drains, !shown.isEmpty else { return }
+        guard parsed.drains, !shown.isEmpty else {
+            return try Self.throwMailboxFailures([], outputFailed: outputFailed)
+        }
         var ack = params
         ack["ids"] = shown
         do {
@@ -893,6 +935,7 @@ extension CMUXCLI {
             // a poller treats the next copy as a repeat, not new mail.
             throw CLIError(message: C11RelayCLI.unacknowledgedMessage(printed: shown.count, error: error))
         }
+        try Self.throwMailboxFailures([], outputFailed: outputFailed)
     }
 
     /// Checked stdout write: false when the bytes could not be written.
@@ -918,8 +961,10 @@ extension CMUXCLI {
     /// stop]`, run by a harness's Stop hook at every turn end. The
     /// event comes from the hook's stdin JSON (`hook_event_name` /
     /// `hookEventName`); `--event` overrides it. Prints the harness's hook JSON
-    /// only when it claimed mail. Every failure is silent with exit 0: this
-    /// runs on every turn and must never block or error the harness.
+    /// only when it claimed mail. Every failure exits 0 with nothing on stdout:
+    /// this runs on every turn and must never block or error the harness. Mail
+    /// it could not claim is named on stderr and left for `recv`, which fails
+    /// loudly; handing it over unclaimed would repeat it at every turn end.
     func runMailboxHookRecv(
         rawFormat: String,
         subArgs: [String],
@@ -999,6 +1044,7 @@ extension CMUXCLI {
                 .appendingPathComponent("mailbox-tab-scan", isDirectory: true)
                 .appendingPathComponent(panelId.uuidString.lowercased())
         )
+        inboxes.compactMap(MailboxDrain.listingFailure).forEach(Self.noteHookFailure)
         guard !inboxes.isEmpty,
               MailboxHookOutput.mayClaim(processElapsedSeconds: Self.processElapsedSeconds()) else {
             return nil
@@ -1014,7 +1060,8 @@ extension CMUXCLI {
                 inboxes: inboxes,
                 stdoutIsTTY: false,
                 acknowledged: acknowledged,
-                budget: MailboxHookOutput.contextBudget
+                budget: MailboxHookOutput.contextBudget,
+                failed: { failure, _ in Self.noteHookFailure(failure) }
             )
         } catch is MailboxRecvAdmission.Refusal {
             return nil
@@ -1027,10 +1074,15 @@ extension CMUXCLI {
         let context = MailboxHookOutput.context(messages: claimed.map(\.framing), remaining: remaining)
         let json = MailboxHookOutput.render(MailboxHookOutput.payload(context: context, format: format))
         guard !json.isEmpty else {
-            claimed.forEach { MailboxDrain.unclaim($0.readURL) }
+            claimed.compactMap { MailboxDrain.unclaimFailure($0.readURL) }.forEach(Self.noteHookFailure)
             return nil
         }
         return MailboxHookDrain(json: json, claimed: claimed, panelId: panelId)
+    }
+
+    /// A hook exits 0 whatever happens, so its failures go to stderr only.
+    static func noteHookFailure(_ failure: MailboxDrain.Failure) {
+        FileHandle.standardError.c11SafeWrite(Data((failure.description + "\n").utf8))
     }
 
     /// Resolves the owning workspace of one explicit panel without consulting
@@ -1124,7 +1176,7 @@ extension CMUXCLI {
     func deliverMailboxHookDrain(_ drain: MailboxHookDrain, client: SocketClient) -> Bool {
         signal(SIGPIPE, SIG_IGN)
         guard Self.writeStdout(drain.json + "\n") else {
-            drain.claimed.forEach { MailboxDrain.unclaim($0.readURL) }
+            drain.claimed.compactMap { MailboxDrain.unclaimFailure($0.readURL) }.forEach(Self.noteHookFailure)
             return false
         }
         // No socket I/O after the claim: the delivery is recorded through the
@@ -1196,6 +1248,8 @@ extension CMUXCLI {
         }
         let stateURL = try MailboxLayout.defaultStateURL()
         let workspacesRoot = stateURL.appendingPathComponent(MailboxLayout.workspacesDirectoryName, isDirectory: true)
+        // C11-756: a log or inbox c11 may not read is not a missing envelope.
+        var failures = MailboxDrain.dispatchLogFailures(workspacesRoot: workspacesRoot)
         let report: MailboxReceiptStatus.Report
         do {
             report = try MailboxReceiptStatus.status(id: id, workspacesRoot: workspacesRoot)
@@ -1210,10 +1264,15 @@ extension CMUXCLI {
                 defaultValue: "the scan limit was reached before envelope \(missing) was found; it may still exist"
             ))
         } catch MailboxReceiptStatus.Failure.notFound(let missing) {
-            throw CLIError(message: String(
+            let notFound = String(
                 localized: "mailbox.status.error.notFound",
                 defaultValue: "no envelope \(missing) in any workspace's dispatch log or outbox"
-            ))
+            )
+            throw CLIError(message: ([notFound] + failures.map(\.description)).joined(separator: "\n"))
+        }
+        for recipient in report.recipients where recipient.read == .gone {
+            guard let panelId = recipient.panelId else { continue }
+            failures += MailboxDrain.panelInboxFailures(workspacesRoot: workspacesRoot, panelId: panelId, includingRead: true)
         }
         if jsonOutput {
             let data = try JSONSerialization.data(withJSONObject: report.jsonObject(), options: [.sortedKeys])
@@ -1221,6 +1280,7 @@ extension CMUXCLI {
         } else {
             print(report.humanText(), terminator: "")
         }
+        try Self.throwMailboxFailures(failures, outputFailed: false)
     }
 
     // MARK: - trace
@@ -1252,6 +1312,8 @@ extension CMUXCLI {
         )
         let needle = "\"\(id)\""
         var matches: [(ts: String, line: String)] = []
+        // C11-756: a log c11 may not read is not a message with no history.
+        let failures = MailboxDrain.dispatchLogFailures(workspacesRoot: workspacesRoot)
         let workspaceDirs = (try? FileManager.default.contentsOfDirectory(
             at: workspacesRoot,
             includingPropertiesForKeys: nil
@@ -1261,8 +1323,8 @@ extension CMUXCLI {
                 continue
             }
             let logURL = MailboxLayout.dispatchLogURL(state: stateURL, workspaceId: workspaceId)
-            guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { continue }
-            for line in text.split(separator: "\n", omittingEmptySubsequences: true)
+            guard let data = try? Data(contentsOf: logURL) else { continue }
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true)
             where line.contains(needle) {
                 let lineStr = String(line)
                 let ts = (try? JSONSerialization.jsonObject(with: Data(lineStr.utf8)))
@@ -1280,6 +1342,7 @@ extension CMUXCLI {
         if !text.isEmpty {
             print(text, terminator: "")
         }
+        try Self.throwMailboxFailures(failures, outputFailed: false)
     }
 
     // MARK: - tail
@@ -1323,11 +1386,17 @@ extension CMUXCLI {
            let handle = try? FileHandle(forReadingFrom: logURL) {
             flushHandle(handle)
             try? handle.close()
+        } else if let failure = MailboxDrain.readFailure(logURL) {
+            // C11-756: following a log c11 may not read would wait in silence.
+            throw CLIError(message: failure.description)
         }
         while true {
             Thread.sleep(forTimeInterval: 0.25)
             guard FileManager.default.fileExists(atPath: logURL.path) else { continue }
-            guard let handle = try? FileHandle(forReadingFrom: logURL) else { continue }
+            guard let handle = try? FileHandle(forReadingFrom: logURL) else {
+                if let failure = MailboxDrain.readFailure(logURL) { throw CLIError(message: failure.description) }
+                continue
+            }
             try? handle.seek(toOffset: lastSize)
             flushHandle(handle)
             try? handle.close()

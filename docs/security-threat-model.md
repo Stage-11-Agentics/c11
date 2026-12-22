@@ -2181,6 +2181,8 @@ git diff <last-tag>..HEAD -- \
   Sources/Mailbox/MailboxDoorbell.swift \
   Sources/Mailbox/MailboxPanelResolver.swift \
   Sources/Mailbox/MailboxLayout.swift \
+  CLI/CLISocketConfig.swift \
+  Sources/Workspace.swift \
   Resources/bin/
 ```
 
@@ -2197,8 +2199,10 @@ walk, the hc build check, the relay's policy, credentials and the
 executor that filters its replies, the browser's page guards, outside-open
 gate and pop-up routes, the OSC 52 and
 file-drop gates, the `c11 show` fence, the linked-store rule and launch
-prompts, the mail that reaches agents' terminals, and the session-resume
-wrappers in `Resources/bin/`. A busy folder is named by its boundary files
+prompts, the mail that reaches agents' terminals, the CLI's choice of socket
+and socket password (`CLISocketConfig.swift`), the machine-link broker
+handshake and the mail-line recovery in `Workspace.swift`, and the
+session-resume wrappers in `Resources/bin/`. A busy folder is named by its boundary files
 only, so the signal fires when a boundary moved, not on every release.
 `skills/release/SKILL.md` carries its own copy of this list and must match
 it.

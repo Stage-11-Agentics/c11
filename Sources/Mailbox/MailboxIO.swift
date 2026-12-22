@@ -122,7 +122,7 @@ enum MailboxIO {
         }
     }
 
-    private static func posixCode(of error: Swift.Error) -> Int32 {
+    static func posixCode(of error: Swift.Error) -> Int32 {
         let ns = error as NSError
         if ns.domain == NSPOSIXErrorDomain { return Int32(ns.code) }
         if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError,

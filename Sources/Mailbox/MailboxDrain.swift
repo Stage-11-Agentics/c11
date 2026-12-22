@@ -148,38 +148,166 @@ enum MailboxDrain {
         UUID(uuidString: inbox.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent)
     }
 
-    /// Claims one inbox entry by renaming it into `_read/`. Returns the claimed
-    /// file's new URL, or nil when another consumer already took it (or it
-    /// could not be moved). `rename(2)` is atomic within the inbox's volume,
-    /// so at most one caller ever gets a non-nil result for a given entry.
+    /// A file operation that failed with the mail still on disk (C11-756).
+    /// Distinct from "another consumer took it", which is not a failure.
+    struct Failure: Error, Equatable, CustomStringConvertible {
+        enum Operation: Equatable { case createReadFolder, moveToRead, read, putBack }
+        let operation: Operation
+        /// The folder or file the operation needed.
+        let path: String
+        let code: Int32
+
+        var reason: String { String(cString: strerror(code)) }
+
+        var description: String {
+            let format: String
+            switch operation {
+            case .createReadFolder:
+                format = String(localized: "mailbox.cli.error.claim-create-folder",
+                    defaultValue: "c11 could not mark mail read: creating the folder %@ failed (%@). The mail is still unread and will be shown again.")
+            case .moveToRead:
+                format = String(localized: "mailbox.cli.error.claim-move",
+                    defaultValue: "c11 could not mark mail read: moving it into %@ failed (%@). The mail is still unread and will be shown again.")
+            case .read:
+                format = String(localized: "mailbox.cli.error.read-failed",
+                    defaultValue: "c11 could not read %@ (%@).")
+            case .putBack:
+                format = String(localized: "mailbox.cli.error.put-back",
+                    defaultValue: "c11 could not put mail it did not deliver back in the inbox. It is saved at %@ (%@).")
+            }
+            return String(format: format, path, reason)
+        }
+    }
+
+    enum ClaimOutcome: Equatable {
+        case claimed(URL)
+        /// Another consumer took it, or it was a copy of a message already read.
+        case gone
+        /// It is still in the inbox and this caller could not move it.
+        case failed(Failure)
+    }
+
+    /// Why a file could not be read, or nil when it is simply not there any
+    /// more: another consumer took it.
+    static func readFailure(_ file: URL) -> Failure? {
+        let path = file.path
+        let fd = open(path, O_RDONLY | O_CLOEXEC)
+        var code = errno
+        if fd >= 0 {
+            // Readable by now: a peer put it back, or it was only just made.
+            var byte: UInt8 = 0
+            let count = read(fd, &byte, 1)
+            code = errno
+            close(fd)
+            if count >= 0 { return nil }
+        }
+        return code == ENOENT ? nil : Failure(operation: .read, path: path, code: code)
+    }
+
+    /// Why a folder could not be listed; nil when it can be, or when there is
+    /// none. `pendingEntries` reads both an empty and an unlistable inbox as
+    /// no mail, so a caller that reports to someone asks this too.
+    static func listingFailure(_ folder: URL) -> Failure? {
+        guard let directory = opendir(folder.path) else {
+            let code = errno
+            return code == ENOENT || code == ENOTDIR ? nil : Failure(operation: .read, path: folder.path, code: code)
+        }
+        closedir(directory)
+        return nil
+    }
+
+    /// The inboxes of one panel, in any workspace, that could not be listed.
+    /// `panelInboxURLs` leaves out an inbox it cannot see, so mail kept in a
+    /// workspace the panel left would be missed without a word. `includingRead`
+    /// asks the same of each inbox's `_read/`.
+    static func panelInboxFailures(
+        workspacesRoot: URL,
+        panelId: UUID,
+        includingRead: Bool = false,
+        fileManager: FileManager = .default
+    ) -> [Failure] {
+        if let failure = listingFailure(workspacesRoot) { return [failure] }
+        return ((try? fileManager.contentsOfDirectory(atPath: workspacesRoot.path)) ?? []).compactMap { workspace in
+            let inbox = panelInboxURL(
+                mailboxesRoot: workspacesRoot
+                    .appendingPathComponent(workspace, isDirectory: true)
+                    .appendingPathComponent(MailboxLayout.mailboxesDirectoryName, isDirectory: true),
+                panelId: panelId
+            )
+            return listingFailure(inbox) ?? (includingRead ? listingFailure(readURL(inbox: inbox)) : nil)
+        }
+    }
+
+    /// The dispatch logs that could not be read, across every workspace.
+    static func dispatchLogFailures(workspacesRoot: URL, fileManager: FileManager = .default) -> [Failure] {
+        if let failure = listingFailure(workspacesRoot) { return [failure] }
+        return ((try? fileManager.contentsOfDirectory(atPath: workspacesRoot.path)) ?? [])
+            .filter { UUID(uuidString: $0) != nil }
+            .compactMap { workspace in
+                readFailure(workspacesRoot
+                    .appendingPathComponent(workspace, isDirectory: true)
+                    .appendingPathComponent(MailboxLayout.mailboxesDirectoryName, isDirectory: true)
+                    .appendingPathComponent(MailboxLayout.dispatchLogFileName, isDirectory: false))
+            }
+    }
+
+    /// `claimOutcome` for a caller that only needs to know whether it owns the
+    /// message now: the claimed file's new URL, else nil.
+    static func claim(_ entry: URL, fileManager: FileManager = .default) -> URL? {
+        guard case .claimed(let url) = claimOutcome(entry, fileManager: fileManager) else { return nil }
+        return url
+    }
+
+    /// Claims one inbox entry by renaming it into `_read/`. `rename(2)` is
+    /// atomic within the inbox's volume, so at most one caller ever gets
+    /// `.claimed` for a given entry.
     ///
     /// C11H-360: a claim never replaces a copy `_read/` already holds. An
     /// entry whose id is already read is either the same message again (its
     /// bytes match: the copy is dropped and nothing is claimed) or a different
     /// message under a reused id (claimed under a freshly minted id, so both
     /// stay and the read copy keeps its text).
-    static func claim(
+    static func claimOutcome(
         _ entry: URL,
-        fileManager: FileManager = .default
-    ) -> URL? {
+        fileManager: FileManager = .default,
+        retry: Bool = true
+    ) -> ClaimOutcome {
         let readDir = readURL(inbox: entry.deletingLastPathComponent())
-        try? fileManager.createDirectory(
-            at: readDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
+        var createFailure: Int32?
+        do {
+            try fileManager.createDirectory(
+                at: readDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            createFailure = MailboxIO.posixCode(of: error)
+        }
         let target = readDir.appendingPathComponent(claimedName(for: entry))
-        switch renameExclusive(entry, to: target) {
-        case 0: return target
-        case EEXIST: break
-        default: return nil
+        var code = renameExclusive(entry, to: target)
+        if code == 0 { return .claimed(target) }
+        if code == EEXIST {
+            if let held = try? Data(contentsOf: target), let pending = try? Data(contentsOf: entry), held == pending {
+                let failure = unlink(entry.path) == 0 ? 0 : errno
+                if failure == 0 || failure == ENOENT { return .gone }
+                return .failed(Failure(operation: .moveToRead, path: readDir.path, code: failure))
+            }
+            let fresh = readDir.appendingPathComponent(MailboxLayout.envelopeFilename(id: MailboxULID.make()))
+            code = renameExclusive(entry, to: fresh)
+            if code == 0 { return .claimed(fresh) }
         }
-        if let held = try? Data(contentsOf: target), let pending = try? Data(contentsOf: entry), held == pending {
-            unlink(entry.path)
-            return nil
+        // ENOENT is a lost race when the entry is gone. When it is there, either
+        // `_read/` is missing or the winner put the entry back: try once more.
+        var info = stat()
+        let missing = lstat(entry.path, &info) == 0 ? 0 : errno
+        if missing == ENOENT { return .gone }
+        if code == ENOENT, createFailure == nil, retry {
+            return claimOutcome(entry, fileManager: fileManager, retry: false)
         }
-        let fresh = readDir.appendingPathComponent(MailboxLayout.envelopeFilename(id: MailboxULID.make()))
-        return renameExclusive(entry, to: fresh) == 0 ? fresh : nil
+        if let createFailure, code == ENOENT {
+            return .failed(Failure(operation: .createReadFolder, path: readDir.path, code: createFailure))
+        }
+        return .failed(Failure(operation: .moveToRead, path: readDir.path, code: code))
     }
 
     /// `rename(2)` that never replaces an existing target: 0, or the errno
@@ -233,9 +361,15 @@ enum MailboxDrain {
     /// injection failed after the claim (C3-order).
     @discardableResult
     static func unclaim(_ claimed: URL) -> Bool {
+        unclaimFailure(claimed) == nil
+    }
+
+    /// `unclaim`, saying why the message is still in `_read/`.
+    static func unclaimFailure(_ claimed: URL) -> Failure? {
         let inbox = claimed.deletingLastPathComponent().deletingLastPathComponent()
         let target = inbox.appendingPathComponent(claimed.lastPathComponent)
-        return rename(claimed.path, target.path) == 0
+        let code = rename(claimed.path, target.path) == 0 ? 0 : errno
+        return code == 0 ? nil : Failure(operation: .putBack, path: claimed.path, code: code)
     }
 
     struct ClaimedMessage {
@@ -262,6 +396,10 @@ enum MailboxDrain {
     /// - `accept` returning false (the caller could not hand the message over)
     ///   un-claims that entry and stops; nothing after it was claimed (C3).
     /// - An entry another consumer took first is skipped.
+    /// - `failed` hears about every entry that is still on disk but could not
+    ///   be read, moved or put back, in order, with the message's stored text
+    ///   when it could be read (C11-756). Nothing else reports it: such an
+    ///   entry is in neither `claimed` nor `remaining`.
     ///
     /// Returns what was claimed and accepted, and how many entries were left in
     /// the inbox root untouched.
@@ -269,9 +407,10 @@ enum MailboxDrain {
         inbox: URL,
         budget: Int = Int.max,
         fileManager: FileManager = .default,
+        failed: (Failure, String?) -> Void = { _, _ in },
         accept: (ClaimedMessage) -> Bool = { _ in true }
     ) -> (claimed: [ClaimedMessage], remaining: Int) {
-        claimPending(inboxes: [inbox], budget: budget, fileManager: fileManager, accept: accept)
+        claimPending(inboxes: [inbox], budget: budget, fileManager: fileManager, failed: failed, accept: accept)
     }
 
     /// `claimPending` across several inboxes of the same tab, merged into one
@@ -280,6 +419,7 @@ enum MailboxDrain {
         inboxes: [URL],
         budget: Int = Int.max,
         fileManager: FileManager = .default,
+        failed: (Failure, String?) -> Void = { _, _ in },
         accept: (ClaimedMessage) -> Bool = { _ in true }
     ) -> (claimed: [ClaimedMessage], remaining: Int) {
         let entries = inboxes
@@ -289,14 +429,23 @@ enum MailboxDrain {
         var used = 0
         for (index, entry) in entries.enumerated() {
             // Peek before claiming so an over-budget message stays in the inbox
-            // rather than being claimed and then handed back. Unreadable means
-            // another consumer renamed it away.
-            guard let peeked = try? Data(contentsOf: entry) else { continue }
+            // rather than being claimed and then handed back.
+            guard let peeked = try? Data(contentsOf: entry) else {
+                if let failure = readFailure(entry) { failed(failure, nil) }
+                continue
+            }
             let preview = MailboxDelivery.cost(agentMessage(data: peeked, fallbackId: idFromFilename(entry)))
             if !claimed.isEmpty, used + preview.count > budget {
                 return (claimed, entries.count - index)
             }
-            guard let readURL = claim(entry, fileManager: fileManager) else { continue }
+            let readURL: URL
+            switch claimOutcome(entry, fileManager: fileManager) {
+            case .claimed(let url): readURL = url
+            case .gone: continue
+            case .failed(let failure):
+                failed(failure, String(data: peeked, encoding: .utf8) ?? "")
+                continue
+            }
             let data = (try? Data(contentsOf: readURL)) ?? peeked
             let id = idFromFilename(readURL)
             let message = ClaimedMessage(
@@ -307,7 +456,7 @@ enum MailboxDrain {
                 recipient: (try? MailboxEnvelope.validate(data: data))?.to
             )
             guard accept(message) else {
-                unclaim(readURL)
+                if let failure = unclaimFailure(readURL) { failed(failure, nil) }
                 return (claimed, entries.count - index)
             }
             claimed.append(message)
@@ -710,6 +859,7 @@ enum MailboxRecvAdmission {
         budget: Int = Int.max,
         fileManager: FileManager = .default,
         retryCommand: String = defaultRetryCommand,
+        failed: (MailboxDrain.Failure, String?) -> Void = { _, _ in },
         accept: (MailboxDrain.ClaimedMessage) -> Bool = { _ in true }
     ) throws -> (claimed: [MailboxDrain.ClaimedMessage], remaining: Int) {
         guard allowsMarkRead(stdoutIsTTY: stdoutIsTTY, acknowledged: acknowledged) else {
@@ -719,6 +869,7 @@ enum MailboxRecvAdmission {
             inboxes: inboxes,
             budget: budget,
             fileManager: fileManager,
+            failed: failed,
             accept: accept
         )
     }

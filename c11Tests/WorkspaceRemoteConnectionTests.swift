@@ -15,6 +15,53 @@ final class WorkspaceRemoteConnectionTests: XCTestCase {
         }
     }
 
+    /// C11-752: the ssh c11 itself launches (the bootstrap's `sshExec`, which
+    /// scp shares, and the daemon transport) carries no socket password. Real
+    /// ssh, no network: its ProxyCommand inherits ssh's environment, writes it
+    /// down and exits.
+    @MainActor
+    func testTheAppsOwnSSHCarriesNoSocketPassword() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("c11-752-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let secrets = ["C11_SOCKET_PASSWORD", "CMUX_SOCKET_PASSWORD"]
+        let before = secrets.map { getenv($0).map { String(cString: $0) } }
+        secrets.forEach { setenv($0, "c11-752-secret", 1) }
+        setenv("C11_752_CANARY", "kept", 1)
+        defer {
+            for (name, value) in zip(secrets, before) {
+                if let value { setenv(name, value, 1) } else { unsetenv(name) }
+            }
+            unsetenv("C11_752_CANARY")
+        }
+        func configuration(_ record: URL) -> WorkspaceRemoteConfiguration {
+            WorkspaceRemoteConfiguration(
+                destination: "c11-752.invalid", port: nil, identityFile: nil,
+                sshOptions: ["ProxyCommand=/bin/sh -c \"/usr/bin/env > '\(record.path).tmp' && /bin/mv '\(record.path).tmp' '\(record.path)'\""],
+                localProxyPort: nil, relayPort: nil, relayID: nil, relayToken: nil, localSocketPath: nil, terminalStartupCommand: nil)
+        }
+        func check(_ record: URL, _ launch: String) throws {
+            let deadline = Date().addingTimeInterval(10)
+            while !FileManager.default.fileExists(atPath: record.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            let seen = try String(contentsOf: record, encoding: .utf8)
+            XCTAssertTrue(seen.contains("C11_752_CANARY=kept"), launch + " lost the app's environment")
+            XCTAssertFalse(seen.contains("c11-752-secret"), launch + " carried the socket password")
+        }
+
+        let bootstrap = folder.appendingPathComponent("bootstrap")
+        let workspace = Workspace()
+        let controller = WorkspaceRemoteSessionController(workspace: workspace, configuration: configuration(bootstrap), controllerID: UUID())
+        controller.start()
+        defer { controller.stop() }
+        try check(bootstrap, "sshExec")
+
+        let daemon = folder.appendingPathComponent("daemon")
+        let transport = WorkspaceRemoteDaemonRPCClient(configuration: configuration(daemon), remotePath: "/nonexistent",
+                                                       onUnexpectedTermination: { _ in })
+        XCTAssertThrowsError(try transport.start())
+        try check(daemon, "the daemon transport")
+    }
+
     func testSSHAgentEnvVarsPropagateToSpawnedProcess() throws {
         // Verify that setting process.environment = ProcessInfo.processInfo.environment
         // causes spawned processes to inherit SSH agent variables from the parent.

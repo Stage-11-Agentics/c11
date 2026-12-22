@@ -1447,17 +1447,22 @@ Changes in 2.0.2 to 2.0.4:
   the check gave up on seeing it, is c11's own stranded line. A later
   look may press Return on it, only while a fresh screen shows exactly
   that line and nothing else, the agent holds the foreground at an idle
-  prompt with no dialog up, the operator has not typed in the focused
-  panel within the 3-second quiet window and has left no unsent text-box
-  text, and no other writer's input can sit in the composer undrawn:
-  none has gone to the panel since c11's line, or the panel has been
-  quiet for 3 seconds since one did, and none is being written or
-  waiting. The Return's own write checks the screen, the operator's
-  stamps and the other writers again before its byte. A composer that
+  prompt with no dialog up, and the operator has left no unsent text-box
+  text. Nobody else's input may sit in the composer undrawn. c11 records
+  the operator's key and click stamps and its count of other writers'
+  writes when it writes the line; if either has moved since, 3 seconds
+  must have passed since the newest of them, whether or not the panel
+  has focus, and no other writer's input may be being written or
+  waiting. The Return's own write checks the screen, the stamps and the
+  count again, as that look read them, before its byte. A composer that
   holds anything beyond the line is the operator's: c11 neither submits
-  nor clears it. At most three such Returns in a row may go untaken;
-  after that c11 presses nothing more and the hold is named
-  `stranded_unrecovered`.
+  nor clears it. At most three such Returns in a row may go untaken, and
+  no Return follows a Control-U that c11 pressed and could not confirm;
+  c11 then presses nothing more and the hold is named
+  `stranded_unrecovered`. Input that reaches the terminal without a key
+  or click stamp (text inserted by an input method outside a key event)
+  is not covered by the stamps; the exact-line read is the only check
+  on it, as it is for the ring itself.
 - The doorbell is not typed into an agent whose turn c11 does not know
   unless the same screen read shows that agent idle at its prompt
   (C11-712). An empty composer alone is not evidence: a working agent

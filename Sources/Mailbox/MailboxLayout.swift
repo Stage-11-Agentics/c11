@@ -306,12 +306,12 @@ enum MailboxHoldNotice {
         case "stranded":
             return String(
                 localized: "mailbox.hold.trace.stranded",
-                defaultValue: "held: doorbell line still in the composer"
+                defaultValue: "held: c11's doorbell line was typed and has not been taken yet"
             )
         case "stranded_unrecovered":  // C11-748, `MailboxDoorbellRecovery.unrecoveredHold`
             return String(
                 localized: "mailbox.hold.trace.strandedUnrecovered",
-                defaultValue: "held: c11 pressed Return on its doorbell line and the agent never took it, so c11 has stopped trying; press Return in the panel or clear its composer"
+                defaultValue: "held: c11 could not get its doorbell line taken or cleared and has stopped trying; press Return in the panel or clear its composer"
             )
         case "headless_status":  // C11H-304, `MailboxHeadlessHold.notIdle`
             return String(

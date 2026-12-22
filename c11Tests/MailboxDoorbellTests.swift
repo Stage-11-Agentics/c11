@@ -3527,8 +3527,8 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
     }
 
     /// C11-748: a Return the agent never takes is pressed at most three times in a row. Then the hold has its
-    /// own name, keeps a look on the held series, and ends when the composer no longer holds the line, when
-    /// the clear is confirmed, or with a submitted ring.
+    /// own name and keeps a look on the held series. The count ends with a confirmed clear, a submitted ring
+    /// or a fresh ring, and never with a read of the screen.
     func testReturnsTheAgentNeverTakesStopAtTheLimitUnderANamedHold() {
         let t0 = Date(timeIntervalSince1970: 1_000)
         let epoch = "1000000|prompt"
@@ -3572,21 +3572,124 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(MailboxDoorbellSequence.look(later, composer: .matches, busyExhausted: false),
                        .decide(.skip(reason: Recovery.unrecoveredHold)))
 
-        // What ends it.
+        // No read of the screen starts the count again: one look that lands mid-redraw must not renew the
+        // three Returns. A read without the line ends only the belief that it is there.
         var read = ledger
-        MailboxDoorbellSequence.recordRead(pending: true, clearsHeadless: false, in: &read)
-        XCTAssertEqual(read.strandedReturnsNotTaken, 3, "a read that still shows the line changes nothing")
         MailboxDoorbellSequence.recordRead(pending: false, clearsHeadless: false, in: &read)
-        XCTAssertEqual(read.strandedReturnsNotTaken, 0, "the composer no longer holds the line")
         XCTAssertFalse(read.strandedPending)
+        XCTAssertEqual(read.strandedReturnsNotTaken, 3, "an empty read is not the end of the line")
+        MailboxDoorbellSequence.recordRead(pending: true, clearsHeadless: false, in: &read)
+        ledger = read
+        XCTAssertEqual(look(), .decide(.skip(reason: Recovery.unrecoveredHold)), "the line reads back: still no Return")
+
+        // What does: a confirmed clear, a submitted ring, or a fresh ring (typed only into an empty composer).
         var cleared = ledger
         Recovery.record(.recovered, in: &cleared)
         XCTAssertEqual(cleared.strandedReturnsNotTaken, 0)
         var submitted = ledger
         MailboxDoorbellSequence.coverAfterSubmit(ledger: &submitted, unread: ["a"])
         XCTAssertEqual(submitted.strandedReturnsNotTaken, 0)
-        ledger = read
-        XCTAssertEqual(look(), .submitStranded, "the line again, after the composer was seen without it")
+        var fresh = ledger
+        fresh.beginAttempt(at: t0.addingTimeInterval(400), epoch: "2000000|prompt")
+        XCTAssertEqual(fresh.strandedReturnsNotTaken, 0, "a new line is owed its own three Returns")
+        fresh.endAttempt()
+        fresh.strandedPending = true
+        ledger = fresh
+        XCTAssertEqual(look(), .submitStranded)
+    }
+
+    /// C11-748: after c11 pressed its clear key and no look confirmed the composer empty, the screen may still
+    /// show a line the agent has already dropped. No look presses Return on it (a Return into the emptied
+    /// composer would read as taken, and the mail as delivered); the hold is named, and it ends with a
+    /// confirmed clear, a submitted ring or a fresh ring.
+    func testAClearKeyNothingConfirmedBarsAnyLaterReturn() {
+        func input(_ ledger: MailboxDoorbell.Ledger) -> MailboxDoorbell.Input {
+            var input = MailboxDoorbell.Input()
+            input.unreadIds = ["a"]
+            input.rungThisEpoch = true
+            input.strandedPending = ledger.strandedPending
+            input.withheldLine = ledger.withheldLine
+            input.strandedReturns = ledger.strandedReturnsNotTaken
+            input.clearUnconfirmed = ledger.clearUnconfirmed
+            input.prompt = .draft
+            return input
+        }
+        for outcome in [Recovery.Outcome.kept(.clearUnconfirmed), .overtaken] {
+            var ledger = MailboxDoorbell.Ledger()
+            ledger.strandedPending = true
+            ledger.withheldLine = true
+            Recovery.record(outcome, in: &ledger)
+            XCTAssertTrue(ledger.clearUnconfirmed, "\(outcome)")
+            XCTAssertFalse(MailboxDoorbellSequence.submitsStranded(input(ledger), composer: .matches), "\(outcome)")
+            XCTAssertEqual(MailboxDoorbellSequence.look(input(ledger), composer: .matches, busyExhausted: false),
+                           .decide(.skip(reason: Recovery.unrecoveredHold)), "\(outcome)")
+            var again = ledger
+            again.beginAttempt(at: Date(timeIntervalSince1970: 2_000), epoch: "2|prompt")
+            XCTAssertFalse(again.clearUnconfirmed, "a fresh ring read the composer empty")
+            again = ledger
+            MailboxDoorbellSequence.coverAfterSubmit(ledger: &again, unread: ["a"])
+            XCTAssertFalse(again.clearUnconfirmed)
+            again = ledger
+            Recovery.record(.recovered, in: &again)
+            XCTAssertFalse(again.clearUnconfirmed)
+        }
+        // A recovery that pressed nothing leaves the line c11's to finish.
+        for stop in [Recovery.Stop.lineGone, .screenUnread, .otherWriter, .operatorInput, .limit, .harness, .dialog] {
+            var ledger = MailboxDoorbell.Ledger()
+            ledger.strandedPending = true
+            ledger.withheldLine = true
+            Recovery.record(.kept(stop), in: &ledger)
+            XCTAssertFalse(ledger.clearUnconfirmed, stop.rawValue)
+            XCTAssertEqual(MailboxDoorbellSequence.look(input(ledger), composer: .matches, busyExhausted: false),
+                           .submitStranded, stop.rawValue)
+        }
+    }
+
+    /// C11-748: the operator typed or clicked in the panel after c11's line went out. Their text may not be
+    /// drawn yet, so a read of exactly the line is not believed until the quiet window has passed since their
+    /// newest input, whether or not the panel still has focus. Stamps that have not moved since the line wait
+    /// for nothing.
+    func testOperatorInputSinceTheLineWaitsOutTheQuietWindowFocusedOrNot() {
+        typealias Stamps = MailboxDoorbell.Ledger.LineStamps
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let before = t0.addingTimeInterval(-600)
+        func settle(_ atLine: Stamps?, key: Date?, input: Date?, at: TimeInterval) -> TimeInterval? {
+            MailboxDoorbellSequence.operatorSettle(atLine: atLine, keyAt: key, inputAt: input, now: t0.addingTimeInterval(at))
+        }
+        let atLine = Stamps(keyAt: before, inputAt: nil)
+        XCTAssertNil(settle(atLine, key: before, input: nil, at: 0.5), "nothing since the line")
+        XCTAssertNil(settle(Stamps(keyAt: nil, inputAt: nil), key: nil, input: nil, at: 0.5), "never touched")
+        // A key 0.2 s after the line: 0.3 s old at the first look.
+        XCTAssertEqual(settle(atLine, key: t0.addingTimeInterval(0.2), input: nil, at: 0.5) ?? -1, 2.7, accuracy: 0.001)
+        // A click counts as a key does, and the newer stamp sets the clock.
+        XCTAssertEqual(settle(atLine, key: before, input: t0.addingTimeInterval(1), at: 2) ?? -1, 2, accuracy: 0.001)
+        XCTAssertNil(settle(atLine, key: t0.addingTimeInterval(0.2), input: nil, at: 3.2), "quiet for the whole window")
+        // A line c11 has no record of writing is held to the window from the newest stamp.
+        XCTAssertEqual(settle(nil, key: t0, input: nil, at: 1) ?? -1, 2, accuracy: 0.001)
+        XCTAssertNil(settle(nil, key: before, input: nil, at: 0), "their last input is long past")
+        XCTAssertNil(settle(nil, key: nil, input: nil, at: 0))
+
+        // At the look, focus does not come into it: the Return waits, as a defer that looks again.
+        var input = MailboxDoorbell.Input()
+        input.unreadIds = ["a"]
+        input.prompt = .draft
+        input.rungThisEpoch = true
+        input.strandedPending = true
+        input.withheldLine = true
+        input.operatorSettle = 2.7
+        for focused in [false, true] {
+            input.focused = focused
+            XCTAssertFalse(MailboxDoorbellSequence.submitsStranded(input, composer: .matches), "focused \(focused)")
+            XCTAssertEqual(MailboxDoorbellSequence.look(input, composer: .matches, busyExhausted: false),
+                           .decide(.deferRing(after: 2.7)), "focused \(focused)")
+        }
+        input.operatorSettle = nil
+        XCTAssertEqual(MailboxDoorbellSequence.look(input, composer: .matches, busyExhausted: false), .submitStranded)
+        // The stamps are taken with the line and dropped with a submitted ring.
+        var ledger = MailboxDoorbell.Ledger()
+        ledger.lineStamps = atLine
+        MailboxDoorbellSequence.coverAfterSubmit(ledger: &ledger, unread: ["a"])
+        XCTAssertNil(ledger.lineStamps)
     }
 
     /// C11-748: no Return while another writer's input may follow c11's line undrawn. Until the count of other
@@ -4217,7 +4320,9 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
 // C11-748: a doorbell line whose Return was withheld recovers. Each case runs a local Claude seat through the real
 // hook mapping, the journal reducer and Workspace's own looks: the ring is ended as the one that stranded a line
 // for 139 minutes ended (its line out, its Return withheld by a check that never saw the line), and everything
-// after that is the production path, with the screen and the Return seamed.
+// after that is the production path up to the point where a look asks for the Return. These seats have no
+// terminal to write to, so `returns` counts Returns asked for; the Return's own write is proven on a seat with
+// a writer (`HCHeadlessDoorbellWireTests`) and in a guest.
 @MainActor
 final class MailboxStrandedLineTests: XCTestCase {
     private let key = HCTerminalKey(owningCoreID: "local-core", localAddress: "t48")
@@ -4251,11 +4356,17 @@ final class MailboxStrandedLineTests: XCTestCase {
         func draws(_ text: String) { composer = text; screen = .draft }
     }
 
-    /// A focused local Claude seat idle at its prompt after one turn, with its looks running a thousand times
-    /// faster than the clock.
-    private func idleClaudeSeat() throws -> Seat {
+    /// A local Claude seat idle at its prompt after one turn, with its looks running a thousand times faster
+    /// than the clock. `focused` false puts the seat in a second panel the operator is not looking at.
+    private func idleClaudeSeat(focused: Bool = true) throws -> Seat {
         let workspace = Workspace()
-        let panel = try XCTUnwrap(workspace.focusedPanelId)
+        let panel: UUID
+        if focused {
+            panel = try XCTUnwrap(workspace.focusedPanelId)
+        } else {
+            let pane = try XCTUnwrap(workspace.bonsplitController.allPaneIds.first)
+            panel = try XCTUnwrap(workspace.newTerminalSurface(inPane: pane, focus: false)).id
+        }
         let seat = Seat(workspace: workspace, panel: panel)
         _ = try PanelMetadataStore.shared.setMetadata(workspaceId: workspace.id, surfaceId: panel,
             partial: ["mailbox.delivery": "stdin"], mode: .merge, source: .explicit)
@@ -4287,7 +4398,7 @@ final class MailboxStrandedLineTests: XCTestCase {
         try hook(seat, "prompt-submit", prompt: "p1")
         try hook(seat, "stop", prompt: "p1")
         XCTAssertEqual(workspace.mailboxDoorbellGateState(surfaceId: panel)?.promptGate, .open, "idle at its prompt")
-        XCTAssertEqual(workspace.focusedPanelId, panel)
+        XCTAssertEqual(workspace.focusedPanelId == panel, focused)
         return seat
     }
 
@@ -4316,6 +4427,10 @@ final class MailboxStrandedLineTests: XCTestCase {
                                                        recipientName: "worker", block: "<c11-msg/>")
     }
 
+    private func terminal(_ seat: Seat) throws -> TerminalPanel {
+        try XCTUnwrap(seat.workspace.panels[seat.panel] as? TerminalPanel)
+    }
+
     private func until(_ what: String, seconds: Double = 4, _ done: @MainActor () -> Bool,
                        file: StaticString = #filePath, line: UInt = #line) async {
         let deadline = Date().addingTimeInterval(seconds)
@@ -4336,7 +4451,7 @@ final class MailboxStrandedLineTests: XCTestCase {
     /// The ticket's sequence: the line typed, its Return cut, the agent idle, and the line drawn only after
     /// c11 stopped looking for it. The looks keep coming on the held series, and the first one that reads
     /// exactly the line asks for its Return.
-    func testALineDrawnLateGetsItsReturnFromTheNextLook() async throws {
+    func testALineDrawnLateIsAskedItsReturnByTheNextLook() async throws {
         let seat = try idleClaudeSeat()
         defer { withExtendedLifetime(seat.workspace) {} }
         ringWhoseLineWasNotSeen(seat)
@@ -4354,9 +4469,9 @@ final class MailboxStrandedLineTests: XCTestCase {
                                  "every look came on the held series, none parked behind once-per-idle: \(seat.rechecks)")
     }
 
-    /// A line the agent had already drawn when the check gave up gets its Return from the first look, half a
+    /// A line the agent had already drawn when the check gave up is asked its Return by the first look, half a
     /// second later.
-    func testALineAlreadyDrawnGetsItsReturnFromTheFirstLook() async throws {
+    func testALineAlreadyDrawnIsAskedItsReturnByTheFirstLook() async throws {
         let seat = try idleClaudeSeat()
         defer { withExtendedLifetime(seat.workspace) {} }
         seat.rechecks = []
@@ -4368,7 +4483,7 @@ final class MailboxStrandedLineTests: XCTestCase {
     }
 
     /// Anything the operator typed onto the line makes the composer theirs: no look asks for a Return.
-    func testALinePlusOperatorTextGetsNoReturn() async throws {
+    func testALinePlusOperatorTextIsNeverAskedAReturn() async throws {
         let seat = try idleClaudeSeat()
         defer { withExtendedLifetime(seat.workspace) {} }
         ringWhoseLineWasNotSeen(seat)
@@ -4391,8 +4506,7 @@ final class MailboxStrandedLineTests: XCTestCase {
         defer { withExtendedLifetime(typing.workspace) {} }
         mail(typing, "01MSTRANDEDQUIET0000000001")
         typing.draws(MailboxDoorbell.text)
-        let terminal = try XCTUnwrap(typing.workspace.panels[typing.panel] as? TerminalPanel)
-        terminal.surface.lastOperatorKeyAt = Date()
+        try terminal(typing).surface.lastOperatorKeyAt = Date()
         typing.workspace.endMailboxDoorbellRingUnseenForTesting(surfaceId: typing.panel)
         await until("the look waited out the operator") { typing.wait == "operator_active" }
         XCTAssertEqual(typing.returns, 0, "no Return inside the quiet window")
@@ -4407,6 +4521,30 @@ final class MailboxStrandedLineTests: XCTestCase {
         await until("and looked again on the held series") { asked.reads >= before + 2 }
         XCTAssertEqual(asked.returns, 0, "no Return under a dialog")
         XCTAssertEqual(asked.wait, "dialog")
+    }
+
+    /// The operator typed in the panel after c11's line went out, then clicked away. The agent has drawn the
+    /// line and not yet their keys. The panel is no longer focused, so only the stamps taken with the line can
+    /// say so: the Return waits out their quiet window.
+    func testOperatorKeysAfterTheLineHoldTheReturnInAPanelThatLostFocus() async throws {
+        let seat = try idleClaudeSeat(focused: false)
+        defer { withExtendedLifetime(seat.workspace) {} }
+        ringWhoseLineWasNotSeen(seat)
+        XCTAssertNotNil(seat.ledger.lineStamps, "the operator's stamps were taken with the line")
+        try terminal(seat).surface.lastOperatorKeyAt = Date()
+        seat.draws(MailboxDoorbell.text)
+        await until("the look waited out the operator") { seat.wait == "operator_active" }
+        let before = seat.rechecks.count
+        await until("and looked again") { seat.rechecks.count >= before + 2 }
+        XCTAssertEqual(seat.returns, 0, "no Return while their keys may be undrawn")
+
+        // The same seat with nothing from the operator since the line is asked its Return at once.
+        let untouched = try idleClaudeSeat(focused: false)
+        defer { withExtendedLifetime(untouched.workspace) {} }
+        try terminal(untouched).surface.lastOperatorKeyAt = Date()
+        ringWhoseLineWasNotSeen(untouched)
+        untouched.draws(MailboxDoorbell.text)
+        await until("a look asked for the Return") { untouched.returns >= 1 }
     }
 
     /// Another writer's input went to the panel after c11's line. Its text may not be drawn yet, so a read of

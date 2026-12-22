@@ -4194,8 +4194,8 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
 
     /// C11-748: the agent keeps c11's line in its composer and never takes a Return (no turn ever starts). The
     /// held looks press Return on the line three times, each one written, and then stop: the hold is named
-    /// `stranded_unrecovered` on the row and in what `fleet` reads, later looks only read, and a composer that
-    /// no longer holds the line ends it.
+    /// `stranded_unrecovered` on the row and in what `fleet` reads, and later looks only read, including after
+    /// a look that found the composer without the line.
     func testALineTheAgentNeverTakesGetsThreeReturnsThenANamedHold() async throws {
         let rig = try await rig()
         defer { withExtendedLifetime(rig.workspace) {} }
@@ -4224,11 +4224,13 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
         let looks = rig.rechecks.count
         await until("two more looks came and went", seconds: 4) { rig.rechecks.count >= looks + 2 }
         XCTAssertEqual(rig.writer.received.count, line.count + 1 + limit, "no fourth Return")
-        // The composer no longer holds the line: the hold ends, and the count starts again.
+        // The composer no longer holds the line: the hold on it ends. The count stays until a fresh ring, so a
+        // look that only happened to land mid-redraw cannot renew the Returns.
         rig.extra = ""
         await until("a look read the composer without the line", seconds: 4) {
-            rig.ledger.strandedReturnsNotTaken == 0 && !rig.ledger.strandedPending
+            !rig.ledger.strandedPending && rig.ledger.headlessStrandedEpoch == nil
         }
+        XCTAssertEqual(rig.ledger.strandedReturnsNotTaken, limit, "no read of the screen starts the count again")
         XCTAssertEqual(rig.writer.received.count, line.count + 1 + limit, "nothing typed by the look that ended it")
     }
 

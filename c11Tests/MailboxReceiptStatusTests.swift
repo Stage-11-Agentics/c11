@@ -151,8 +151,9 @@ final class MailboxReceiptStatusTests: XCTestCase {
                      "a cleared line is not a hold")
     }
 
-    /// C11-748: once c11 has pressed Return on its own doorbell line and the agent never took it, it stops, and
-    /// the hold says so by name in `mailbox status`, in the trace and in fleet's `mailbox_unread.reason`.
+    /// C11-748: once c11 has stopped acting on its own doorbell line (three Returns the agent never took, or a
+    /// clear it could not confirm), the hold says so by name in `mailbox status`, in the trace and in fleet's
+    /// `mailbox_unread.reason`.
     func testAStrandedLineC11GaveUpOnIsHeldByName() throws {
         let zone = TimeZone(identifier: "America/Los_Angeles")!
         let now = Date()
@@ -169,7 +170,7 @@ final class MailboxReceiptStatusTests: XCTestCase {
         let report = try status(id)
         XCTAssertEqual(report.recipients.first?.delivery, .held)
         XCTAssertEqual(report.recipients.first?.deliveryReason, "stranded_unrecovered")
-        let sentence = "held: c11 pressed Return on its doorbell line and the agent never took it, so c11 has stopped trying; press Return in the panel or clear its composer"
+        let sentence = "held: c11 could not get its doorbell line taken or cleared and has stopped trying; press Return in the panel or clear its composer"
         let text = report.humanText(now: now, timeZone: zone)
         XCTAssertTrue(text.contains("delivered  no, " + sentence), text)
         let json = try XCTUnwrap((report.jsonObject(timeZone: zone, now: now)["recipients"] as? [[String: Any]])?.first)

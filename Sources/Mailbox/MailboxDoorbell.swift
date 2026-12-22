@@ -95,6 +95,13 @@ enum MailboxDoorbell {
         var othersUnsettled: Bool = false
         /// C11-748: how long ago this idle period's ring started. Nil when it was not rung.
         var sinceRing: TimeInterval? = nil
+        /// C11-748: what is left of the quiet window when the operator has touched the panel since c11's line
+        /// went out (`MailboxDoorbellSequence.operatorSettle`). Unlike the ring's own quiet window it does not
+        /// ask whether the panel is focused: keys typed before the operator clicked away may not be drawn yet.
+        var operatorSettle: TimeInterval? = nil
+        /// C11-748: c11 pressed its clear key on this line and could not confirm the clear
+        /// (`Ledger.clearUnconfirmed`). No Return is pressed on it.
+        var clearUnconfirmed: Bool = false
         /// C11-712: no report says where the agent's turn is (`MailboxStdinBuffer.PromptGate.unknown`): no
         /// at-prompt edge, no journal turn, and any working edge has decayed. An empty composer is not
         /// enough then, because a working Claude Code or Codex shows one too. Set by the gate's reader.
@@ -141,8 +148,24 @@ enum MailboxDoorbell {
         var withheldLine = false
         /// C11-748: Returns pressed in a row on a line already in the composer that the agent did not take. At
         /// `MailboxDoorbellRecovery.returnLimit` no more are pressed (`MailboxDoorbellRecovery.unrecoveredHold`).
-        /// A submitted ring, a confirmed clear, or a read of a composer without the line starts it again.
+        /// It starts again with a submitted ring, a confirmed clear, or a fresh ring (which types only into a
+        /// composer it has read empty). No read of the screen starts it again: one look that lands mid-redraw
+        /// would otherwise renew the three Returns for good.
         var strandedReturnsNotTaken = 0
+        /// C11-748: c11 pressed its clear key on the line and no look confirmed the composer empty (the clear
+        /// is unconfirmed, or someone typed after it). The screen may still show a line the agent has already
+        /// dropped, so no look presses Return on it: a Return into the emptied composer would read as taken.
+        /// The hold is `MailboxDoorbellRecovery.unrecoveredHold` while the composer still reads as the line.
+        /// It ends as the count above does.
+        var clearUnconfirmed = false
+        /// C11-748: the operator's key and input stamps as they stood before c11's line went out. Nil when this
+        /// c11 has no record of the line's write.
+        var lineStamps: LineStamps?
+
+        struct LineStamps: Equatable {
+            var keyAt: Date?
+            var inputAt: Date?
+        }
         /// C11-748: other writers' input as counted when c11's line went out, or when a look last saw the count
         /// move (`MailboxDoorbellSequence.othersSettle`).
         var othersNote: OthersNote?
@@ -176,6 +199,10 @@ enum MailboxDoorbell {
             rungAt = now
             attempts.append(now)
             attempts.removeAll { now.timeIntervalSince($0) >= MailboxDoorbell.rateWindow }
+            // C11-748: a fresh ring types only into a composer it has read empty, so what is counted against
+            // an older line ends here.
+            strandedReturnsNotTaken = 0
+            clearUnconfirmed = false
         }
 
         mutating func endAttempt() {
@@ -467,7 +494,9 @@ enum MailboxDoorbellSequence {
         ledger.withheldRecoveries = 0
         ledger.withheldLine = false
         ledger.strandedReturnsNotTaken = 0
+        ledger.clearUnconfirmed = false
         ledger.othersNote = nil
+        ledger.lineStamps = nil
     }
 
     /// Nothing still unread ends the series. The next envelope must not
@@ -730,10 +759,12 @@ enum MailboxDoorbellSequence {
     ///
     /// C11-748: a line whose Return c11's own check withheld qualifies like any other. That check said no to one
     /// moment; this look is a new one, and it reads c11's own line, whole, at an idle prompt. The Return is not
-    /// pressed while another writer's input may be in the composer undrawn (`othersUnsettled`), or once
-    /// `MailboxDoorbellRecovery.returnLimit` Returns in a row went untaken.
+    /// pressed while anyone else's input may be in the composer undrawn (the operator's, `operatorSettle`, or
+    /// another writer's, `othersUnsettled`), after a clear key c11 could not confirm (`clearUnconfirmed`), or
+    /// once `MailboxDoorbellRecovery.returnLimit` Returns in a row went untaken.
     static func submitsStranded(_ input: MailboxDoorbell.Input, composer: FeedAnswerComposerCheck?) -> Bool {
-        guard !input.nativeRoute, composer == .matches, !input.othersUnsettled,
+        guard !input.nativeRoute, composer == .matches, !input.othersUnsettled, input.operatorSettle == nil,
+              !input.clearUnconfirmed,
               input.strandedReturns < MailboxDoorbellRecovery.returnLimit else { return false }
         return MailboxDoorbell.decide(strandedProbe(input)) == .ring
     }
@@ -771,7 +802,9 @@ enum MailboxDoorbellSequence {
             var checks = strandedProbe(input)
             checks.headlessStranded = false
             if MailboxDoorbell.decide(checks) == .ring {
-                let spent = input.strandedReturns >= MailboxDoorbellRecovery.returnLimit
+                // The operator touched the panel after the line went out: their quiet window, focused or not.
+                if let wait = input.operatorSettle { return .decide(.deferRing(after: wait)) }
+                let spent = input.clearUnconfirmed || input.strandedReturns >= MailboxDoorbellRecovery.returnLimit
                 return .decide(.skip(reason: spent ? MailboxDoorbellRecovery.unrecoveredHold : "stranded"))
             }
         }
@@ -808,11 +841,25 @@ enum MailboxDoorbellSequence {
         return (note, now.timeIntervalSince(movedAt) < MailboxDoorbell.quietWindow)
     }
 
-    /// C11-748: the ledger after one read of the composer. A read without the line ends the stranded belief
-    /// and starts the count of untaken Returns again; a headless read that does so ends that hold too.
+    /// C11-748: what is left of the quiet window before a Return may go to c11's line, when the operator may
+    /// have typed after it. `atLine` is the operator's stamps as they stood before the line went out; `keyAt`
+    /// and `inputAt` are those stamps now. Unchanged stamps mean the operator has put nothing in since the
+    /// line, and nothing waits. Changed stamps, or a line this c11 has no record of writing, wait out
+    /// `MailboxDoorbell.quietWindow` from the newest stamp, whether or not the panel is focused: text typed just
+    /// before the operator clicked away is as undrawn as text typed in a focused panel.
+    static func operatorSettle(atLine: MailboxDoorbell.Ledger.LineStamps?, keyAt: Date?, inputAt: Date?,
+                               now: Date) -> TimeInterval? {
+        if let atLine, atLine.keyAt == keyAt, atLine.inputAt == inputAt { return nil }
+        guard let age = operatorKeyAge(keyAt: keyAt, inputAt: inputAt, now: now) else { return nil }
+        guard age < MailboxDoorbell.quietWindow else { return nil }
+        return age >= 0 ? MailboxDoorbell.quietWindow - age : MailboxDoorbell.quietWindow
+    }
+
+    /// C11-748: the ledger after one read of the composer. A read without the line ends the stranded belief; a
+    /// headless read that does so ends that hold too. The count of untaken Returns is not a belief about the
+    /// screen and no read changes it.
     static func recordRead(pending: Bool, clearsHeadless: Bool, in ledger: inout MailboxDoorbell.Ledger) {
         ledger.strandedPending = pending
-        if !pending { ledger.strandedReturnsNotTaken = 0 }
         if clearsHeadless { ledger.headlessStrandedEpoch = nil }
     }
 
@@ -1257,6 +1304,15 @@ enum MailboxDoorbellRing {
     }
 }
 
+/// C11-748: what one look read beside c11's own line, whole, in the composer: other writers' writes to the panel
+/// so far (nil when c11 cannot count for it) and the operator's key and input stamps. The Return that look asks
+/// for is written only while all three still stand.
+struct MailboxStrandedLineLook: Equatable {
+    var othersCount: UInt64?
+    var operatorKeyAt: Date?
+    var operatorInputAt: Date?
+}
+
 /// C11-710, C11-713: what c11 does when the check before its own doorbell's Return says no.
 ///
 /// The doorbell writes its line and its Return as two writes, with that check between them. A no leaves the
@@ -1283,8 +1339,9 @@ enum MailboxDoorbellRecovery {
     /// C11-748: Returns in a row on a line already in the composer that the agent does not take, before c11
     /// stops pressing.
     static let returnLimit = 3
-    /// C11-748: the hold once `returnLimit` Returns went untaken. The line is still c11's own and still in the
-    /// composer; c11 presses nothing more and says so by this name.
+    /// C11-748: the hold once c11 has stopped acting on its own line: `returnLimit` Returns went untaken, or a
+    /// clear key could not be confirmed. The composer still reads as the line; c11 presses nothing more and
+    /// says so by this name.
     static let unrecoveredHold = "stranded_unrecovered"
     /// C11-748: how long after a ring the looks keep waiting for a line the agent has not drawn.
     static let lineWait: TimeInterval = 60
@@ -1370,11 +1427,11 @@ enum MailboxDoorbellRecovery {
         case recovered
         /// The clear key went out and someone else's input followed it: text that is not c11's line appeared,
         /// or another writer's send was written, is being written or is waiting for the port. c11 types
-        /// nothing more. The line stays marked (`Ledger.withheldLine`), so no look presses Return on whatever
-        /// is left of it.
+        /// nothing more, and no look presses Return on whatever is left of the line (`Ledger.clearUnconfirmed`).
         case overtaken
         /// The line was left as it is: nothing was typed, or the clear key went out and the line is still
-        /// there or cannot be read (`clearUnconfirmed`). It holds the mail as a draft does.
+        /// there or cannot be read (`clearUnconfirmed`). With nothing typed it is c11's stranded line, read by
+        /// the looks that follow; after an unconfirmed key no look presses Return on it.
         case kept(Stop)
     }
 
@@ -1420,16 +1477,21 @@ enum MailboxDoorbellRecovery {
     }
 
     /// The ledger after one recovery. A recovery that pressed the clear key counts toward the limit whatever
-    /// came next. Only a confirmed clear ends the stranded belief and the mark.
+    /// came next. Only a confirmed clear ends the stranded belief and the mark; a key nothing confirmed bars
+    /// any later Return on that line (C11-748).
     static func record(_ outcome: Outcome, in ledger: inout MailboxDoorbell.Ledger) {
         switch outcome {
         case .recovered:
             ledger.strandedPending = false
             ledger.withheldLine = false
             ledger.strandedReturnsNotTaken = 0
+            ledger.clearUnconfirmed = false
             ledger.withheldRecoveries += 1
         case .overtaken, .kept(.clearUnconfirmed):
             ledger.withheldRecoveries += 1
+            // C11-748: the key went out and nothing confirmed it. The screen may still show a line the agent
+            // has dropped, so no Return follows it.
+            ledger.clearUnconfirmed = true
         case .kept:
             break
         }

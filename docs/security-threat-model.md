@@ -1158,8 +1158,9 @@ panel ref outright, so a malformed ref can no longer route such a write
 to the operator-focused panel.
 
 Password mode reads its secret from (in order):
-1. `C11_SOCKET_PASSWORD` environment variable
-   (`SocketControlSettings.swift:301`).
+1. `C11_SOCKET_PASSWORD` environment variable, or its legacy twin
+   `CMUX_SOCKET_PASSWORD` when that one is not set
+   (`SocketControlSettings.swift:86`, `:301`; `c11Env`).
 2. The file `~/Library/Application Support/c11/socket-control-password`.
 
 c11 neither reads nor deletes the legacy cmux Keychain item and does not
@@ -1340,7 +1341,7 @@ Changes to what reaches the socket and agents in 1.0:
   in front of an agent. The typed doorbell is withheld while the operator
   has a draft in the target panel; a native route never reads or edits the
   composer and is not held by a draft
-  (`Sources/Mailbox/MailboxDoorbell.swift:262-263`).
+  (`Sources/Mailbox/MailboxDoorbell.swift:323-324`).
 - `c11 send` reads the panel's prompt state first and refuses to type
   into an operator draft or a Claude question or plan chooser it finds
   there unless `--allow-unguarded` is passed;
@@ -1431,16 +1432,20 @@ Changes in 2.0.2 to 2.0.4:
   panel (see "Changes in 2.0.5" below).
   The default only makes a panel eligible: every ring check still applies
   (the agent holds the terminal's foreground, and for the typed line no
-  operator draft, holds, the rate cap), and the doorbell still
-  types only its fixed
-  invitation line. `get-metadata` and `fleet` report the effective value
+  operator draft, no dialog, no operator key or click in the focused
+  panel in the last 3 seconds, the other holds, the rate cap), and the
+  doorbell still types only its fixed invitation line. A raised flag is
+  not one of those holds (2.0.7, C11-742): a panel is rung with its flag
+  up, whoever raised it, and the ring does not lower the flag.
+  `get-metadata` and `fleet` report the effective value
   and whether the panel set it.
 - c11 may clear its own doorbell line, or press Return on it at a later
   look (2.0.4, C11-710; C11-713, C11-722; C11-748).
   The doorbell writes its line and its Return as two writes with a check
   between them. When that check withholds the Return, nothing is cut and
-  nothing is paused. When the check said no for a reason, c11 may press
-  Control-U to clear the line. It does so only in a Claude Code or
+  nothing is paused. Unless the check only never saw the line, c11 may
+  press Control-U to clear it: after a definite no from the check, or
+  when the panel's input refused the Return. It does so only in a Claude Code or
   Codex composer, at most three times in a row, and only while a fresh
   screen shows exactly that line, the panel and terminal are unchanged, an
   agent still holds the foreground, the operator has pressed no key,
@@ -1454,7 +1459,8 @@ Changes in 2.0.2 to 2.0.4:
   A line that stays in the composer, or that the agent draws only after
   the check gave up on seeing it, is c11's own stranded line. A later
   look may press Return on it, only while a fresh screen shows exactly
-  that line and nothing else, the agent holds the foreground at an idle
+  that line and nothing else (the test is the text: the same line typed
+  by anyone else is taken for c11's), the agent holds the foreground at an idle
   prompt with no dialog up, and the operator has left no unsent text-box
   text. Nobody else's input may sit in the composer undrawn. c11 records
   the operator's key and click stamps and its count of other writers'
@@ -1462,13 +1468,20 @@ Changes in 2.0.2 to 2.0.4:
   writes the line; if either has moved since, 3 seconds
   must have passed since the newest of them, whether or not the panel
   has focus, and no other writer's input may be being written or
-  waiting. The Return's own write checks the screen, the stamps and the
-  count again, as that look read them, before its byte. A composer that
+  waiting. A terminal with no hc session has no such count: the
+  operator's stamps and the exact-line read are its checks. The Return's
+  own write checks the screen, the stamps and the
+  count again, as that look read them, before its byte. In a panel with
+  no screen the composer is read just before that write, and the write
+  checks the stamps and the count. A composer that
   holds anything beyond the line is the operator's: c11 neither submits
   nor clears it. At most three such Returns in a row may go untaken, and
   no Return follows a Control-U that c11 pressed and could not confirm;
   c11 then presses nothing more and the hold is named
-  `stranded_unrecovered`. Input that reaches the terminal without a key
+  `stranded_unrecovered`. One Return is not counted: in a panel with no
+  screen, a Return whose write ended uncertain. That write pauses the
+  panel's input, and c11 presses nothing there until the operator
+  retries input. Input that reaches the terminal without a key
   or click stamp (text inserted by an input method outside a key event)
   is not covered by the stamps; the exact-line read is the only check
   on it, as it is for the ring itself.
@@ -1622,13 +1635,16 @@ Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store an
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)
 CLI/ClaudeMailboxCommand.swift                         (c11 grok-mailbox sidecar)
 Sources/Mailbox/MailboxPanelResolver.swift:308-382     (MailboxDeliveryPolicy: mail on by default)
-Sources/Mailbox/MailboxDoorbell.swift:1077-1177        (MailboxDoorbellRing: the line, the checks, the Return alone)
-Sources/Mailbox/MailboxDoorbell.swift:1194-1371        (MailboxDoorbellRecovery: clearing c11's own line)
-Sources/Workspace.swift:10322-10370                    (recovery: look, other writers, Control-U, look)
+Sources/Mailbox/MailboxDoorbell.swift:1225-1325        (MailboxDoorbellRing: the line, the checks, the Return alone)
+Sources/Mailbox/MailboxDoorbell.swift:1356-1558        (MailboxDoorbellRecovery: clearing c11's own line)
+Sources/Mailbox/MailboxDoorbell.swift:760-776          (submitsStranded: when a later look presses Return)
+Sources/Mailbox/MailboxDoorbell.swift:294-343          (decide: the ring's checks; no flag check)
+Sources/Workspace.swift:10534-10582                    (recovery: look, other writers, Control-U, look)
+Sources/Workspace.swift:8856-8866,8914-8940            (stranded look: operator stamps and other writers' count)
 Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
 Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)
-Sources/Mailbox/MailboxLayout.swift:448-604            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
+Sources/Mailbox/MailboxLayout.swift:453-609            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
 Sources/Journal/JournalStorageLayout.swift:44-83       (adoption link resolved; other links refused)
 Sources/PanelMetadataStore.swift:1511-1524             (one address per workspace: the newest claim holds it)
 Sources/PanelMetadataStore.swift:1543-1633             (the five mailbox identity keys: taken off a panel, given back)
@@ -2098,7 +2114,7 @@ Sources/WorkspacePlanCapture.swift:264-276             (plans drop a linked mach
 Sources/SocketHandlers/ShowHandlers.swift:108-125      (show.open load reply)
 Sources/SocketHandlers/ShowHandlers.swift:201-245      (relayed-read filter)
 Sources/Relay/C11RelayHC.swift:130                     (every relayed v2 reply passes the filter)
-Sources/TerminalController.swift:8989-8995             (v1 browser verbs refuse a linked machine's viewer)
+Sources/TerminalController.swift:8991-8997             (v1 browser verbs refuse a linked machine's viewer)
 Sources/MarkdownAssetPolicy.swift:182                  (link scheme read from its text)
 ```
 

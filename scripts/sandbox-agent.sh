@@ -295,7 +295,10 @@ if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -r "$f" ]; then
   CLAUDE_CODE_OAUTH_TOKEN="$(cat "$f")"
   export CLAUDE_CODE_OAUTH_TOKEN
 fi
-exec /usr/local/libexec/c11-sandbox/claude/claude "$@"
+real=/usr/local/libexec/c11-sandbox/claude/claude
+# A Claude Code that is the main executable of a signed bundle only runs inside that bundle.
+[ -x "$real" ] || real=/usr/local/libexec/c11-sandbox/claude/claude.app/Contents/MacOS/claude
+exec "$real" "$@"
 SH
 cat > "$tmp/grok-auth" <<'SH'
 #!/bin/sh
@@ -605,6 +608,11 @@ for k in \$bases; do
   elif [[ "\$k" == codex && -d "\${b:h:h}/codex-resources" ]]; then
     # The Homebrew cask keeps resources beside bin/; ship the whole version directory.
     COPYFILE_DISABLE=1 /usr/bin/tar -C "\${b:h:h:h}" -s ",^\${b:h:h:t},codex," -cf - "\${b:h:h:t}" | guest_receive_tar "\$ip" "/Users/\$guest_user/\$inc"
+  elif [[ "\$k" == claude && "\$b" == *.app/Contents/MacOS/claude ]]; then
+    # The binary is the main executable of a signed bundle; alone, macOS kills it at launch.
+    # Ship the bundle whole. The shim runs the binary inside it.
+    app="\${b:h:h:h}"
+    COPYFILE_DISABLE=1 /usr/bin/tar -C "\${app:h}" -s ",^\${app:t},claude/claude.app," -cf - "\${app:t}" | guest_receive_tar "\$ip" "/Users/\$guest_user/\$inc"
   else
     # One binary. Its place in the guest matches the link the installer makes.
     case "\$k" in

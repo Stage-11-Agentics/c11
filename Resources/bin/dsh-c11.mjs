@@ -108,10 +108,11 @@ function readLaunch() {
   if (state.launch) return state.launch
   const env = process.env
   state.launch = {
-    session: env.C11_DSH_SESSION || null, model: env.C11_DSH_MODEL || null, prompt: env.C11_AGENT_PROMPT || null,
+    session: env.C11_DSH_SESSION || null, newSession: env.C11_DSH_NEW_SESSION || null, model: env.C11_DSH_MODEL || null, prompt: env.C11_AGENT_PROMPT || null,
   }
   // Read once, then removed: a dsh the agent starts from its own shell must not inherit them.
   delete env.C11_DSH_SESSION
+  delete env.C11_DSH_NEW_SESSION
   delete env.C11_DSH_MODEL
   delete env.C11_AGENT_PROMPT
   return state.launch
@@ -596,7 +597,9 @@ function start(ctx) {
       }
     }
     const resumed = agent !== null
-    if (!agent) agent = await reopen((await controller.create({ cwd: process.cwd() })).sessionId)
+    // The wrapper picks a new session's id, because this server's folder is named by it.
+    const chosen = !wanted && launch.newSession ? { sessionId: launch.newSession } : {}
+    if (!agent) agent = await reopen((await controller.create({ cwd: process.cwd(), ...chosen })).sessionId)
     if (stopped) return
     if (launch.model && !resumed) {
       // On the session's agent, not the controller: the controller would also save it as the

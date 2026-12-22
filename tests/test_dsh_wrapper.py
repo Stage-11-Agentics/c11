@@ -68,6 +68,8 @@ class DshWrapper(unittest.TestCase):
         self.addCleanup(self.sock.close)
         self.sock.bind(str(self.tmp / "s"))
         self.runs = self.tmp / "c11" / "dsh"
+        self.storage = (self.home / "Library/Application Support/c11/runtime/dsh" if sys.platform == "darwin"
+                        else self.home / ".local/state/c11/runtime/dsh")
 
     def launch(self, *argv: str, **env: str) -> dict:
         """Runs `dsh argv` with all three streams on a terminal; returns what the real dsh saw."""
@@ -124,7 +126,7 @@ class DshWrapper(unittest.TestCase):
             time.sleep(0.05)
         self.assertIn("set-agent --type dsh", (self.tmp / "c11.log").read_text())
         self.assertIn(f"conversation claim --kind dsh --cwd {self.home}", (self.tmp / "c11.log").read_text())
-        self.assertEqual(list(self.home.iterdir()), [], "nothing is written to the home folder")
+        self.assertFalse((self.home / ".dsh").exists(), "nothing is written to the dsh home")
 
     def test_everything_else_runs_unchanged(self) -> None:
         cases = [
@@ -139,6 +141,37 @@ class DshWrapper(unittest.TestCase):
                 self.assertTrue(seen["stderr_tty"])
                 self.assertNotIn("C11_AGENT_INTERACTIVE_PID", seen["env"])
         self.assertFalse(self.runs.exists())
+
+    def test_a_server_on_its_own_port_gets_a_folder_that_follows_its_session(self) -> None:
+        dsh_home = self.home / "dsh [home]"  # glob characters must not hide a stored session
+        env = self.launch("web", "--port", "0", DSH_HOME=str(dsh_home))["env"]
+        session = env["C11_DSH_NEW_SESSION"]
+        self.assertRegex(session, r"^session-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+        self.assertEqual(env["C11_DSH_STORAGE_ROOT"], str(self.storage / session))
+        self.assertEqual((self.storage / session).stat().st_mode & 0o777, 0o700)
+        # dsh stored the session, then the panel was closed and the session resumed elsewhere.
+        (dsh_home / "sessions/--work--" / session).mkdir(parents=True)
+        (self.storage / session / "schedule.json").write_text("{}")
+        resumed = self.launch("web", "--port=0", C11_DSH_SESSION=session, DSH_HOME=str(dsh_home))["env"]
+        self.assertEqual(resumed["C11_DSH_STORAGE_ROOT"], env["C11_DSH_STORAGE_ROOT"])
+        self.assertNotIn("C11_DSH_NEW_SESSION", resumed)
+        # A later launch clears the folder of a session nobody can resume, and no other.
+        unsaid, last = (self.launch("web", "--port", "0", DSH_HOME=str(dsh_home))["env"]["C11_DSH_NEW_SESSION"] for _ in range(2))
+        self.assertEqual({p.name for p in self.storage.iterdir()}, {session, last})
+        self.assertNotEqual(unsaid, last)
+        self.assertTrue((self.storage / session / "schedule.json").exists())
+
+    def test_a_server_on_a_fixed_port_keeps_the_shared_folder(self) -> None:
+        for argv in (["web"], ["web", "--port", "3080"]):
+            env = self.launch(*argv, C11_DSH_STORAGE_ROOT="/stale")["env"]
+            self.assertNotIn("C11_DSH_STORAGE_ROOT", env)
+            self.assertNotIn("C11_DSH_NEW_SESSION", env)
+        self.assertFalse(self.storage.exists())
+
+    def test_a_session_id_never_becomes_a_path(self) -> None:
+        env = self.launch("web", "--port", "0", C11_DSH_SESSION="session-../../escape")["env"]
+        self.assertNotIn("C11_DSH_STORAGE_ROOT", env)
+        self.assertFalse(self.storage.exists())
 
     def test_another_program_named_dsh_is_left_alone(self) -> None:
         executable(self.real / "dsh", REAL.format(marker="a distributed shell"))
@@ -170,5 +203,19 @@ class DshWrapper(unittest.TestCase):
         self.assertEqual(list(self.runs.iterdir()), [live])
 
 
+def main() -> int:
+    """Every case has its own folder and mostly waits on processes, so the cases run side by side."""
+    names = [f"DshWrapper.{name}" for name in unittest.TestLoader().getTestCaseNames(DshWrapper)]
+    def run(name: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, __file__, name], capture_output=True, text=True, timeout=60)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(zip(names, pool.map(run, names)))
+    for name, result in results:
+        print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {name}" + ("" if result.returncode == 0 else f"\n{result.stderr}"))
+    return int(any(result.returncode for _, result in results))
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) > 1:
+        unittest.main()
+    raise SystemExit(main())

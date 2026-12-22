@@ -67,7 +67,7 @@ class Terminal {
 let runs = 0
 async function boot({ cols = 80, env = {}, controller = {}, terminal = true } = {}) {
   const log = path.join(temp, `calls-${++runs}.log`)
-  for (const key of ['C11_DSH_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED']) delete process.env[key]
+  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED']) delete process.env[key]
   Object.assign(process.env, {
     C11_AGENT_HOOK_CLI: cli, C11_SOCKET_PATH: '/fake.sock', FAKE_C11_LOG: log, C11_AGENT_INTERACTIVE_PID: '1',
     C11_PANEL_ID: 'PANEL', C11_TAB_ID: 'PANEL', C11_WORKSPACE_ID: 'WORKSPACE', DSH_HOME: path.join(temp, `home-${runs}`), ...env,
@@ -105,7 +105,7 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true } = 
     inject: (_names, fn) => fn(ctx),
     effect: fn => { dispose = fn() },
     sessionController: {
-      create: async request => { calls.create.push(request); return { sessionId: 'session-new' } },
+      create: async request => { calls.create.push(request); return { sessionId: request.sessionId ?? 'session-new' } },
       resolveAgent: async id => { calls.resolve.push(id); return { agent: agentFor(id) } },
       prompt: async request => { calls.prompt.push(request); return { accepted: true } },
       cancel: request => { calls.cancel.push(request); return { accepted: true } },
@@ -184,6 +184,14 @@ const tests = {
     await until('the push', () => dsh.kinds().includes('conversation push'))
     assert.deepEqual([dsh.calls.create, dsh.calls.resolve], [[], ['session-old']])
     assert.equal(process.env.C11_DSH_SESSION, undefined)
+    dsh.stop()
+  },
+
+  async 'a new session takes the id its storage folder is named by'() {
+    const dsh = await boot({ env: { C11_DSH_NEW_SESSION: 'session-chosen' } })
+    await until('the session', () => dsh.kinds().includes('session.created'))
+    assert.deepEqual(dsh.calls.resolve, ['session-chosen'])
+    assert.equal(process.env.C11_DSH_NEW_SESSION, undefined)
     dsh.stop()
   },
 

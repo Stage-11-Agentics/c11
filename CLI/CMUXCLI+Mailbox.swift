@@ -1044,6 +1044,7 @@ extension CMUXCLI {
                 .appendingPathComponent("mailbox-tab-scan", isDirectory: true)
                 .appendingPathComponent(panelId.uuidString.lowercased())
         )
+        inboxes.compactMap(MailboxDrain.listingFailure).forEach(Self.noteHookFailure)
         guard !inboxes.isEmpty,
               MailboxHookOutput.mayClaim(processElapsedSeconds: Self.processElapsedSeconds()) else {
             return nil
@@ -1271,7 +1272,7 @@ extension CMUXCLI {
         }
         for recipient in report.recipients where recipient.read == .gone {
             guard let panelId = recipient.panelId else { continue }
-            failures += MailboxDrain.panelInboxFailures(workspacesRoot: workspacesRoot, panelId: panelId)
+            failures += MailboxDrain.panelInboxFailures(workspacesRoot: workspacesRoot, panelId: panelId, includingRead: true)
         }
         if jsonOutput {
             let data = try JSONSerialization.data(withJSONObject: report.jsonObject(), options: [.sortedKeys])

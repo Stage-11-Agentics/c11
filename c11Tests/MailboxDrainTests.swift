@@ -1520,6 +1520,22 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertTrue(result.stderr.contains(log.path), result.stderr)
     }
 
+    /// A copy already read, in a `_read` folder c11 may not list, is not gone.
+    func testStatusOfMailInAReadFolderItMayNotListNamesTheFolder() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        let read = MailboxDrain.readURL(inbox: inbox)
+        _ = try seed(read)
+        let row = MailboxDispatchLog.serialize(event: .copied(id: mailID, recipient: "watcher", recipientPanel: caller), at: Date())
+        try Data((row + "\n").utf8).write(to: MailboxLayout.dispatchLogURL(state: state, workspaceId: workspace))
+        let readable = try run(["mailbox", "status", mailID], answer: [:])
+        XCTAssertEqual(readable.status, 0, readable.stderr)
+        try setMode(0, read)
+        defer { try? setMode(0o700, read) }
+        let result = try run(["mailbox", "status", mailID], answer: [:])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains(read.path), result.stderr)
+    }
+
     func testTraceOfALogItMayNotReadFails() throws {
         let log = MailboxLayout.dispatchLogURL(state: state, workspaceId: workspace)
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1547,6 +1563,14 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertEqual(result.stdout, "")
         XCTAssertTrue(result.stderr.contains(MailboxDrain.readURL(inbox: inbox).path), result.stderr)
         XCTAssertTrue(pending(inbox))
+
+        try setMode(0, inbox)
+        let unlisted = try run(["mailbox", "recv", "--drain", "--ack", "--hook-format", "codex", "--event", "stop"],
+                               stdin: "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}",
+                               extraEnvironment: ["C11_PANEL_ID": caller.uuidString], answer: [:])
+        XCTAssertEqual(unlisted.status, 0)
+        XCTAssertEqual(unlisted.stdout, "")
+        XCTAssertTrue(unlisted.stderr.contains(inbox.path + " ("), unlisted.stderr)
     }
 
     // MARK: agent-event append (agent.event.append)

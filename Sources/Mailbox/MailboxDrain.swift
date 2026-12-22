@@ -218,20 +218,23 @@ enum MailboxDrain {
 
     /// The inboxes of one panel, in any workspace, that could not be listed.
     /// `panelInboxURLs` leaves out an inbox it cannot see, so mail kept in a
-    /// workspace the panel left would be missed without a word.
+    /// workspace the panel left would be missed without a word. `includingRead`
+    /// asks the same of each inbox's `_read/`.
     static func panelInboxFailures(
         workspacesRoot: URL,
         panelId: UUID,
+        includingRead: Bool = false,
         fileManager: FileManager = .default
     ) -> [Failure] {
         if let failure = listingFailure(workspacesRoot) { return [failure] }
         return ((try? fileManager.contentsOfDirectory(atPath: workspacesRoot.path)) ?? []).compactMap { workspace in
-            listingFailure(panelInboxURL(
+            let inbox = panelInboxURL(
                 mailboxesRoot: workspacesRoot
                     .appendingPathComponent(workspace, isDirectory: true)
                     .appendingPathComponent(MailboxLayout.mailboxesDirectoryName, isDirectory: true),
                 panelId: panelId
-            ))
+            )
+            return listingFailure(inbox) ?? (includingRead ? listingFailure(readURL(inbox: inbox)) : nil)
         }
     }
 

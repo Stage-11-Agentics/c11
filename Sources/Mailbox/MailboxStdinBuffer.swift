@@ -526,6 +526,8 @@ enum MailboxStdinDelivery {
         var surfaceAttached: Bool = true
         /// The journal is live and its phase is working or blocked.
         var journalTurnOpen: Bool = false
+        /// C11-751: the journal is live and its phase is blocked (`journalAskOpen`).
+        var journalAskOpen: Bool = false
         /// C11H-237: a terminal on another machine whose core says its agent
         /// is working or blocked, and since when it has said so.
         var remoteCoreWorking: Bool = false
@@ -643,6 +645,21 @@ enum MailboxStdinDelivery {
         return snapshot.phase == .working || snapshot.phase == .blocked
     }
 
+    /// C11-751: a live journal that is blocked: the agent has a question, a
+    /// plan review or a permission prompt open and is waiting for the
+    /// operator's answer. Anything typed then lands in that dialog, so the
+    /// mail holds as `dialog` on the journal's word alone, before any screen
+    /// is read and whatever the turn clock says. The journal learns of the
+    /// dialog from the tool call that opens it (Claude Code's `PreToolUse`
+    /// for `AskUserQuestion` and `ExitPlanMode`) and of its end from the
+    /// answer's own hook, the turn's end, or the agent's next turn. A restored
+    /// row, or one an interrupt left unconfirmed, is not live and holds
+    /// nothing here: the screen read then decides.
+    static func journalAskOpen(_ snapshot: JournalSnapshot?) -> Bool {
+        guard let snapshot, !snapshot.isHistorical else { return false }
+        return snapshot.phase == .blocked
+    }
+
     /// Codex can publish `turn_aborted` and the following `task_started` as
     /// separate events. Hold a doorbell through that brief idle transition.
     static func journalInterruptionSettling(_ snapshot: JournalSnapshot?, now: Date) -> Bool {
@@ -695,6 +712,8 @@ enum MailboxStdinDelivery {
         guard gate.panelPresent else { return "target_gone" }
         guard state.buffer.isAgent(surfaceId: surfaceId, isAgentKind: gate.isAgentKind) else { return "not_agent" }
         guard gate.ownsTerminal else { return gate.ownershipPending ? "agent_unconfirmed" : "agent_not_foreground" }
+        // C11-751: a turn stopped on a dialog is held under the dialog's name, not as a turn in progress.
+        if gate.journalAskOpen { return MailboxDoorbell.dialogHold }
         return "gate_closed"
     }
 

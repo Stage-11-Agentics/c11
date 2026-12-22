@@ -1,0 +1,30 @@
+     [38;5;211mError: C11_WORKSPACE_ID is not set. Run from a c11 panel or set it for a script.[39m
+[38;5;211m[39m
+[38;5;211m[39m[38;5;231m⏺[39m The mailbox check failed again with the same error: [38;5;153mC11_WORKSPACE_ID is not set. Run from a c11[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m  [38;5;153mpanel or set it for a script. [39mThis shell doesn't have a c11 workspace ID, and I don't want to
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m  guess one. If you run [38;5;153m! c11 mailbox recv --ack [39mfrom inside a c11 panel, or give me the workspace
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m  ID to export, I'll retry.
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m  The fruit question has been rejected three times now, so I've stopped asking it. Tell me whether
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m  you want me to try it again, or if you'd rather pick the fruit yourself. My pick, if you want one:
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m  Pear.
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m✻ Cogitated for 4s · done 12:03 AM[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m❯ [38;5;231mCall AskUserQuestion once with three questions: (1) "Which language?" header "Language" options [39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m[38;5;231m[39m  [38;5;231mSwift and Rust; (2) "Which test styles?" header "Tests" multiSelect true options Unit and Guest; [39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m[38;5;231m[39m[38;5;231m[39m  [38;5;231m(3) "Which layout?" header "Layout" options Stacked and Split, each of those two with a short [39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m  [38;5;231mpreview of ASCII art. One-line descriptions. No other tools, no other text.[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[49m  [38;5;248m⎿  [38;5;211mInvalid tool parameters[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[49m[38;5;248m[38;5;211m[39m
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[49m[38;5;248m[38;5;211m[39m────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;211m[39m[38;5;231m[39m[38;5;153m[39m[38;5;153m[39m[38;5;153m[39m[38;5;248m[39m[38;5;248m[48;5;236m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[38;5;231m[39m[49m[38;5;248m[38;5;211m[39m  [1mAsk [0m Language ✔   Tests   Layout  [1;7m Submit [0m
+
+  [1mLanguage:  [0mSwift
+  [1mTests:     [0m[38;5;248mNot answered[39m
+[38;5;248m[39m[38;5;248m  [1m[39mLayout:    [0m[38;5;248mNot answered[39m
+[38;5;248m[39m
+[38;5;248m[39m  [38;5;153m❯ [38;5;248m1. [38;5;153mSubmit answers[39m
+[38;5;248m[39m[38;5;153m[38;5;248m[38;5;153m[39m    [38;5;248m2. [39mCancel
+[38;5;248m[39m[38;5;153m[38;5;248m[38;5;153m[39m[38;5;248m[39m
+[38;5;248m[39m[38;5;153m[38;5;248m[38;5;153m[39m[38;5;248m[39m  [38;5;248m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel[39m

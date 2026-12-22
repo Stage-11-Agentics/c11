@@ -353,6 +353,7 @@ Errors are structured (`--json` gives `{"ok":false,"error":{"code":…,"message"
 |---|---|
 | `unknown_agent_type` | `--type` is not a built-in kind and no user template exists |
 | `empty_command` | the kind resolved to an empty launch command (unconfigured `custom`/template) |
+| `ambiguous_launch_command` | the kind takes its model or prompt as assignments before the command (dsh), and the configured command line does not hold exactly one command that runs it |
 | `model_flag_unsupported` / `effort_flag_unsupported` | `--model`/`--effort` passed for a kind whose template declares no syntax for it |
 | `system_prompt_unsupported` | a non-inherit `--system-prompt-mode` passed for a kind whose template declares no system-prompt syntax |
 | `invalid_effort` | value outside the template's declared allowed list |

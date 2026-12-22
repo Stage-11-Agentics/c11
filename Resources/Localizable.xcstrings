@@ -37935,13 +37935,13 @@
     "mailbox.hold.trace.stranded": {
       "extractionState": "manual",
       "localizations": {
-        "en": {"stringUnit": {"state": "translated", "value": "held: doorbell line still in the composer"}},
-        "ja": {"stringUnit": {"state": "translated", "value": "保留: ドアベルの行がまだ入力欄にある"}},
-        "uk": {"stringUnit": {"state": "translated", "value": "утримано: рядок дверного дзвінка ще в полі введення"}},
-        "ko": {"stringUnit": {"state": "translated", "value": "보류: 초인종 줄이 아직 입력창에 있음"}},
-        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: 门铃行仍在输入框中"}},
-        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: 門鈴行仍在輸入框中"}},
-        "ru": {"stringUnit": {"state": "translated", "value": "удержано: строка дверного звонка ещё в поле ввода"}}
+        "en": {"stringUnit": {"state": "translated", "value": "held: c11's doorbell line was typed and has not been taken yet"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "保留: c11 のドアベルの行は入力されたが、まだ受け取られていない"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "утримано: рядок дверного дзвінка c11 введено, але його ще не прийнято"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "보류: c11의 초인종 줄을 입력했지만 아직 가져가지 않음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: c11 的门铃行已输入，但尚未被接收"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: c11 的門鈴行已輸入，但尚未被接收"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "удержано: строка дверного звонка c11 введена, но пока не принята"}}
       }
     },
     "mailbox.hold.trace.unknown": {
@@ -37990,6 +37990,18 @@
         "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: 写入被中断，面板的输入已暂停；暂停解除后 c11 会再次检查"}},
         "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: 寫入被中斷，面板的輸入已暫停；暫停解除後 c11 會再次檢查"}},
         "ru": {"stringUnit": {"state": "translated", "value": "удержано: ввод панели приостановлен после прерванной записи; как только пауза снимется, c11 проверит снова"}}
+      }
+    },
+    "mailbox.hold.trace.strandedUnrecovered": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "held: c11 could not get its doorbell line taken or cleared and has stopped trying; press Return in the panel or clear its composer"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "保留: c11 はドアベルの行を受け取らせることも消去することもできず、再試行を停止した。パネルで Return を押すか、入力欄を消去してください"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "утримано: c11 не зміг домогтися, щоб його рядок дверного дзвінка прийняли або очистили, і припинив спроби; натисніть Return у панелі або очистіть її поле введення"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "보류: c11이 초인종 줄을 가져가게 하지도 지우지도 못해 시도를 중단함. 패널에서 Return을 누르거나 입력창을 비우세요"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: c11 无法让其门铃行被接收或清除，已停止尝试；请在面板中按 Return 或清空其输入框"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: c11 無法讓其門鈴行被接收或清除，已停止嘗試；請在面板中按 Return 或清空其輸入框"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "удержано: c11 не смог добиться, чтобы его строка дверного звонка была принята или убрана, и прекратил попытки; нажмите Return в панели или очистите её поле ввода"}}
       }
     },
     "mailbox.relay.via": {

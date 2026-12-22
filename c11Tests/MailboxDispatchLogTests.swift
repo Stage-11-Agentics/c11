@@ -214,7 +214,7 @@ final class MailboxHoldNoticeTests: XCTestCase {
         XCTAssertFalse(unknown.contains("has a draft"))
 
         let stranded = MailboxHoldNotice.annotated(recheck("stranded"))
-        XCTAssertTrue(stranded.contains("held: doorbell line still in the composer"))
+        XCTAssertTrue(stranded.contains("held: c11's doorbell line was typed and has not been taken yet"))
         XCTAssertFalse(stranded.contains("has a draft"))
     }
 
@@ -415,16 +415,16 @@ final class MailboxHoldNoticeTests: XCTestCase {
         let shown = MailboxHoldNotice.traceText(lines: [skipped, recheck], jsonOutput: false)
         XCTAssertFalse(shown.contains("has a draft"))
         XCTAssertEqual(
-            shown.components(separatedBy: "held: doorbell line still in the composer").count - 1,
+            shown.components(separatedBy: "held: c11's doorbell line was typed and has not been taken yet").count - 1,
             2
         )
         XCTAssertEqual(
             MailboxHoldNotice.sentence(outcome: "doorbell_skipped", reason: reported),
-            "held: doorbell line still in the composer"
+            "held: c11's doorbell line was typed and has not been taken yet"
         )
         XCTAssertEqual(
             MailboxHoldNotice.sentence(outcome: "doorbell_recheck", reason: plan.relook ?? ""),
-            "held: doorbell line still in the composer"
+            "held: c11's doorbell line was typed and has not been taken yet"
         )
     }
 

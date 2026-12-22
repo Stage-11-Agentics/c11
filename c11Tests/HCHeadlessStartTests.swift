@@ -4192,6 +4192,48 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
         XCTAssertFalse(rig.ledger.strandedPending)
     }
 
+    /// C11-748: the agent keeps c11's line in its composer and never takes a Return (no turn ever starts). The
+    /// held looks press Return on the line three times, each one written, and then stop: the hold is named
+    /// `stranded_unrecovered` on the row and in what `fleet` reads, and later looks only read, including after
+    /// a look that found the composer without the line.
+    func testALineTheAgentNeverTakesGetsThreeReturnsThenANamedHold() async throws {
+        let rig = try await rig()
+        defer { withExtendedLifetime(rig.workspace) {} }
+        rig.workspace.mailboxDoorbellDelayScaleForTesting = 0.001
+        rig.workspace.mailboxQueueLiveWithoutDispatcherForTesting = true
+        let saved = SendSubmitConfirmation.waitSeconds
+        SendSubmitConfirmation.waitSeconds = 0.15
+        defer { SendSubmitConfirmation.waitSeconds = saved }
+        // The composer shows the line again after every Return, and hc never reports a turn.
+        rig.writer.afterReturn { [weak rig] in await MainActor.run { rig?.extra = MailboxDoorbell.text } }
+        mail(rig, "01M7WIRENEVERTAKEN0000001")
+        await rig.workspace.ringHeadlessMailboxDoorbellForTesting(surfaceId: rig.panel.id)
+        XCTAssertEqual(rig.writer.received, line + Data([13]), "the ring: the line and its Return")
+        XCTAssertTrue(rig.ledger.strandedPending, "no turn: stranded")
+
+        let limit = MailboxDoorbellRecovery.returnLimit
+        await until("the held looks gave up after three Returns", seconds: 8) {
+            rig.rows.contains { $0.outcome == .doorbellSkipped && $0.reason == MailboxDoorbellRecovery.unrecoveredHold }
+        }
+        XCTAssertEqual(rig.writer.received, line + Data([13]) + Data(repeating: 13, count: limit),
+                       "three bare Returns on the line already there, and the line typed once")
+        XCTAssertEqual(rig.ledger.strandedReturnsNotTaken, limit)
+        XCTAssertEqual(rig.workspace.mailboxWaitByPanel[rig.panel.id]?.code, MailboxDoorbellRecovery.unrecoveredHold,
+                       "fleet's mailbox_unread.reason names the hold")
+        // It keeps looking, and presses nothing more.
+        let looks = rig.rechecks.count
+        await until("two more looks came and went", seconds: 4) { rig.rechecks.count >= looks + 2 }
+        XCTAssertEqual(rig.writer.received.count, line.count + 1 + limit, "no fourth Return")
+        // The composer no longer holds the line: the hold on it ends. The count stays until a fresh ring, so a
+        // look that only happened to land mid-redraw cannot renew the Returns.
+        rig.extra = ""
+        await until("a look read the composer without the line", seconds: 4) {
+            !rig.ledger.strandedPending && rig.ledger.headlessStrandedEpoch == nil
+        }
+        XCTAssertEqual(rig.ledger.strandedReturnsNotTaken, limit, "no read of the screen starts the count again")
+        XCTAssertEqual(rig.writer.received.count, line.count + 1 + limit, "nothing typed by the look that ended it")
+    }
+
     // MARK: - `c11 send` to a seat with no screen (C11-724)
 
     /// A draft typed before the relaunch sits in the composer of a seat restored with no screen. hc reports

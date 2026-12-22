@@ -8241,6 +8241,8 @@ class TerminalController {
             Self.writeKeyEvent(surface: live, keycode: keycode, mods: mods, text: text,
                                unshiftedCodepoint: unshiftedCodepoint,
                                releaseAfterPress: releaseAfterPress, stillLive: stillLive)
+            // C11-748: every socket key counts, including a control key that is no draft and moves no stamp.
+            terminalSurface.socketKeyWrites &+= 1
             if isReturn {
                 // A socket-sent Return submits whatever is in the input
                 // line, exactly like a typed Return.

@@ -1794,8 +1794,9 @@ the Return callback. It is omitted from Release builds and does not send Return.
 
 Debug builds also expose `debug.mailbox.refuse_return_check`. Arm it with the panel's
 `workspace_id` and `panel_id`; the next mailbox doorbell typed into that panel has the
-check before its Return answer no, so the Return is withheld. One shot (a new arming
-replaces one no ring consumed), omitted from Release builds.
+check before its Return answer no, so the Return is withheld. With `"check": "line_not_shown"`
+the forced no reads as a line the check never saw, so c11 waits for the line instead of
+clearing it. One shot (a new arming replaces one no ring consumed), omitted from Release builds.
 
 `feed watch` prints one list snapshot, then follows `ask.opened`, `ask.closed`,
 `flag.raised`, `flag.lowered`, `flag.suppressed`, `flag.unsuppressed`, and the

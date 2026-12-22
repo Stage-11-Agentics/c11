@@ -3767,6 +3767,9 @@ final class BrowserPanel: Panel, ObservableObject {
         // Set up UI delegate (handles cmd+click, target=_blank, and context menu)
         let browserUIDelegate = BrowserUIDelegate()
         browserUIDelegate.showPageGuard = showViewer?.pageGuard
+        browserUIDelegate.leavesOperatorOnlyServer = { [weak self] url in
+            self?.leavesOperatorOnlyServer(url) ?? false
+        }
         browserUIDelegate.openInNewPanel = { [weak self] url in
             guard let self else { return }
             self.openLinkInNewPanel(url: url)
@@ -8289,6 +8292,8 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
 // MARK: - UI Delegate
 
 private class BrowserUIDelegate: NSObject, WKUIDelegate {
+    /// C11-754: whether an address is on another server than this operator-only page's.
+    var leavesOperatorOnlyServer: ((URL) -> Bool)?
     var openInNewPanel: ((URL) -> Void)?
     var requestNavigation: ((URLRequest, BrowserInsecureHTTPNavigationIntent) -> Void)?
     var openPopup: ((WKWebViewConfiguration, WKWindowFeatures) -> WKWebView?)?
@@ -8415,7 +8420,9 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
             return nil
         }
 
-        if isScriptedPopup, !isShowViewer {
+        // C11-754: a popup shares the page's sign-in, so another server's address gets an ordinary panel.
+        let leavesOperatorOnlyServer = navigationAction.request.url.map { self.leavesOperatorOnlyServer?($0) == true } == true
+        if isScriptedPopup, !isShowViewer, !leavesOperatorOnlyServer {
             if let popupWebView = openPopup?(configuration, windowFeatures) {
 #if DEBUG
                 dlog("browser.nav.createWebView.action kind=popup")

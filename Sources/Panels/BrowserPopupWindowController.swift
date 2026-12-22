@@ -379,6 +379,8 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         return child.webView
     }
 
+    func leavesOperatorOnlyServer(_ url: URL) -> Bool { openerPanel?.leavesOperatorOnlyServer(url) ?? false }
+
     /// Opens a link from the popup's page in the opener's workspace, or in
     /// the default browser once the opener is gone. A `file:` link needs the
     /// popup itself to show a local page, since the opener may have moved
@@ -524,7 +526,8 @@ private class PopupUIDelegate: NSObject, WKUIDelegate {
             return nil
         }
 
-        if isScriptedPopup {
+        // C11-754: as in the panel, another server's address never gets a popup that shares the sign-in.
+        if isScriptedPopup, navigationAction.request.url.map(controller.leavesOperatorOnlyServer) != true {
             return controller.createNestedPopup(
                 configuration: configuration,
                 windowFeatures: windowFeatures

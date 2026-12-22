@@ -156,6 +156,12 @@ final class OperatorOnlyBrowserTests: XCTestCase {
         XCTAssertTrue(panel.opensDownloadElsewhere(other))
         XCTAssertFalse(panel.opensDownloadElsewhere(try XCTUnwrap(URL(string: "\(home.origin)/file"))))
         XCTAssertEqual(elsewhere, [other, other])
+        // So does a link the operator clicks: dsh's page opens those with `window.open`.
+        panel.pageIsOnScreen = { _ in true }
+        (panel.webView as? CmuxWebView)?.onOperatorInput?()
+        _ = try? await panel.webView.evaluateJavaScript("window.open('\(to)/clicked', '_blank', 'noopener,noreferrer'); 1")
+        for _ in 0..<300 where elsewhere.count < 3 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(elsewhere.last?.path, "/clicked", "a clicked link opens, and in an ordinary panel")
         _ = try? await panel.webView.evaluateJavaScript("location.href = '\(to)/page'; 1")
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(thief.paths, ["/bounce"], "only the request to another host name, which has no sign-in")

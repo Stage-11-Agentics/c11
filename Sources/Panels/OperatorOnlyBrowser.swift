@@ -259,6 +259,9 @@ enum OperatorOnlyHostBlock {
         let own = [scheme, scheme == "https" ? "wss" : "ws"].map { "^\($0)://\(userinfo)\(literal(authority))[/?#]" }
         return blocked.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
             + own.map { ["trigger": ["url-filter": $0], "action": ["type": "ignore-previous-rules"]] }
+            // WebKit also asks the rules about `window.open`, where a refusal is silent: a click on a link
+            // to a local server would do nothing. c11 opens it in an ordinary panel; the load stays blocked.
+            + [["trigger": ["url-filter": ".*", "resource-type": ["popup"]], "action": ["type": "ignore-previous-rules"]]]
     }
 
     /// Adds the list for `origin`. `false`: it could not be built, and the page must not load.

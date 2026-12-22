@@ -13057,6 +13057,53 @@
         }
       }
     },
+    "relay.error.mailboxNotMarkedRead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not move mail out of the inbox on its own machine (%@)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はメールをそのマシン上の受信トレイから移動できませんでした (%@)。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося перемістити пошту з вхідних на її власному комп’ютері (%@)."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11가 해당 컴퓨터에서 메일을 받은 편지함 밖으로 옮기지 못했습니다(%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法在邮件所在的电脑上将其移出收件箱（%@）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法在郵件所在的電腦上將其移出收件匣（%@）。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось переместить почту из входящих на её собственном компьютере (%@)."
+          }
+        }
+      }
+    },
     "relay.error.notAllowed": {
       "extractionState": "manual",
       "localizations": {
@@ -39629,6 +39676,53 @@
         "ru": {"stringUnit": {"state": "translated", "value": "Передайте только один из --panel, --tab или --surface."}}
       }
     },
+    "mailbox.cli.error.recv-output": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not write mail to its output and stopped. Mail it did not print is still in the inbox."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はメールを出力に書き込めなかったため、停止しました。出力されなかったメールは受信トレイに残っています。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося записати пошту у вивід, тому роботу зупинено. Пошта, яку не було виведено, залишається у вхідних."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11가 메일을 출력에 쓰지 못해 중단했습니다. 출력되지 않은 메일은 받은 편지함에 그대로 있습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法将邮件写入输出，已停止。未打印的邮件仍在收件箱中。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法將郵件寫入輸出，已停止。未印出的郵件仍在收件匣中。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось записать почту в вывод, и работа остановлена. Невыведенная почта остаётся во входящих."
+          }
+        }
+      }
+    },
     "mailbox.cli.error.drain-unreadable": {
       "extractionState": "manual",
       "localizations": {
@@ -39665,6 +39759,100 @@
         "ru": {"stringUnit": {"state": "translated", "value": "Переменная C11_PANEL_ID отсутствует или не является допустимым UUID панели. Передайте --from <panel>, чтобы переопределить."}}
       }
     },
+    "mailbox.cli.error.put-back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not put mail it did not deliver back in the inbox. It is saved at %@ (%@)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 は配信しなかったメールを受信トレイに戻せませんでした。メールは %@ に保存されています (%@)。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося повернути недоставлену пошту у вхідні. Її збережено тут: %@ (%@)."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11가 전달하지 않은 메일을 받은 편지함에 되돌려 놓지 못했습니다. 메일은 %@에 저장되어 있습니다(%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法将未投递的邮件放回收件箱。邮件已保存在 %@（%@）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法將未投遞的郵件放回收件匣。郵件已儲存在 %@（%@）。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось вернуть недоставленную почту во входящие. Она сохранена здесь: %@ (%@)."
+          }
+        }
+      }
+    },
+    "mailbox.cli.error.read-failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not read %@ (%@)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 は %@ を読み取れませんでした (%@)。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося прочитати %@ (%@)."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11가 %@을(를) 읽지 못했습니다(%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法读取 %@（%@）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法讀取 %@（%@）。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось прочитать %@ (%@)."
+          }
+        }
+      }
+    },
     "mailbox.cli.error.caller-not-open": {
       "extractionState": "manual",
       "localizations": {
@@ -39687,6 +39875,100 @@
         "zh-Hans": {"stringUnit": {"state": "translated", "value": "你的面板 %@（`C11_PANEL_ID`）没有标题。请用 `c11 rename-panel` 为其命名，或传入 `--from <name>`。"}},
         "zh-Hant": {"stringUnit": {"state": "translated", "value": "你的面板 %@（`C11_PANEL_ID`）沒有標題。請用 `c11 rename-panel` 為其命名，或傳入 `--from <name>`。"}},
         "ru": {"stringUnit": {"state": "translated", "value": "У вашей панели %@ (`C11_PANEL_ID`) нет названия. Назовите её с помощью `c11 rename-panel` или передайте `--from <name>`."}}
+      }
+    },
+    "mailbox.cli.error.claim-create-folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not mark mail read: creating the folder %@ failed (%@). The mail is still unread and will be shown again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はメールを既読にできませんでした: フォルダ %@ の作成に失敗しました (%@)。メールは未読のままで、もう一度表示されます。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося позначити пошту прочитаною: не вдалося створити папку %@ (%@). Пошта залишається непрочитаною і буде показана знову."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11가 메일을 읽음으로 표시하지 못했습니다: %@ 폴더를 만들지 못했습니다(%@). 메일은 읽지 않은 상태로 남아 있으며 다시 표시됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法将邮件标记为已读：创建文件夹 %@ 失败（%@）。邮件仍为未读，将再次显示。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法將郵件標示為已讀：建立檔案夾 %@ 失敗（%@）。郵件仍為未讀，將會再次顯示。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось отметить почту прочитанной: не удалось создать папку %@ (%@). Почта остаётся непрочитанной и будет показана снова."
+          }
+        }
+      }
+    },
+    "mailbox.cli.error.claim-move": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not mark mail read: moving it into %@ failed (%@). The mail is still unread and will be shown again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はメールを既読にできませんでした: %@ への移動に失敗しました (%@)。メールは未読のままで、もう一度表示されます。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося позначити пошту прочитаною: не вдалося перемістити її в %@ (%@). Пошта залишається непрочитаною і буде показана знову."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11가 메일을 읽음으로 표시하지 못했습니다: %@(으)로 이동하지 못했습니다(%@). 메일은 읽지 않은 상태로 남아 있으며 다시 표시됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法将邮件标记为已读：将其移动到 %@ 失败（%@）。邮件仍为未读，将再次显示。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法將郵件標示為已讀：將其移至 %@ 失敗（%@）。郵件仍為未讀，將會再次顯示。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось отметить почту прочитанной: не удалось переместить её в %@ (%@). Почта остаётся непрочитанной и будет показана снова."
+          }
+        }
       }
     },
     "mailbox.drawer.age.ago": {

@@ -79,6 +79,21 @@ final class MailboxDrainTests: XCTestCase {
         XCTAssertNil(MailboxDrain.claim(entry))
     }
 
+    /// C11-756: mail that could not be put back after a failed hand-over is
+    /// reported with the place it is in, never dropped.
+    func testAnUnclaimThatFailsIsReported() throws {
+        try deliver(id: idA)
+        defer { chmod(inbox.path, 0o700) }
+        var failures: [MailboxDrain.Failure] = []
+        let result = MailboxDrain.claimPending(inbox: inbox, failed: { failure, _ in failures.append(failure) }) { _ in
+            chmod(self.inbox.path, 0o500)
+            return false
+        }
+        XCTAssertTrue(result.claimed.isEmpty)
+        let held = MailboxDrain.readURL(inbox: inbox).appendingPathComponent(MailboxLayout.envelopeFilename(id: idA))
+        XCTAssertEqual(failures, [.init(operation: .putBack, path: held.path, code: EACCES)])
+    }
+
     func testRacingConsumersClaimEachEnvelopeExactlyOnce() throws {
         let entries = try [idA, idB, idC].map { try deliver(id: $0) }
         let lock = NSLock()
@@ -1404,6 +1419,105 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertNotEqual(refused.status, 0)
         XCTAssertTrue(refused.stderr.contains("hc_caller_not_owned"), refused.stderr)
         XCTAssertTrue(pending(inbox), "a refused caller claimed mail")
+    }
+
+    // MARK: a mail folder the caller may not write or read (C11-756)
+
+    private func setMode(_ mode: Int, _ url: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+
+    private func recvOwn(_ flags: [String]) throws -> (status: Int32, stdout: String, stderr: String) {
+        try run(["mailbox", "recv"] + flags, extraEnvironment: ["C11_PANEL_ID": caller.uuidString],
+                answer: ["mailbox.resolve": .failure("internal_error")])
+    }
+
+    func testRecvThatCannotCreateTheReadFolderPrintsTheMailAndFails() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        try setMode(0o500, inbox)
+        defer { try? setMode(0o700, inbox) }
+        let result = try recvOwn(["--ack"])
+        XCTAssertNotEqual(result.status, 0, "recv --ack reported success with the mail still unread")
+        XCTAssertTrue(result.stderr.contains("creating the folder " + MailboxDrain.readURL(inbox: inbox).path), result.stderr)
+        XCTAssertTrue(result.stdout.contains("c11-40 seeded mail"), "recv hid mail it could read")
+        XCTAssertTrue(pending(inbox))
+    }
+
+    func testRecvThatCannotMoveMailPrintsItAndFailsThenSucceedsOnceItCan() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let read = MailboxDrain.readURL(inbox: inbox)
+        try FileManager.default.createDirectory(at: read, withIntermediateDirectories: true)
+        try setMode(0o500, read)
+        defer { try? setMode(0o700, read) }
+        let blocked = try recvOwn(["--ack"])
+        XCTAssertNotEqual(blocked.status, 0)
+        XCTAssertTrue(blocked.stderr.contains("moving it into " + read.path), blocked.stderr)
+        XCTAssertTrue(blocked.stdout.contains("c11-40 seeded mail"))
+        XCTAssertTrue(pending(inbox))
+
+        try setMode(0o700, read)
+        let allowed = try recvOwn(["--ack"])
+        XCTAssertEqual(allowed.status, 0, allowed.stderr)
+        XCTAssertTrue(allowed.stdout.contains("c11-40 seeded mail"))
+        XCTAssertFalse(pending(inbox))
+        let empty = try recvOwn(["--ack"])
+        XCTAssertEqual(empty.status, 0, "an empty inbox is not a failure: " + empty.stderr)
+        XCTAssertEqual(empty.stdout, "")
+    }
+
+    func testRecvOfAnInboxItMayNotListFails() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        try setMode(0, inbox)
+        defer { try? setMode(0o700, inbox) }
+        for flag in ["--ack", "--peek"] {
+            let result = try recvOwn([flag])
+            XCTAssertNotEqual(result.status, 0, flag)
+            XCTAssertTrue(result.stderr.contains(inbox.path), flag + ": " + result.stderr)
+        }
+    }
+
+    func testPeekPrintsTheMailItCanReadBesideMailItCannot() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let locked = inbox.appendingPathComponent("01K0000000000000000000040A.msg")
+        try Data("{}".utf8).write(to: locked)
+        try setMode(0, locked)
+        let result = try recvOwn(["--peek"])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains(locked.path), result.stderr)
+        XCTAssertTrue(result.stdout.contains("c11-40 seeded mail"), "one unreadable file hid later mail")
+    }
+
+    func testTraceOfALogItMayNotReadFails() throws {
+        let log = MailboxLayout.dispatchLogURL(state: state, workspaceId: workspace)
+        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"id\":\"\(mailID)\",\"event\":\"received\"}\n".utf8).write(to: log)
+        let readable = try run(["mailbox", "trace", mailID], answer: [:])
+        XCTAssertEqual(readable.status, 0, readable.stderr)
+        XCTAssertTrue(readable.stdout.contains(mailID))
+        try setMode(0, log)
+        let result = try run(["mailbox", "trace", mailID], answer: [:])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains(log.path), result.stderr)
+    }
+
+    /// A hook must not fail its harness, so it exits 0, hands nothing over
+    /// (the same mail would come back at every turn end) and says why on stderr.
+    func testAStopHookThatCannotMoveMailSaysSoOnStderrOnly() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        try setMode(0o500, inbox)
+        defer { try? setMode(0o700, inbox) }
+        let result = try run(["mailbox", "recv", "--drain", "--ack", "--hook-format", "codex", "--event", "stop"],
+                             stdin: "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}",
+                             extraEnvironment: ["C11_PANEL_ID": caller.uuidString], answer: [:])
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, "")
+        XCTAssertTrue(result.stderr.contains(MailboxDrain.readURL(inbox: inbox).path), result.stderr)
+        XCTAssertTrue(pending(inbox))
     }
 
     // MARK: agent-event append (agent.event.append)

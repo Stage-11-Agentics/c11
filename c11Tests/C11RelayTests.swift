@@ -1212,6 +1212,21 @@ final class C11RelayMailboxTests: XCTestCase {
                        "only the written messages are claimed; the one over budget waits")
     }
 
+    /// C11-756: an ack that could not move the mail is a refusal, not a count
+    /// the relayed `recv --ack` would read as success.
+    func testAnAckThatCannotMoveMailIsRefusedAndNamesNoLocalPath() throws {
+        let (inbox, ids) = try seedInbox(["one"])
+        chmod(inbox.path, 0o500)
+        defer { chmod(inbox.path, 0o700) }
+        let mailbox = C11RelayMailbox(stateURL: state)
+        XCTAssertThrowsError(try mailbox.ack(caller: caller(), panel: nil, ids: ids.map { $0 + ".msg" })) { error in
+            let refusal = error as? C11RelayPolicy.Refusal
+            XCTAssertEqual(refusal?.code, "mailbox_not_marked_read")
+            XCTAssertFalse(refusal?.message.contains(inbox.path) ?? true)
+        }
+        XCTAssertEqual(MailboxDrain.pendingEntries(inbox: inbox).count, 1)
+    }
+
     func testAStopDrainThatCannotPeekOrWriteClaimsNothing() throws {
         let (inbox, _) = try seedInbox(["one", "two"])
         let acks = Count()

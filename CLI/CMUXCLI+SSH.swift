@@ -44,6 +44,9 @@ extension CMUXCLI {
         }
     }
 
+    /// Every name the CLI reads the socket password from (`SocketPasswordResolver`).
+    static let socketPasswordVariables = "C11_SOCKET_PASSWORD CMUX_SOCKET_PASSWORD"
+
     func generateSSHSessionID() -> Int {
         // Retain the numeric lifecycle identifier expected by ssh-session-end.
         // This value no longer represents a listening port.
@@ -352,7 +355,7 @@ extension CMUXCLI {
         let remoteEnvExportLines = interactiveRemoteShellExportLines(shellFeatures: shellFeatures)
         let shellStateDir = "$HOME/.cmux/ssh/\(max(remoteRelayPort, 0)).shell"
         let unavailableMessage = "c11 commands are not available over c11 ssh in this version"
-        let socketVariables = "C11_SOCKET C11_SOCKET_PATH CMUX_SOCKET CMUX_SOCKET_PATH CMUX_SOCKET_PASSWORD CMUX_RELAY_TOKEN"
+        let socketVariables = "C11_SOCKET C11_SOCKET_PATH CMUX_SOCKET CMUX_SOCKET_PATH \(Self.socketPasswordVariables) CMUX_RELAY_TOKEN"
         let commonShellLines = remoteTerminalLines
             + remoteEnvExportLines
             + [
@@ -664,7 +667,10 @@ extension CMUXCLI {
                 "if [ -L \"$cmux_ssh_control_dir\" ] || [ ! -d \"$cmux_ssh_control_dir\" ] || [ ! -O \"$cmux_ssh_control_dir\" ] || [ \"$(/usr/bin/stat -f %Lp \"$cmux_ssh_control_dir\" 2>/dev/null)\" != 700 ]; then printf '%s\\n' \(shellQuote(refusal)) >&2; exit 1; fi",
             ]
         }
-        scriptLines.append("command \(sshCommand)")
+        // An ssh config that sends C11_* (SendEnv) would hand ssh this Mac's socket password, and a remote
+        // command after `--` runs without the bootstrap that unsets it there. ssh never needs it; the
+        // session-end call below still does, so only ssh's own subshell drops it.
+        scriptLines.append("(unset \(Self.socketPasswordVariables); command \(sshCommand))")
         scriptLines += [
             "cmux_ssh_status=$?",
             "trap - EXIT HUP INT TERM",

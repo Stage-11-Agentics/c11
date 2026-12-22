@@ -114,7 +114,7 @@ DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0
 - Skills go to `~/.dsh/skills` only through the existing consent sheet.
 - The sign-in token stays in the dsh process and in transit to the companion. c11 keeps it out of metadata, snapshots, history and logs.
 - c11 sets nothing about dsh telemetry. Upstream defaults stay the operator's choice: the `web` profile sends no product analytics and session telemetry waits for explicit feedback, but with DeepSeek's official API the session log is attached to model requests (dsh `packages/session/session-log-deepseek/src/index.ts`; the telemetry environment switches do not turn that one off). The dsh skill page states this in one factual line.
-- c11 does not enable dsh's cross-session messaging tool or create a profile, and it patches no existing dsh row.
+- c11 does not enable dsh's cross-session messaging tool or create a profile, and it changes one existing dsh row, `storage-json`, only for a server started with `--port 0` (section 5, item 4).
 
 **Ruled on, because each goes past the rule as it was written:**
 

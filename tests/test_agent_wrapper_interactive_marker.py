@@ -54,8 +54,6 @@ def run(wrapper: str, argv: list[str], *, tty_stdout: bool, in_c11: bool = True)
         if wrapper == "dsh":
             for part in ("dsh-c11.patch.yml", "dsh-c11.mjs"):
                 shutil.copy2(BIN / part, wrapper_dir / part)
-            # The wrapper keeps its per-launch files in the per-user temp folder.
-            make_executable(wrapper_dir / "getconf", f'#!/bin/sh\necho "{tmp}"\n')
         log = tmp / "real.log"
         notify_log = tmp / "notify.log"
         make_executable(

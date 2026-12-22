@@ -29,11 +29,13 @@ unset C11_AGENT_INTERACTIVE_PID
 
 self_dir="$(cd "$(dirname "$0")" && pwd)"
 
+# Skips this wrapper, and another c11 bundle's copy of it: two would otherwise call each other forever.
 find_real_dsh() {
     local IFS=: d
     for d in $PATH; do
-        [[ -n "$d" && "$d" != "$self_dir" ]] || continue
-        [[ -f "$d/dsh" && -x "$d/dsh" ]] && printf '%s' "$d/dsh" && return 0
+        [[ -n "$d" && "$d" != "$self_dir" && -f "$d/dsh" && -x "$d/dsh" ]] || continue
+        LC_ALL=C grep -aq '# c11 dsh wrapper' < <(head -c 512 "$d/dsh" 2>/dev/null) && continue
+        printf '%s' "$d/dsh" && return 0
     done
     return 1
 }
@@ -41,6 +43,10 @@ find_real_dsh() {
 REAL_DSH="$(find_real_dsh)" || { echo "Error: dsh not found in PATH" >&2; exit 127; }
 
 [[ -n "${CMUX_SURFACE_ID:-}" && "${C11_DSH_HOOKS_DISABLED:-}" != "1" && -t 0 && -t 1 ]] || exec "$REAL_DSH" "$@"
+
+# Started in the background (`dsh web &`), taking the keyboard would stop the whole server.
+read -r job_state job_tty < <(ps -o stat=,tty= -p $$ 2>/dev/null) || true
+[[ "${job_tty:-?}" == \?* || "$job_state" == *+* ]] || exec "$REAL_DSH" "$@"
 
 # A dsh agent's own shell inherits this mark: that dsh is the agent's tool, not this panel's agent.
 [[ -z "${C11_DSH_OWNER_PID:-}" ]] || exec "$REAL_DSH" "$@"
@@ -64,7 +70,7 @@ is_deepseek_harness() {
     local target
     target="$(readlink -f "$REAL_DSH" 2>/dev/null || printf '%s' "$REAL_DSH")"
     [[ "$target" == *"/@deepseek-ai/dsh/"* ]] && return 0
-    head -c 65536 "$target" 2>/dev/null | LC_ALL=C grep -aq '@deepseek-ai/dsh'
+    LC_ALL=C grep -aq '@deepseek-ai/dsh' < <(head -c 65536 "$target" 2>/dev/null)
 }
 is_deepseek_harness || exec "$REAL_DSH" "${profile_args[@]}" "$@"
 
@@ -78,54 +84,63 @@ if [[ -z "$c11_bin" || -z "$socket" || ! -S "$socket" ]] || ! c11_call ping; the
     exec "$REAL_DSH" "${profile_args[@]}" "$@"
 fi
 
-# A private copy for this launch. dsh watches its patch files, and the server outlives the c11
-# build that started it, so it must not run from the app bundle. `<pid>.<random>` in the name lets
-# a later launch clear folders whose dsh is gone.
-runtime_root="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
-[[ "$runtime_root" == /* && -d "$runtime_root" ]] || runtime_root="${TMPDIR:-/tmp}"
-runtime_root="${runtime_root%/}/c11/dsh"
+# c11's runtime folder: `launch/<pid>.<random>` holds this launch's files, `sessions/<session id>` what
+# dsh keeps per server (4). Not the temporary folder: macOS clears that after three days, and dsh
+# reads its patch file again on every settings change, for as long as the server lives.
+if [[ "$(uname -s)" == Darwin ]]; then
+    runtime="${HOME:-}/Library/Application Support/c11/runtime/dsh"
+else
+    runtime="${XDG_STATE_HOME:-${HOME:-}/.local/state}/c11/runtime/dsh"
+fi
 clear_run() {
     local file
-    for file in dsh-c11.patch.yml dsh-c11.mjs note.txt console-ready stderr.log; do
+    for file in dsh-c11.patch.yml dsh-c11.mjs note.txt console-closed stderr.log; do
         /bin/rm -f "$1/$file" 2>/dev/null
     done
     /bin/rmdir "$1" 2>/dev/null
 }
+is_live() {
+    [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
+}
 run_dir=""
-if (umask 077 && mkdir -p "$runtime_root") 2>/dev/null && [[ -O "$runtime_root" && ! -L "$runtime_root" ]]; then
-    for old in "$runtime_root"/*.*; do
+if [[ -n "${HOME:-}" ]] && (umask 077 && mkdir -p "$runtime/launch" "$runtime/sessions") 2>/dev/null; then
+    # A private copy, because the server outlives the c11 build that started it.
+    for old in "$runtime"/launch/*.*; do
         owner="${old##*/}"; owner="${owner%%.*}"
         [[ -d "$old" && "$owner" =~ ^[0-9]+$ ]] || continue
-        kill -0 "$owner" 2>/dev/null || clear_run "$old"
+        is_live "$owner" || clear_run "$old"
     done
-    run_dir="$(mktemp -d "$runtime_root/$$.XXXXXX" 2>/dev/null || true)"
+    run_dir="$(mktemp -d "$runtime/launch/$$.XXXXXX" 2>/dev/null || true)"
 fi
 if [[ -z "$run_dir" ]] || ! cp "$self_dir/dsh-c11.patch.yml" "$self_dir/dsh-c11.mjs" "$run_dir/" 2>/dev/null; then
     [[ -z "$run_dir" ]] || clear_run "$run_dir"
     exec "$REAL_DSH" "${profile_args[@]}" "$@"
 fi
 
-# The folder of (4). A new session's id is chosen here because dsh needs the folder before it has a
-# session. C11_DSH_SESSION names the one to resume.
-storage_base="$HOME/Library/Application Support/c11/runtime/dsh"
-[[ "$(uname -s)" == Darwin ]] || storage_base="${XDG_STATE_HOME:-$HOME/.local/state}/c11/runtime/dsh"
+# The folder of (4). A new session's id is chosen here, because dsh needs the folder before it has a
+# session; C11_DSH_SESSION names the one to resume.
 is_session_id() {
     [[ "$1" =~ ^session-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
 }
-# Clears a folder nothing can reach again: its dsh is gone and its session is not in that dsh home
-# (nothing was ever said in it, or it was deleted).
+owner_of() {
+    local owner=""
+    [[ -f "$1/.c11-owner" ]] && read -r owner < "$1/.c11-owner"
+    printf '%s' "$owner"
+}
+# Clears a folder nothing can reach again: no dsh runs on it, and its session was never stored (the
+# plugin records where it was, in .c11-session, when it tells c11) or has been deleted since.
 clear_unreachable_storage() {
-    local dir id owner home stored found
-    for dir in "$storage_base"/session-*; do
-        id="${dir##*/}"
+    local dir stored
+    for dir in "$runtime"/sessions/session-*; do
         [[ -d "$dir" && ! -L "$dir" && -f "$dir/.c11-owner" ]] || continue
-        is_session_id "$id" || continue
-        { read -r owner && IFS= read -r home; } < "$dir/.c11-owner" || continue
-        [[ "$owner" =~ ^[0-9]+$ && -d "$home/sessions" ]] || continue
-        kill -0 "$owner" 2>/dev/null && continue
-        found=0
-        for stored in "$home"/sessions/*/"$id"; do [[ -e "$stored" ]] && found=1; done
-        [[ "$found" == 1 ]] || /bin/rm -rf -- "$dir"
+        is_session_id "${dir##*/}" || continue
+        is_live "$(owner_of "$dir")" && continue
+        if [[ -f "$dir/.c11-session" ]]; then
+            stored="$(<"$dir/.c11-session")"
+            # A sessions folder that is missing altogether may be a disk that is not attached.
+            [[ -d "$stored" || ! -d "${stored%/*/*}" ]] && continue
+        fi
+        /bin/rm -rf -- "$dir"
     done
 }
 unset C11_DSH_NEW_SESSION C11_DSH_STORAGE_ROOT
@@ -136,13 +151,20 @@ for arg in "$@"; do
 done
 if [[ "$own_port" == 1 ]]; then
     session="${C11_DSH_SESSION:-}"
-    if [[ -z "$session" ]]; then
+    # A panel closed a moment ago: its dsh may take 5 s to stop, and holds the session until then.
+    if is_session_id "$session"; then
+        for _ in {1..12}; do is_live "$(owner_of "$runtime/sessions/$session")" || break; sleep 0.5; done
+    fi
+    # A session still open in another dsh cannot be reopened here, and its folder is taken.
+    if [[ -z "$session" ]] || { is_session_id "$session" && is_live "$(owner_of "$runtime/sessions/$session")"; }; then
         session="session-$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
         is_session_id "$session" && export C11_DSH_NEW_SESSION="$session"
     fi
-    if is_session_id "$session" && (umask 077 && mkdir -p "$storage_base/$session") 2>/dev/null \
-        && printf '%s\n%s\n' "$$" "${DSH_HOME:-$HOME/.dsh}" > "$storage_base/$session/.c11-owner"; then
-        export C11_DSH_STORAGE_ROOT="$storage_base/$session"
+    storage="$runtime/sessions/$session"
+    if is_session_id "$session" && (umask 077 && mkdir -p "$storage") 2>/dev/null \
+        && printf '%s\n' "$$" > "$storage/.c11-owner" \
+        && printf -- '- id: storage-json\n  config:\n    root: !!js process.env.C11_DSH_STORAGE_ROOT\n' >> "$run_dir/dsh-c11.patch.yml"; then
+        export C11_DSH_STORAGE_ROOT="$storage"
     fi
     clear_unreachable_storage
 fi
@@ -167,11 +189,18 @@ if [[ "${C11_DSH_CONSOLE_DISABLED:-}" == "1" || ! -t 2 ]]; then
     exec "$REAL_DSH" "$@"
 fi
 
-# If dsh ends before the plugin drew its prompt, the reason is in the error file: print it.
+# The plugin marks a normal end. Without the mark dsh failed to start or crashed: put the terminal
+# back and print the reason, which is in the error file.
 dsh_pid=$$
 (
-    while kill -0 "$dsh_pid" 2>/dev/null; do sleep 0.5; done
-    [[ -e "$run_dir/console-ready" || ! -s "$run_dir/stderr.log" ]] || cat "$run_dir/stderr.log"
+    checks=0
+    while kill -0 "$dsh_pid" 2>/dev/null; do
+        if (( checks < 60 )); then checks=$((checks + 1)); sleep 0.5; else sleep 5; fi
+    done
+    if [[ ! -e "$run_dir/console-closed" && -s "$run_dir/stderr.log" ]]; then
+        printf '\033[?2004l\033[?7h'
+        tail -n 40 "$run_dir/stderr.log"
+    fi
     clear_run "$run_dir"
 ) 2>/dev/null &
 disown 2>/dev/null || true

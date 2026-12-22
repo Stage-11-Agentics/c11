@@ -4,9 +4,4 @@
 - insert:
     - id: c11
       name: './dsh-c11.mjs'
-# dsh runs a scheduled task once in every open server that shares this folder. A server on a port of
-# its own (`--port 0`, as c11 starts them) can be one of many, so the wrapper names a folder for its
-# session here; any other server keeps dsh's own. Sessions and credentials are shared either way.
-- id: storage-json
-  config:
-    root: !!js process.env.C11_DSH_STORAGE_ROOT || dshHomePath('storages')
+# For a server started with `--port 0` the wrapper appends one more row, for `storage-json`.

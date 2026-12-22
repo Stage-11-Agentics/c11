@@ -38,7 +38,7 @@ focus on, the machine where this script is invoked.
       below and downloaded once to the Tart host's ~/c11-dsh-stage, where
       neither dsh nor any package script runs. Its model is a scripted mock
       (scripts/fixtures/dsh-mock-llm.mjs lists the MOCK: lines a prompt can
-      hold), it has no credential, and it can connect only to the guest itself.
+      hold), it has no credential, and the dsh process can connect only to the guest itself.
       pi-live and omp-live run the same agents against OpenRouter with a real
       model, and opencode-live runs the host's OpenCode the same way (from
       ~/.opencode/bin, Homebrew or PATH on the Tart host). They stage one credential: the OpenRouter key, read from

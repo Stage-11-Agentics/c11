@@ -65,7 +65,7 @@ class Terminal {
 }
 
 let runs = 0
-async function boot({ cols = 80, env = {}, controller = {}, terminal = true } = {}) {
+async function boot({ cols = 80, env = {}, controller = {}, terminal = true, before = () => {} } = {}) {
   const log = path.join(temp, `calls-${++runs}.log`)
   for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED']) delete process.env[key]
   Object.assign(process.env, {
@@ -76,10 +76,12 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true } = 
   const stdin = Object.assign(new EventEmitter(), {
     isTTY: terminal, isRaw: false, setRawMode(on) { this.isRaw = on }, resume() {}, pause() {},
   })
+  before(stdin)
   const stdout = Object.assign(new EventEmitter(), { isTTY: terminal, columns: cols, write: text => term.write(text) })
   const stderr = { isTTY: false, write: text => { stray.push(text); return true } }
   const stray = []
   for (const [key, value] of Object.entries({ stdin, stdout, stderr })) Object.defineProperty(process, key, { value, configurable: true })
+  process.removeAllListeners('SIGHUP')
   const listeners = {}
   const fire = (event, ...args) => (listeners[event] ?? []).map(({ fn }) => fn(...args))
   const calls = { create: [], resolve: [], prompt: [], cancel: [], select: [], sections: [] }
@@ -131,6 +133,8 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true } = 
     kinds: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
       .map(({ args, stdin }) => (stdin ? JSON.parse(stdin).native_event : args.slice(0, 2).join(' '))),
     stop: () => dispose(),
+    // dsh stops and starts a plugin when its patch file changes.
+    start: async () => { for (const event of Object.keys(listeners)) if (event !== 'webserver/entry-url') delete listeners[event]; module.apply(ctx); await sleep(20) },
   }
 }
 const store = id => fs.mkdirSync(path.join(temp, 'sessions', id), { recursive: true })
@@ -151,6 +155,7 @@ const tests = {
     const dsh = await boot({ env: { C11_AGENT_PROMPT: 'do the thing', C11_DSH_MODEL: 'mock/vendor/m1' } })
     assert.deepEqual([process.env.C11_AGENT_PROMPT, process.env.C11_DSH_MODEL], [undefined, undefined])
     await until('the brief', () => dsh.calls.prompt.length === 1)
+    dsh.event('user/message', { content: [{ type: 'text', text: 'do the thing' }], source: { kind: 'user', rpcId: dsh.calls.prompt[0].requestId } })
     assert.equal(dsh.calls.prompt[0].content[0].text, 'do the thing')
     assert.deepEqual(dsh.calls.select, [{ provider: 'mock', model: 'vendor/m1' }])
     assert.match(dsh.calls.sections[0].text, /Run c11 guide first/)
@@ -164,6 +169,9 @@ const tests = {
     await until('the turn-end notice', () => dsh.kinds().includes('notify --turn-end'))
     const wanted = fixtures.replies.find(({ name }) => name === 'done').lines.slice(2)
     assert.deepEqual(dsh.term.rows.slice(-wanted.length), wanted)
+    assert.equal(dsh.term.text.split('> do the thing').length, 2, 'the brief is echoed once')
+    assert.deepEqual(dsh.listeners['session/event'][0].options, { global: true })
+    assert.deepEqual(dsh.listeners['agent/status'][0].options, { global: true })
     const kinds = dsh.kinds().filter(kind => !/^(set-agent|rpc|conversation)/.test(kind))
     assert.deepEqual(kinds, ['session.created', 'agent-hook idle', 'agent-hook working', 'turn.started', 'turn.completed', 'agent-hook idle', 'notify --turn-end'])
     const reports = dsh.reports()
@@ -199,7 +207,11 @@ const tests = {
     store('session-new')
     const dsh = await boot({
       env: { C11_DSH_SESSION: 'session-gone' },
-      controller: { resolveAgent: async id => (id === 'session-gone' ? { error: new Error('not found') } : { agent: dsh.agentFor(id) }) },
+      controller: {
+        // dsh gives another id when the named session has something in it.
+        create: async request => { assert.equal(request.sessionId, 'session-gone'); return { sessionId: 'session-new' } },
+        resolveAgent: async id => (id === 'session-gone' ? { error: new Error('not found') } : { agent: dsh.agentFor(id) }),
+      },
     })
     await until('the new session', () => dsh.kinds().includes('session.created'))
     await until('rest', () => dsh.kinds().includes('agent-hook idle'))
@@ -209,9 +221,54 @@ const tests = {
     dsh.stop()
   },
 
+  async 'what was typed before the session is ready is sent after the brief, in order'() {
+    let open
+    const dsh = await boot({
+      env: { C11_AGENT_PROMPT: 'brief' },
+      controller: { create: request => new Promise(resolve => { open = () => resolve({ sessionId: request.sessionId ?? 'session-new' }) }) },
+    })
+    dsh.type('first\r')
+    dsh.type('second\r')
+    open()
+    await until('all three', () => dsh.calls.prompt.length === 3)
+    assert.deepEqual(dsh.calls.prompt.map(({ content }) => content[0].text), ['brief', 'first', 'second'])
+    dsh.stop()
+  },
+
+  async 'without a session a line is refused aloud, and the next one tries again'() {
+    let broken = true
+    const dsh = await boot({ controller: { create: async () => { if (broken) throw new Error('disk full'); return { sessionId: 'session-new' } } } })
+    dsh.type('lost\r')
+    await until('the refusal', () => /no session: disk full\. Nothing was sent/.test(dsh.term.text.replace(/\n/g, '')))
+    broken = false
+    dsh.type('kept\r')
+    await until('the prompt', () => dsh.calls.prompt.length === 1)
+    assert.equal(dsh.calls.prompt[0].content[0].text, 'kept')
+    dsh.stop()
+  },
+
+  async 'a failed turn says why and is reported as an error'() {
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.event('turn/end', { reason: { kind: 'error', error: { message: 'quota used up', code: 'X' } } })
+    await until('the report', () => dsh.kinds().includes('session.error'))
+    assert.match(dsh.term.text, /^✗ dsh: quota used up$/m)
+    assert.doesNotMatch(JSON.stringify(dsh.reports()), /quota/)
+    dsh.stop()
+  },
+
+  async 'a terminal another program part already reads is left to it'() {
+    const dsh = await boot({ before: stdin => stdin.on('data', () => {}) })
+    await sleep(20)
+    assert.equal(dsh.stdin.isRaw, false)
+    assert.equal(dsh.term.bytes, '')
+    dsh.stop()
+  },
+
   async 'the sign-in token stays off the screen until /url'() {
     const dsh = await boot({ cols: 200 })
     dsh.stdout.write(`dsh web: ${dsh.url.slice(0, 40)}`)
+    dsh.stderr.write('meanwhile\n')
     await sleep(200)
     dsh.stdout.write(`${dsh.url.slice(40)}\n`)
     dsh.stderr.write(`bare ${dsh.token}\n`)
@@ -223,7 +280,11 @@ const tests = {
     dsh.type('/url\r')
     await until('/url', () => dsh.term.bytes.includes(dsh.token))
     assert.equal(dsh.calls.prompt.length, 0)
+    dsh.term.bytes = ''
+    dsh.stdout.write(`dsh web: ${dsh.url.slice(0, 40)}`)
     dsh.stop()
+    assert.match(dsh.term.bytes, /dsh web: /)
+    assert.ok(!dsh.term.bytes.includes('SECRET'), 'half a token was left on the screen')
   },
 
   async 'a paste split anywhere is one message, and a draft survives a burst of output'() {
@@ -246,6 +307,28 @@ const tests = {
     assert.equal(dsh.calls.prompt[0].content[0].text, 'line one\nligne deux é')
     await sleep(20)
     assert.equal(dsh.term.last, '› ')
+    dsh.stop()
+  },
+
+  async 'a paste outlives a pause, a reload and a lost end'() {
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    assert.ok(dsh.term.bytes.startsWith('\x1b[?2004h'))
+    dsh.type('\x1b[20')
+    await sleep(100)
+    dsh.type('0~one\n')
+    dsh.stop()
+    await dsh.start()
+    dsh.type('two\r')
+    await sleep(20)
+    assert.equal(dsh.calls.prompt.length, 0, 'a half pasted message was sent')
+    assert.equal(dsh.term.last, '› one⏎two')
+    await sleep(1100)
+    dsh.type('\x03')
+    await sleep(20)
+    assert.equal(dsh.term.last, '› ')
+    dsh.type('typed\r')
+    await until('the prompt', () => dsh.calls.prompt.length === 1)
     dsh.stop()
   },
 
@@ -284,7 +367,8 @@ const tests = {
     try {
       dsh.status('running')
       dsh.type('\x03')
-      assert.deepEqual(dsh.calls.cancel, [{ sessionId: 'session-new' }])
+      dsh.type('\x03')
+      assert.deepEqual(dsh.calls.cancel, [{ sessionId: 'session-new' }, { sessionId: 'session-new' }])
       dsh.event('turn/end', { reason: { kind: 'aborted', reason: { kind: 'user' } } })
       dsh.status('idle')
       dsh.type('\x03')
@@ -372,6 +456,7 @@ const tests = {
     assert.deepEqual([dsh.stdout.write, dsh.stderr.write], dsh.writers)
     assert.equal(dsh.stdin.isRaw, false)
     assert.equal(dsh.stdin.listenerCount('data'), 0)
+    assert.ok(fs.existsSync(path.join(temp, 'console-closed')), 'the wrapper is told of an orderly end')
     assert.ok(dsh.term.bytes.endsWith('\x1b[?2004l\x1b[?7h'))
   },
 }

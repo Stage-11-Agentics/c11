@@ -1,4 +1,5 @@
-// Sandbox guest only: this dsh may connect to its own machine and nothing else. Any other TCP
+// Sandbox guest only: the dsh process may connect to its own machine and nothing else (a
+// program its shell tool starts is not covered; the scripted model starts none). Any other TCP
 // connection fails at once and its host is added to $HOME/c11-sandbox/agents/dsh/refused.log.
 import { appendFileSync } from 'node:fs'
 import net from 'node:net'

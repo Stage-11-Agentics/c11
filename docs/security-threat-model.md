@@ -1450,7 +1450,8 @@ Changes in 2.0.2 to 2.0.4:
   prompt with no dialog up, and the operator has left no unsent text-box
   text. Nobody else's input may sit in the composer undrawn. c11 records
   the operator's key and click stamps and its count of other writers'
-  writes when it writes the line; if either has moved since, 3 seconds
+  writes (input-port writes and keys sent over the socket) when it
+  writes the line; if either has moved since, 3 seconds
   must have passed since the newest of them, whether or not the panel
   has focus, and no other writer's input may be being written or
   waiting. The Return's own write checks the screen, the stamps and the

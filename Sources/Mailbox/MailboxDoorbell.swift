@@ -148,9 +148,9 @@ enum MailboxDoorbell {
         var withheldLine = false
         /// C11-748: Returns pressed in a row on a line already in the composer that the agent did not take. At
         /// `MailboxDoorbellRecovery.returnLimit` no more are pressed (`MailboxDoorbellRecovery.unrecoveredHold`).
-        /// It starts again with a submitted ring, a confirmed clear, or a fresh ring (which types only into a
-        /// composer it has read empty). No read of the screen starts it again: one look that lands mid-redraw
-        /// would otherwise renew the three Returns for good.
+        /// It starts again with a submitted ring, a confirmed clear, or a fresh ring's line going out (its
+        /// write checks the composer empty first). No read of the screen starts it again: one look that lands
+        /// mid-redraw would otherwise renew the three Returns for good.
         var strandedReturnsNotTaken = 0
         /// C11-748: c11 pressed its clear key on the line and no look confirmed the composer empty (the clear
         /// is unconfirmed, or someone typed after it). The screen may still show a line the agent has already
@@ -199,8 +199,12 @@ enum MailboxDoorbell {
             rungAt = now
             attempts.append(now)
             attempts.removeAll { now.timeIntervalSince($0) >= MailboxDoorbell.rateWindow }
-            // C11-748: a fresh ring types only into a composer it has read empty, so what is counted against
-            // an older line ends here.
+        }
+
+        /// C11-748: a fresh ring's line has gone out. Every write before it checked the composer empty, so
+        /// what was counted against an older line ends here, and not before: an attempt refused with no byte
+        /// written leaves an older line, and its count, where they were.
+        mutating func noteFreshLineWritten() {
             strandedReturnsNotTaken = 0
             clearUnconfirmed = false
         }
@@ -853,6 +857,22 @@ enum MailboxDoorbellSequence {
         guard let age = operatorKeyAge(keyAt: keyAt, inputAt: inputAt, now: now) else { return nil }
         guard age < MailboxDoorbell.quietWindow else { return nil }
         return age >= 0 ? MailboxDoorbell.quietWindow - age : MailboxDoorbell.quietWindow
+    }
+
+    /// C11-748: the ledger after a ring the operator's input cut short (they typed or clicked in the panel
+    /// before its end was known). `strandedEpoch` is set for the Return of a line already in the composer.
+    /// A Return that was written counts as pressed: toward the limit for such a line, and as a line that may
+    /// still be there for a fresh ring. True when the line is to be looked at again.
+    static func cutShortByOperator(ledger: inout MailboxDoorbell.Ledger, strandedEpoch: String?,
+                                   returnWritten: Bool, at now: Date) -> Bool {
+        if returnWritten {
+            if let strandedEpoch {
+                ledger.recordStrandedReturnNotTaken(at: now, epoch: strandedEpoch)
+            } else {
+                ledger.strandedPending = true
+            }
+        }
+        return strandedEpoch != nil || ledger.withheldLine || ledger.strandedPending
     }
 
     /// C11-748: the ledger after one read of the composer. A read without the line ends the stranded belief; a

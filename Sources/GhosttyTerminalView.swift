@@ -5214,6 +5214,10 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// sent with `c11 send --no-submit`. The mailbox push reads it to avoid
     /// splicing onto that draft.
     var lastOperatorKeyAt: Date?
+    /// C11-748: keys written to this terminal over the socket (`c11 send-key` and the sends that end in a
+    /// key), ever. A control key such as Ctrl+U moves no operator stamp and is no hc write, so the mailbox
+    /// reads this to know that someone else has put input in since its own line.
+    var socketKeyWrites: UInt64 = 0
     /// C11H-443: when the operator last pressed a key here, from the two stamps above and no
     /// new store. keyDown sets both to one time; a click sets only the input stamp and a
     /// program's draft only the key stamp, so the earlier of the two is the last key the

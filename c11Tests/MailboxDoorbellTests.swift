@@ -3582,7 +3582,9 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         ledger = read
         XCTAssertEqual(look(), .decide(.skip(reason: Recovery.unrecoveredHold)), "the line reads back: still no Return")
 
-        // What does: a confirmed clear, a submitted ring, or a fresh ring (typed only into an empty composer).
+        // What does: a confirmed clear, a submitted ring, or a fresh ring's line going out (its write checks
+        // the composer empty first). A fresh attempt that has written nothing yet does not: refused before
+        // its first byte, it would leave the old line, with a clean count, to be pressed three more times.
         var cleared = ledger
         Recovery.record(.recovered, in: &cleared)
         XCTAssertEqual(cleared.strandedReturnsNotTaken, 0)
@@ -3591,6 +3593,8 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertEqual(submitted.strandedReturnsNotTaken, 0)
         var fresh = ledger
         fresh.beginAttempt(at: t0.addingTimeInterval(400), epoch: "2000000|prompt")
+        XCTAssertEqual(fresh.strandedReturnsNotTaken, 3, "nothing written yet")
+        fresh.noteFreshLineWritten()
         XCTAssertEqual(fresh.strandedReturnsNotTaken, 0, "a new line is owed its own three Returns")
         fresh.endAttempt()
         fresh.strandedPending = true
@@ -3625,7 +3629,9 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
                            .decide(.skip(reason: Recovery.unrecoveredHold)), "\(outcome)")
             var again = ledger
             again.beginAttempt(at: Date(timeIntervalSince1970: 2_000), epoch: "2|prompt")
-            XCTAssertFalse(again.clearUnconfirmed, "a fresh ring read the composer empty")
+            XCTAssertTrue(again.clearUnconfirmed, "a fresh attempt that has written nothing lifts nothing")
+            again.noteFreshLineWritten()
+            XCTAssertFalse(again.clearUnconfirmed, "a fresh line went out: its write read the composer empty")
             again = ledger
             MailboxDoorbellSequence.coverAfterSubmit(ledger: &again, unread: ["a"])
             XCTAssertFalse(again.clearUnconfirmed)
@@ -3643,6 +3649,40 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
             XCTAssertEqual(MailboxDoorbellSequence.look(input(ledger), composer: .matches, busyExhausted: false),
                            .submitStranded, stop.rawValue)
         }
+    }
+
+    /// C11-748: a ring the operator's input cut short is not dropped. A Return that went out just before their
+    /// input counts as pressed (toward the limit when the line was already in the composer), and whenever
+    /// c11's line may still be there the panel is looked at again.
+    func testARingCutShortByTheOperatorIsCountedAndLookedAtAgain() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        func after(_ edit: (inout MailboxDoorbell.Ledger) -> Void, stranded: String?, returned: Bool)
+            -> (relook: Bool, ledger: MailboxDoorbell.Ledger) {
+            var ledger = MailboxDoorbell.Ledger()
+            edit(&ledger)
+            let relook = MailboxDoorbellSequence.cutShortByOperator(ledger: &ledger, strandedEpoch: stranded,
+                                                                    returnWritten: returned, at: now)
+            return (relook, ledger)
+        }
+        // The Return of a line already in the composer: written or not, the line is looked at again.
+        var cut = after({ $0.strandedPending = true }, stranded: "1|prompt", returned: true)
+        XCTAssertTrue(cut.relook)
+        XCTAssertEqual(cut.ledger.strandedReturnsNotTaken, 1, "pressed, and nothing waited to see it taken")
+        XCTAssertEqual(cut.ledger.rings(at: now), 1, "and under the cap")
+        cut = after({ $0.strandedPending = true }, stranded: "1|prompt", returned: false)
+        XCTAssertTrue(cut.relook)
+        XCTAssertEqual(cut.ledger.strandedReturnsNotTaken, 0)
+        // A fresh ring whose Return went out: the agent may not have taken it, so the line is looked for.
+        cut = after({ _ in }, stranded: nil, returned: true)
+        XCTAssertTrue(cut.relook)
+        XCTAssertTrue(cut.ledger.strandedPending)
+        // A fresh ring whose line went out and whose Return did not.
+        cut = after({ $0.withheldLine = true }, stranded: nil, returned: false)
+        XCTAssertTrue(cut.relook)
+        // A fresh ring that wrote nothing leaves nothing to look at.
+        cut = after({ _ in }, stranded: nil, returned: false)
+        XCTAssertFalse(cut.relook)
+        XCTAssertFalse(cut.ledger.strandedPending)
     }
 
     /// C11-748: the operator typed or clicked in the panel after c11's line went out. Their text may not be

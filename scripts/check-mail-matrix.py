@@ -149,7 +149,7 @@ print(json.dumps(out))''', root))
     # a ring (a Stop drain, or a recv already running).
     # Claude's inbox route is opt-in (C11_CLAUDE_NATIVE_MAIL=1); sandbox seats use the typed default.
     expected = {'claude': 'typed', 'grok': 'grok_leader', 'pi-live': 'pi_extension',
-                'opencode-live': 'opencode_plugin', 'omp-live': 'omp_extension', 'codex': 'typed', 'dsh': 'typed'}
+                'opencode-live': 'opencode_plugin', 'omp-live': 'omp_extension', 'codex': 'typed', 'dsh': 'dsh_plugin'}
     wrong = {k: v['route'] for k, v in rows.items() if v['route'] not in (None, expected.get(k[1]))}
     assert not wrong, 'unexpected delivery routes: %s' % wrong
     print('%-15s %-15s %-10s %-17s %s' % ('from', 'to', 'delivery', 'route', 'read'))

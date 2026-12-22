@@ -1533,7 +1533,7 @@ extension CMUXCLI {
     func activityAnalysisFlagPreflightSpec() -> CLIFlagPreflightSpec {
         CLIFlagPreflightSpec(
             flags: ["--json", "--utc", "--all-instances"],
-            valueOptions: ["--since", "--until", "--by", "--instance", "--format", "--state-root", "--claude-root", "--codex-root", "--journal"]
+            valueOptions: ["--since", "--until", "--by", "--instance", "--format", "--state-root", "--claude-root", "--codex-root", "--dsh-root", "--journal"]
         )
     }
 

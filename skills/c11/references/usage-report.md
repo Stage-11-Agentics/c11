@@ -37,7 +37,8 @@ local timezone and its calendar boundaries, including daylight saving changes;
 `--utc` selects UTC. JSON exposes `timezone`, `daily`, `hour_of_day_events`, and
 `instance_scope`.
 
-Usage reads `~/.claude/projects/**/*.jsonl` and `~/.codex/sessions/**/*.jsonl`.
+Usage reads `~/.claude/projects/**/*.jsonl`, `~/.codex/sessions/**/*.jsonl` and
+DeepSeek Harness (`dsh`) logs under `$DSH_HOME/sessions` (default `~/.dsh/sessions`).
 It joins native session IDs to the read-only lifecycle journal's `session_id`,
 `tab_id` (the persisted panel UUID), `agent_kind`, `workspace_id`, and
 `committed_at_ms` columns. Panel grouping considers distinct panel IDs, so a
@@ -54,6 +55,33 @@ links preserve all tokens. `unattributed_basis` states the aggregate's meaning:
 on panel, model and harness axes it counts tokens with no unique panel link;
 on the workspace axis it also includes unknown workspace ownership. Other
 harness transcripts are not yet parsed.
+
+dsh logs are zstd, which the CLI cannot decode, so the bundled `dsh-usage.mjs`
+reads them with the first `node` on `PATH` that has zstd (22.15 or later; dsh
+itself needs a newer one). It prints counts, ids, provider and model names and
+times, never text. Each logged model call counts once: messages, failed or
+retried attempts, and compaction summaries. Only the newest format generation in
+a session folder counts, and history a fork, side conversation or rewind copied
+counts in its source. A subagent has its own log; its tokens belong to the panel
+of the session at the top of its chain. dsh reports uncached input separately, so
+nothing is subtracted, and any cache write has an unknown lifetime. What cannot be
+read is a gap, never a zero:
+
+- `missing_dsh_root`, `dsh_node_with_zstd_unavailable`, `dsh_reader_missing`,
+  `dsh_reader_failed`: no dsh usage is in the result.
+- `dsh_reader_timed_out`, `dsh_reader_incomplete`: only part of it is. The reader
+  gets 120 seconds; `C11_DSH_USAGE_TIMEOUT_SECONDS` (1 to 600) changes that.
+- `dsh_file_unreadable`, `dsh_file_corrupt`, `dsh_folder_unreadable`,
+  `dsh_line_malformed`, `dsh_line_oversized`, `dsh_usage_malformed`: that part of
+  a log is missing. `dsh_final_record_torn` is the last append cut short, which
+  dsh drops too.
+- `dsh_calls_without_usage`: dsh logged a model call without its tokens. It never
+  records them for session titles and its web search;
+  `analysis_counts.dsh_<kind>_calls_without_usage` says how many of each.
+- `dsh_copied_usage_source_missing`: the original of some copied history is gone,
+  so the copy is counted once, with no panel. `dsh_copied_history_end_unknown`,
+  `dsh_parent_session_missing`, `dsh_generation_stored_twice` and
+  `dsh_format_unrecognized` name other doubts about a log.
 
 Claude streaming snapshots are deduplicated globally by message ID and request
 ID, retaining the most complete token snapshot across files and copied/forked
@@ -107,9 +135,10 @@ oversized lines and unreadable files are visible gaps. Bad-line counts are
 reported by kind. An oversized line is discarded through its newline, then the
 reader continues. A bounded root-type prefix filter and raw byte filters skip
 irrelevant lines before JSON decoding; unfamiliar key ordering or escaping falls
-back to decoding. Foundation temporaries drain per bounded chunk. Claude and
-Codex files with mtime before `--since` are skipped and counted, with
-`claude_file_mtime_filter_applied` / `codex_file_mtime_filter_applied`:
+back to decoding. Foundation temporaries drain per bounded chunk. Claude,
+Codex and dsh files with mtime before `--since` are skipped and counted, with
+`claude_file_mtime_filter_applied` / `codex_file_mtime_filter_applied` /
+`dsh_file_mtime_filter_applied`:
 mtime filtering assumes native append-only transcripts, so imported files whose
 mtime predates their message timestamps can be omitted. Each retained Codex
 file keeps its pre-window counter baseline in append order. Historical Codex samples
@@ -215,8 +244,8 @@ claim about panels restored before it or work hidden by missing events.
 Open/censored panel lifetimes are counted separately from completed lifetimes.
 
 For synthetic fixtures or alternate stores, use `--state-root <directory>`,
-`--claude-root <directory>`, `--codex-root <directory>`, and repeatable
-`--journal <lifecycle.sqlite3>`. Directory roots are resolved through symlinks
+`--claude-root <directory>`, `--codex-root <directory>`, `--dsh-root <sessions
+directory>`, and repeatable `--journal <lifecycle.sqlite3>`. Directory roots are resolved through symlinks
 before enumeration, including the state root’s `events` and `journal` directories.
 These do not modify the selected stores.
 The shared event-directory override, where supported by the app build, also

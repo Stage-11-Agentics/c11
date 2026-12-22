@@ -12,7 +12,9 @@ enum ActivityAnalysisCommand {
     Reads local transcripts and history without a socket. Unknown is never zero.
     Usage defaults to 30 days ending at command start or --until; --since all reads full retained history.
     File overrides: --state-root <directory>, --claude-root <directory>,
-    --codex-root <directory>, --journal <lifecycle.sqlite3> (repeatable).
+    --codex-root <directory>, --dsh-root <sessions directory>,
+    --journal <lifecycle.sqlite3> (repeatable).
+    DeepSeek Harness (dsh) sessions are read by a node on PATH that has zstd; without one they are a coverage gap.
     Report defaults to production instances; use --instance or --all-instances for tagged builds.
     Calendar buckets use local time unless --utc is supplied.
     """
@@ -114,6 +116,7 @@ enum ActivityAnalysisCommand {
         var state: URL
         var claude: URL
         var codex: URL
+        var dsh: URL
         init(_ args: [String], json: Bool, command: String) throws {
             let home = FileManager.default.homeDirectoryForCurrentUser
             // Read-only resolution: do not trigger the app's state migration from an offline query.
@@ -122,9 +125,13 @@ enum ActivityAnalysisCommand {
             state = support.appendingPathComponent(C11Identity.stateDirectoryName)
             claude = home.appendingPathComponent(".claude/projects")
             codex = home.appendingPathComponent(".codex/sessions")
+            // dsh treats a blank DSH_HOME as unset.
+            let dshHome = (ProcessInfo.processInfo.environment["DSH_HOME"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            dsh = (dshHome.isEmpty ? home.appendingPathComponent(".dsh") : URL(fileURLWithPath: (dshHome as NSString).expandingTildeInPath))
+                .appendingPathComponent("sessions")
             self.json = json
             var i = 0
-            let names: Set<String> = ["--since", "--until", "--by", "--instance", "--format", "--state-root", "--claude-root", "--codex-root", "--journal"]
+            let names: Set<String> = ["--since", "--until", "--by", "--instance", "--format", "--state-root", "--claude-root", "--codex-root", "--dsh-root", "--journal"]
             while i < args.count {
                 if args[i] == "--json" { self.json = true; i += 1; continue }
                 if args[i] == "--utc" { utc = true; i += 1; continue }
@@ -162,6 +169,7 @@ enum ActivityAnalysisCommand {
             if let p = value("--state-root") { state = URL(fileURLWithPath: p) }
             if let p = value("--claude-root") { claude = URL(fileURLWithPath: p) }
             if let p = value("--codex-root") { codex = URL(fileURLWithPath: p) }
+            if let p = value("--dsh-root") { dsh = URL(fileURLWithPath: p) }
             guard ["panel", "workspace", "model", "harness"].contains(value("--by") ?? "model") else { throw CLIError(message: "usage: invalid --by") }
             guard ["md", "json"].contains(value("--format") ?? "md") else { throw CLIError(message: "report: invalid --format") }
         }
@@ -392,6 +400,114 @@ enum ActivityAnalysisCommand {
         var row = UsageRow(session: session, harness: "claude", model: pool.intern(text(m["model"]) ?? "unknown"), timestamp: date(d["timestamp"]), tokens: tokens, speed: pool.intern(text(u["speed"]) ?? "standard"))
         row.firstOutput = tokens.output; row.minimumOutput = tokens.output
         return (key, row)
+    }
+    /// Every distinct `node` on PATH, in order. Version managers can leave an old one first.
+    private static func nodes() -> [String] {
+        var seen = Set<String>()
+        return (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").compactMap { folder in
+            let path = "\(folder)/node"
+            guard folder.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path),
+                  seen.insert(URL(fileURLWithPath: path).resolvingSymlinksInPath().path).inserted else { return nil }
+            return path
+        }.prefix(8).map { $0 }
+    }
+    /// Calls from DeepSeek Harness session logs. They are zstd, which neither this
+    /// binary nor macOS can decode, so the bundled dsh-usage.mjs reads them under the
+    /// operator's own node. It prints counts, ids, models and times, never text.
+    /// Rows stream to `consume`; whatever stops the reader is a gap, never a zero.
+    private static func dshUsage(_ options: Options, until: Date?, _ consume: (UsageRow) -> Void)
+        -> (gaps: Set<String>, skipped: [String: Int], analysis: [String: Int64]) {
+        var gaps = Set<String>(), skipped: [String: Int] = [:], analysis: [String: Int64] = [:]
+        let root = options.dsh.resolvingSymlinksInPath()
+        guard FileManager.default.fileExists(atPath: root.path) else { return (["missing_dsh_root"], [:], [:]) }
+        guard let reader = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("dsh-usage.mjs"),
+              FileManager.default.isReadableFile(atPath: reader.path) else { return (["dsh_reader_missing"], [:], [:]) }
+        var arguments = [reader.path, "--root", root.path]
+        if let since = options.since { arguments += ["--since-ms", String(max(0, Int64(since.timeIntervalSince1970 * 1000)))] }
+        // Both of these load other code into node.
+        let environment = ProcessInfo.processInfo.environment.filter { !["NODE_OPTIONS", "NODE_PATH"].contains($0.key) }
+        let seconds = min(600, max(1, environment["C11_DSH_USAGE_TIMEOUT_SECONDS"].flatMap(Double.init) ?? 120))
+        let deadline = DispatchTime.now() + seconds
+
+        var pool = StringPool(), finished = false, received = false
+        func take(_ line: Data) {
+            guard let row = (try? JSONSerialization.jsonObject(with: line)) as? Object, let kind = text(row["k"]) else {
+                gaps.insert("dsh_reader_incomplete"); return
+            }
+            received = true
+            let timestamp = (row["t"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+            let name = text(row["n"]) ?? "unknown"
+            switch kind {
+            case "usage":
+                let u = (row["u"] as? [NSNumber] ?? []).map { max(0, $0.int64Value) }
+                guard u.count == 5 else { gaps.insert("dsh_reader_incomplete"); return }
+                // dsh's input is already the uncached part, and it records no write lifetime.
+                var usage = UsageRow(session: pool.intern(text(row["s"]) ?? "unknown"), harness: "dsh",
+                    model: pool.intern(text(row["m"]) ?? "unknown"), timestamp: timestamp,
+                    tokens: Tokens(input: u[0], output: u[1], read: u[2], writeUnknown: u[3], reasoning: u[4], calls: 1))
+                usage.attributionUnknown = row["x"] != nil
+                consume(usage)
+            case "unrecorded":
+                if let timestamp, let since = options.since, timestamp < since { return }
+                if let timestamp, let until, timestamp > until { return }
+                gaps.insert("dsh_calls_without_usage")
+                analysis["dsh_\(name)_calls_without_usage", default: 0] += 1
+            case "count":
+                if ["dsh_files_before_since_skipped", "dsh_files_unreadable"].contains(name) { skipped[name] = Int(number(row["v"])) }
+                else { analysis[name] = number(row["v"]) }
+            case "gap": gaps.insert(name)
+            case "done": finished = true
+            default: gaps.insert("dsh_reader_incomplete")
+            }
+        }
+
+        var failed = false
+        for node in nodes() {
+            let process = Process(), pipe = Pipe(), exited = DispatchSemaphore(value: 0)
+            process.executableURL = URL(fileURLWithPath: node)
+            process.arguments = arguments
+            process.environment = environment
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            process.terminationHandler = { _ in exited.signal() }
+            guard (try? process.run()) != nil else { failed = true; continue }
+            try? pipe.fileHandleForWriting.close()
+            let input = pipe.fileHandleForReading
+            var pending = Data(), open = true, timedOut = false
+            while open {
+                // A node that is a shell shim can leave a child holding the pipe, so never block in read.
+                let now = DispatchTime.now()
+                guard now < deadline else { timedOut = true; break }
+                var ready = pollfd(fd: input.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                let left = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000
+                guard poll(&ready, 1, Int32(min(left + 1, 1000))) > 0 else { continue }
+                autoreleasepool {
+                    var bytes = [UInt8](repeating: 0, count: 65536)
+                    let count = read(input.fileDescriptor, &bytes, bytes.count)
+                    if count < 0 && errno == EINTR { return }
+                    guard count > 0 else { open = false; return }
+                    pending.append(contentsOf: bytes[0..<count])
+                    var cursor = pending.startIndex
+                    while let end = pending[cursor...].firstIndex(of: 10) {
+                        take(Data(pending[cursor..<end])); cursor = pending.index(after: end)
+                    }
+                    pending = Data(pending[cursor...])
+                    if pending.count > 1 << 20 { open = false; gaps.insert("dsh_reader_incomplete") }
+                }
+            }
+            try? input.close()
+            if timedOut || exited.wait(timeout: .now() + 2) == .timedOut {
+                CLIProcessRunner.terminate(process: process, finished: exited)
+            }
+            if timedOut { gaps.insert("dsh_reader_timed_out"); return (gaps, skipped, analysis) }
+            if finished { return (gaps, skipped, analysis) }
+            // Rows already folded in cannot be taken back, so only a silent failure tries the next node.
+            if received { gaps.insert("dsh_reader_incomplete"); return (gaps, skipped, analysis) }
+            if process.isRunning || process.terminationStatus != 3 { failed = true }
+        }
+        gaps.insert(failed ? "dsh_reader_failed" : "dsh_node_with_zstd_unavailable")
+        return (gaps, skipped, analysis)
     }
     private static func usageResult(_ options: Options, gaps: inout Set<String>, until: Date? = nil) throws -> Object {
         let attribution = links(options, gaps: &gaps)
@@ -630,6 +746,10 @@ enum ActivityAnalysisCommand {
         // row array or retained historical Foundation objects is required.
         for row in claude.values { consume(row) }
         for candidate in codex.values { consume(candidate.row) }
+        let dsh = dshUsage(options, until: until) { consume($0) }
+        gaps.formUnion(dsh.gaps)
+        counts.merge(dsh.skipped) { $0 + $1 }
+        analysis.merge(dsh.analysis) { $0 + $1 }
         gaps.insert("transcript_retention_and_unrecorded_usage_unknown")
         let groupRows: [Object] = groups.keys.sorted().map { key in
             var result = groups[key]!.json; result["key"] = key
@@ -653,7 +773,7 @@ enum ActivityAnalysisCommand {
         return ["schema_version": 1, "by": axis, "since": options.since.map(iso.string) as Any? ?? null, "effective_window": window,
                 "totals": totalJSON, "unattributed": unattributed.json, "groups": groupRows,
                 "until": until.map(iso.string) as Any? ?? null, "skipped_counts": counts, "analysis_counts": analysis,
-                "snapshot_basis": "Claude upgrades compare the selected most-complete snapshot with first seen in sorted transcript path/append order, and with minimum observed output. This order may differ from another scanner. Codex deltas follow each rollout's append chain; copies use full timestamp/last/total tuples across source sessions.",
+                "snapshot_basis": "Claude upgrades compare the selected most-complete snapshot with first seen in sorted transcript path/append order, and with minimum observed output. This order may differ from another scanner. Codex deltas follow each rollout's append chain; copies use full timestamp/last/total tuples across source sessions. dsh counts each logged model call once, from the newest format generation; history a fork copied counts in its source.",
                 "unattributed_basis": axis == "workspace" ? "No unique native panel link or no workspace mapping at usage time" : "No unique native session-to-panel link",
                 "coverage_gaps": gaps.sorted(), "pricing_basis": "Current catalog standard API list rates, not subscription spend or historical billing. Unknown Codex cache writes have explicit lower/upper bounds; missing rates, TTL or request context can leave the upper bound unknown."]
     }

@@ -630,6 +630,9 @@ enum HCMachineSetup {
     /// The Claude wrapper and its note, which the installer takes only as a set
     /// (scripts/c11-atlas-relay.sh `has_claude`).
     static let kitWrapperFiles = ["claude", "c11-agent-note.sh", "c11-agent-note.txt"]
+    /// The dsh wrapper with the plugin it loads: also a set (`DSH_FILES` there).
+    /// The mail stream module stays here, because that stream does not cross the relay.
+    static let kitDshFiles = ["dsh", "dsh-c11.patch.yml", "dsh-c11.mjs"]
 
     static func relayCommand(session: String, dir: String) -> String {
         "umask 077; cd \"\(dir)\" && tar -xf \(kitArchiveName) && /bin/sh \"\(dir)/c11-atlas-relay.sh\" install --session \(session) --cli \"\(dir)/\(kitCLIPath)\""
@@ -653,7 +656,7 @@ enum HCMachineSetup {
     /// C11H-392 (Astra 1 on #384): the relay kit's payload, laid out under
     /// `root` as the app the installer reads around `--cli` (`kit_plan`): the
     /// CLI for that machine, and from this app its Info.plist, its Claude
-    /// wrapper with the agent note, and the bundled c11 skill. With the CLI
+    /// wrapper with the agent note, its dsh wrapper, and the bundled c11 skill. With the CLI
     /// alone a fresh kit has no `bin/claude`, so Claude there runs without
     /// c11's wrapper, its Stop mail drain and its launch note. A part this app
     /// lacks is left out, as before. Returns the payload's CLI. A CLI from
@@ -682,8 +685,9 @@ enum HCMachineSetup {
         let plist = contents.appendingPathComponent("Info.plist")
         if files.fileExists(atPath: plist.path) { try files.copyItem(at: plist, to: kit.appendingPathComponent("Info.plist")) }
         let appBin = contents.appendingPathComponent("Resources/bin", isDirectory: true)
-        if kitWrapperFiles.allSatisfy({ files.fileExists(atPath: appBin.appendingPathComponent($0).path) }) {
-            for name in kitWrapperFiles {
+        for set in [kitWrapperFiles, kitDshFiles]
+        where set.allSatisfy({ files.fileExists(atPath: appBin.appendingPathComponent($0).path) }) {
+            for name in set {
                 try files.copyItem(at: appBin.appendingPathComponent(name), to: bin.appendingPathComponent(name))
             }
         }

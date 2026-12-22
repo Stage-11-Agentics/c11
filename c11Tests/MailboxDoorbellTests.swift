@@ -1625,10 +1625,14 @@ final class MailboxNativeDoorbellTests: XCTestCase {
     func testInlineDeliveryFrameNamesItsEnvelopes() {
         let broker = MailboxNativeDoorbell(), reg = inlineRegistration()
         let sent = expectation(description: "inline frame")
+        let asked = Int64(Date().timeIntervalSince1970 * 1000)
         broker.register(reg, write: { frame in
             if frame["type"] as? String == "deliver" {
                 XCTAssertEqual(frame["inline"] as? Bool, true)
                 XCTAssertEqual(frame["ids"] as? [String], ["01M6HZ7FRRAB13BQZTPFRJXV76"])
+                let sentAt = (frame["sent_at_ms"] as? NSNumber)?.int64Value ?? 0
+                XCTAssertGreaterThanOrEqual(sentAt, asked, "a consumer that reads this late has to see it")
+                XCTAssertLessThanOrEqual(sentAt, Int64(Date().timeIntervalSince1970 * 1000))
                 sent.fulfill()
             }
             return true
@@ -2290,6 +2294,23 @@ final class MailboxNativeDoorbellTests: XCTestCase {
         XCTAssertFalse(omp.matches(process: .init(pid: 123, startTime: 456), kind: "pi"))
         XCTAssertFalse(registration().matches(process: .init(pid: 123, startTime: 456), kind: "omp"))
         XCTAssertFalse(omp.matches(process: .init(pid: 123, startTime: 457), kind: "omp"))
+    }
+
+    func testDshRouteBindsOnlyToDshAndHandsARefusalToTheTypedDoorbell() {
+        XCTAssertEqual(MailboxNativeDoorbell.Route(rawValue: "dsh_plugin"), .dshPlugin)
+        let dsh = registration(route: .dshPlugin)
+        let process = MailboxStdinBuffer.AgentProcess(pid: dsh.agentPID, startTime: dsh.processStart)
+        XCTAssertTrue(dsh.matches(process: process, kind: "dsh"))
+        XCTAssertFalse(dsh.matches(process: process, kind: "pi"))
+        XCTAssertFalse(registration().matches(process: process, kind: "dsh"))
+        // dsh's console has a composer reader, and the plugin takes its prompt
+        // back before it refuses, so the same mail goes to the typed doorbell.
+        XCTAssertTrue(PromptInputClassifier.supportsComposer(harness: "dsh"))
+        XCTAssertTrue(MailboxNativeDoorbell.failureSticksToTypedGate(route: .dshPlugin, reason: "native_rejected"))
+        let failed = MailboxNativeDoorbell.Fallback(registration: dsh, ids: ["a"], reason: "native_rejected")
+        XCTAssertTrue(failed.blocksNative(registrationID: dsh.id, unreadIDs: ["a"], coveredIDs: []))
+        XCTAssertFalse(failed.blocksTyped(unreadIDs: ["a"], coveredIDs: []))
+        XCTAssertFalse(failed.blocksNative(registrationID: UUID(), unreadIDs: ["a"], coveredIDs: []), "a restarted plugin tries native again")
     }
 
     func testOmpRejectedBusyDoesNotStickFallback() {

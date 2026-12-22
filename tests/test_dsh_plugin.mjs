@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +22,7 @@ const until = async (what, test) => {
 // The plugin runs from a private copy, as the wrapper makes one.
 const plugin = path.join(temp, 'dsh-c11.mjs')
 fs.copyFileSync(path.join(root, 'Resources/bin/dsh-c11.mjs'), plugin)
+fs.copyFileSync(path.join(root, 'Resources/bin/mailbox-native.mjs'), path.join(temp, 'mailbox-native.mjs'))
 fs.writeFileSync(path.join(temp, 'note.txt'), 'c11 9.9.9. Run c11 guide first.')
 
 // Records each call as one JSON line: argv, stdin, and the interactive PID it was given.
@@ -29,7 +31,7 @@ fs.writeFileSync(cli, `#!/usr/bin/env node
 const args = process.argv.slice(2)
 let stdin = ''
 if (args.includes('--stdin') || args.includes('--url-stdin')) stdin = require('node:fs').readFileSync(0, 'utf8')
-require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args.slice(2), parent: process.ppid, stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
+require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args[0] === '--socket' ? args.slice(2) : args, parent: process.ppid, stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
 if (args.includes('browser') && !args.includes('--close')) {
   // Answers as c11 does: a panel opens once, and --if-open never opens one.
   const fs = require('node:fs'), open = process.env.FAKE_C11_LOG + '.open'
@@ -76,7 +78,7 @@ class Terminal {
 let runs = 0
 async function boot({ cols = 80, env = {}, controller = {}, terminal = true, before = () => {} } = {}) {
   const log = path.join(temp, `calls-${++runs}.log`)
-  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY', 'FAKE_C11_PLACEMENT']) delete process.env[key]
+  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY', 'C11_DSH_NATIVE_MAIL_DISABLED', 'FAKE_C11_PLACEMENT']) delete process.env[key]
   Object.assign(process.env, {
     C11_AGENT_HOOK_CLI: cli, C11_SOCKET_PATH: '/fake.sock', FAKE_C11_LOG: log, C11_AGENT_INTERACTIVE_PID: '1',
     C11_PANEL_ID: 'PANEL', C11_TAB_ID: 'PANEL', C11_WORKSPACE_ID: 'WORKSPACE', DSH_HOME: path.join(temp, `home-${runs}`), ...env,
@@ -150,6 +152,47 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true, bef
     stop: () => dispose(),
     // dsh stops and starts a plugin when its patch file changes.
     start: async () => { for (const event of Object.keys(listeners)) if (event !== 'webserver/entry-url') delete listeners[event]; module.apply(ctx); await sleep(20) },
+  }
+}
+// c11's end of the mail stream, and a dsh whose session keeps a real queue. `claim` is the session
+// taking its next prompt, as dsh does at the start of a turn.
+const DOORBELL = 'c11 mail waiting: run c11 mailbox recv --ack'
+async function mailbox({ env = {}, prompt } = {}) {
+  const socketPath = path.join(temp, `m${runs}.sock`)
+  const frames = [], subscribed = [], peers = []
+  const server = net.createServer(peer => {
+    peers.push(peer)
+    peer.on('error', () => {})
+    let text = ''
+    peer.on('data', chunk => {
+      text += chunk
+      for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
+        const frame = JSON.parse(text.slice(0, end))
+        if (frame.method) { subscribed.push(frame.params); peer.write(JSON.stringify({ id: frame.id, ok: true, result: { subscription_id: 'S' } }) + '\n') } else frames.push(frame)
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(socketPath, resolve))
+  const queue = [], asked = [], opening = { ms: 0 }
+  const inbox = {
+    nextStep: [], get nextTurn() { return [...queue] },
+    remove(id) { const at = queue.findIndex(message => message.id === id); if (at >= 0) queue.splice(at, 1); return at >= 0 },
+  }
+  const admit = request => { asked.push(request); queue.push({ id: `m-${request.requestId}`, source: { kind: 'user', rpcId: request.requestId }, text: request.content[0].text }); return { accepted: true } }
+  const dsh = await boot({
+    env: { C11_SOCKET_PATH: socketPath, C11_AGENT_INTERACTIVE_PID: String(process.pid), ...env },
+    controller: {
+      prompt: request => (prompt ? prompt(request, admit) : admit(request)),
+      resolveAgent: async id => { await sleep(opening.ms); return { agent: dsh.agentFor(id) } },
+    },
+    before: () => {},
+  })
+  dsh.agentFor('session-new').inbox = inbox
+  return {
+    dsh, queue, asked, opening, frames, subscribed,
+    ring: (id, sentAt = Date.now()) => peers.at(-1).write(JSON.stringify({ type: 'deliver', delivery_id: id, text: DOORBELL, sent_at_ms: sentAt }) + '\n'),
+    claim: () => { const message = queue.shift(); dsh.fire('agent/inbox/claimed', { agent: dsh.agentFor('session-new'), message, turn: 1 }); return message },
+    end: () => { dsh.stop(); for (const peer of peers) peer.destroy(); server.close() },
   }
 }
 const store = id => fs.mkdirSync(path.join(temp, 'sessions', id), { recursive: true })
@@ -428,9 +471,12 @@ const tests = {
 
   async 'on another machine /web opens nothing and says so'() {
     const dsh = await boot({ cols: 200, env: { C11_DSH_RELAY: '1' } })
-    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    await until('the session', () => dsh.term.bytes.includes('state=idle'))
     dsh.type('/web\r')
     await until('the line', () => dsh.term.text.includes('can be opened only there'))
+    dsh.type('/url\r')
+    await until('the address', () => dsh.term.text.includes('c11 cannot open it from yours'))
+    assert.ok(!dsh.term.text.includes('/web opens it'), 'nothing points at a command that does not work there')
     await sleep(100)
     assert.deepEqual(dsh.web(), [])
     dsh.stop()
@@ -617,6 +663,139 @@ const tests = {
     dsh.status('running')
     dsh.type('\x03')
     await sleep(500)
+    dsh.stop()
+  },
+
+  async 'mail arrives as a prompt and is accepted when the session claims it'() {
+    const mail = await mailbox()
+    await until('the subscription', () => mail.subscribed.length === 1)
+    assert.deepEqual(mail.subscribed[0], { panel_id: 'PANEL', agent_pid: process.pid, session_id: 'session-new', route: 'dsh_plugin', can_queue: false })
+    mail.dsh.type('half a line')
+    mail.ring('one')
+    await until('the prompt', () => mail.queue.length === 1)
+    assert.equal(mail.queue[0].text, DOORBELL)
+    await sleep(100)
+    assert.deepEqual(mail.frames, [], 'a queued prompt is not an accepted one')
+    const message = mail.claim()
+    await until('the answer', () => mail.frames.length === 1)
+    assert.deepEqual(mail.frames[0], { type: 'accepted', delivery_id: 'one' })
+    mail.dsh.event('user/message', { content: [{ type: 'text', text: DOORBELL }], source: message.source })
+    await sleep(20)
+    assert.ok(mail.dsh.term.text.includes(`> ${DOORBELL}`), 'the operator sees what woke the agent')
+    assert.equal(mail.dsh.term.last, '› half a line', 'the draft is untouched')
+    mail.end()
+  },
+
+  async 'a busy session refuses mail before anything is queued'() {
+    const mail = await mailbox()
+    await until('the subscription', () => mail.subscribed.length === 1)
+    mail.dsh.status('running')
+    mail.ring('busy')
+    await until('the refusal', () => mail.frames.length === 1)
+    mail.dsh.status('idle')
+    mail.queue.push({ id: 'theirs', source: { kind: 'user', rpcId: 'web' } })
+    mail.ring('queued')
+    await until('the second refusal', () => mail.frames.length === 2)
+    assert.deepEqual(mail.frames.map(({ type }) => type), ['rejected', 'rejected'])
+    assert.deepEqual(mail.queue.map(({ id }) => id), ['theirs'])
+    assert.deepEqual(mail.asked, [], 'dsh was asked for nothing')
+    mail.end()
+  },
+
+  async 'mail nobody claims is taken back before c11 is told no'() {
+    let late = null
+    const mail = await mailbox({ prompt: (request, admit) => (late ? new Promise(resolve => { late.admit = () => resolve(admit(request)) }) : admit(request)) })
+    await until('the subscription', () => mail.subscribed.length === 1)
+    let queuedAtAnswer = null
+    const watch = setInterval(() => { if (mail.frames.length === 1) queuedAtAnswer ??= mail.queue.length }, 1)
+    mail.ring('unclaimed')
+    await until('the prompt', () => mail.queue.length === 1)
+    await until('the refusal', () => mail.frames.length === 1)
+    await sleep(10)
+    clearInterval(watch)
+    assert.deepEqual([mail.frames[0].type, queuedAtAnswer], ['rejected', 0])
+    // dsh admits this one only after c11 was told no: it is taken back too.
+    late = {}
+    mail.ring('late')
+    await until('the second refusal', () => mail.frames.length === 2)
+    late.admit()
+    await sleep(20)
+    assert.deepEqual([mail.frames[1].type, mail.queue.length], ['rejected', 0])
+    mail.end()
+  },
+
+  async 'mail c11 has given up on is never sent to dsh'() {
+    const mail = await mailbox()
+    await until('the subscription', () => mail.subscribed.length === 1)
+    // Read late, as after dsh was too busy to look: c11's two seconds ran out, and it typed instead.
+    mail.ring('stale', Date.now() - 1600)
+    await until('the refusal', () => mail.frames.length === 1)
+    // Opening the session takes the rest of the time.
+    mail.opening.ms = 120
+    mail.ring('slow', Date.now() - 1400)
+    await until('the second refusal', () => mail.frames.length === 2)
+    mail.opening.ms = 0
+    assert.deepEqual([mail.frames.map(({ type }) => type), mail.asked], [['rejected', 'rejected'], []])
+    // The time left is what counts, not a fresh 1.5 s.
+    const at = Date.now()
+    mail.ring('short', at - 1200)
+    await until('the third refusal', () => mail.frames.length === 3)
+    assert.ok(Date.now() - at < 1000, `${Date.now() - at} ms`)
+    assert.deepEqual([mail.asked.length, mail.queue.length], [1, 0])
+    mail.end()
+  },
+
+  async 'a plugin restart takes unclaimed mail back and subscribes again'() {
+    const mail = await mailbox()
+    await until('the subscription', () => mail.subscribed.length === 1)
+    mail.ring('cut')
+    await until('the prompt', () => mail.queue.length === 1)
+    mail.dsh.stop()
+    assert.equal(mail.queue.length, 0, 'c11 rings again, so this copy must go')
+    await mail.dsh.start()
+    await until('the new subscription', () => mail.subscribed.length === 2)
+    assert.equal(mail.subscribed[1].session_id, 'session-new')
+    mail.ring('again')
+    await until('the prompt', () => mail.queue.length === 1)
+    mail.claim()
+    await until('the answer', () => mail.frames.length === 1)
+    assert.deepEqual(mail.frames, [{ type: 'accepted', delivery_id: 'again' }])
+    mail.end()
+  },
+
+  async 'the native route stays off when asked, for another process, and through the relay'() {
+    for (const env of [{ C11_DSH_NATIVE_MAIL_DISABLED: '1' }, { C11_AGENT_INTERACTIVE_PID: '1' }, { C11_DSH_RELAY: '1' }]) {
+      const mail = await mailbox({ env })
+      await sleep(150)
+      assert.deepEqual(mail.subscribed, [], JSON.stringify(env))
+      mail.end()
+    }
+  },
+
+  async 'on another machine reports go through the relay and the terminal says the state'() {
+    store('session-new')
+    const dsh = await boot({ cols: 160, env: { C11_DSH_RELAY: '1' } })
+    await sleep(50)
+    assert.match(dsh.term.text, /port 5151 of this machine only/)
+    dsh.status('running')
+    dsh.event('turn/start', { turn: 1 })
+    dsh.event('approval/asked', { id: 'a1', toolName: 'bash' })
+    await until('the wait', () => dsh.term.bytes.includes('state=blocked'))
+    await until('the line', () => dsh.term.text.replace(/\n/g, '').includes('Answer it on the web page (on this machine only)'))
+    dsh.event('approval/decided', { id: 'a1', outcome: 'allowed-once' })
+    dsh.event('assistant/message', reply('Done.'))
+    dsh.event('turn/end', { reason: { kind: 'completed' } })
+    dsh.status('idle')
+    await until('the turn-end notice', () => dsh.kinds().includes('notify --turn-end'))
+    const said = [...dsh.term.bytes.matchAll(/\x1b\]7501;state=(\w+):app=dsh\x1b\\/g)].map(([, word]) => word)
+    assert.deepEqual(said, ['idle', 'working', 'blocked', 'working', 'done'])
+    const calls = dsh.reports()
+    const events = calls.filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin))
+    assert.deepEqual(events.map(({ native_event: name }) => name), ['session.created', 'turn.started', 'permission.asked', 'permission.replied', 'turn.completed'])
+    assert.ok(events.every(({ session_id: id, tab_id: tab }) => id === null && tab === 'PANEL'), 'c11 names the owner itself')
+    assert.ok(events.every(event => !('turn_id' in event)), 'c11 numbers the turns itself, and drops a wait that names another')
+    const verbs = new Set(calls.map(({ args }) => args[0]))
+    assert.deepEqual([...verbs].sort(), ['agent-event', 'notify', 'set-metadata'], 'nothing the relay refuses is sent')
     dsh.stop()
   },
 

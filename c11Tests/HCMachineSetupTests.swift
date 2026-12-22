@@ -816,7 +816,7 @@ final class HCMachineSetupTests: XCTestCase {
         let appBin = contents.appendingPathComponent("Resources/bin", isDirectory: true)
         try fm.createDirectory(at: appBin, withIntermediateDirectories: true)
         try fm.copyItem(at: repo.appendingPathComponent("Resources/Info.plist"), to: contents.appendingPathComponent("Info.plist"))
-        for name in HCMachineSetup.kitWrapperFiles {
+        for name in HCMachineSetup.kitWrapperFiles + HCMachineSetup.kitDshFiles {
             try fm.copyItem(at: repo.appendingPathComponent("Resources/bin/\(name)"), to: appBin.appendingPathComponent(name))
         }
         try fm.createDirectory(at: contents.appendingPathComponent("Resources/skills"), withIntermediateDirectories: true)
@@ -841,10 +841,10 @@ final class HCMachineSetupTests: XCTestCase {
             let kit = home.appendingPathComponent(".local/share/c11/relay/c11", isDirectory: true)
             let app = kit.appendingPathComponent("c11-relay.app/Contents", isDirectory: true)
             XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Resources/bin/c11")), cli, "the kit's c11 is that machine's")
-            for rel in ["bin/claude", "libexec/claude"] {
+            for rel in ["bin/claude", "libexec/claude", "bin/dsh"] {
                 XCTAssertTrue(fm.isExecutableFile(atPath: kit.appendingPathComponent(rel).path), "\(probe): no \(rel)")
             }
-            for rel in HCMachineSetup.kitWrapperFiles.map({ "Resources/bin/\($0)" }) + ["Info.plist", "Resources/skills/c11/SKILL.md"] {
+            for rel in (HCMachineSetup.kitWrapperFiles + HCMachineSetup.kitDshFiles).map({ "Resources/bin/\($0)" }) + ["Info.plist", "Resources/skills/c11/SKILL.md"] {
                 XCTAssertTrue(fm.fileExists(atPath: app.appendingPathComponent(rel).path), "\(probe): no \(rel)")
             }
             // What c11's launch line runs for a bash shell there, with another claude on PATH.

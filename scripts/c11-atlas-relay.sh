@@ -13,7 +13,7 @@
 #   c11-relay.app/  the kit (C11H-134): Contents/Resources/bin/c11, the c11
 #                    CLI binary (same build as the app), and, when they sit
 #                    beside --cli in the app, its Info.plist, its c11 skill, its
-#                    Claude wrapper and note files; laid out as an app so
+#                    Claude and dsh wrappers and note files; laid out as an app so
 #                    `c11 guide` here names this build
 #   bin/c11, bin/c11h  shims that run the kit's CLI in relay mode for session S
 #   bin/codex        C11H-123: runs the next codex on PATH; an interactive one
@@ -27,6 +27,9 @@
 #                    an account token outlived that account on 2026-11-03).
 #                    The wrapper runs the next claude on PATH, so an account
 #                    choice or pool shim belongs there, outside this folder.
+#   bin/dsh          runs the kit's dsh wrapper (DeepSeek Harness), whenever the
+#                    kit carries it: in a c11 terminal here `dsh web` then gets
+#                    c11's prompt and reports. It runs the next dsh on PATH.
 #   zdotdir/.zsh*    zsh startup files: each sources the user's own file, then
 #                    puts bin/ first on PATH (after path_helper and the user's
 #                    own PATH edits, which on this machine put c11's CLI first)
@@ -70,13 +73,14 @@ safe_path() {
 }
 
 LEGACY_OWNED='libexec/c11 bin/c11 zdotdir/.zshenv zdotdir/.zprofile zdotdir/.zshrc zdotdir/.zlogin no-socket manifest.json'
-# Always written. The kit's files, libexec/claude and a bin/claude this
-# installer wrote are owned too, each listed in the manifest with its hash.
+# Always written. The kit's files, libexec/claude, bin/dsh and a bin/claude
+# this installer wrote are owned too, each listed in the manifest with its hash.
 OWNED='bin/c11 bin/c11h bin/codex zdotdir/.zshenv zdotdir/.zprofile zdotdir/.zshrc zdotdir/.zlogin bash/rc no-socket manifest.json'
 KIT=c11-relay.app
 KIT_BIN=$KIT/Contents/Resources/bin
 RETIRED='libexec/c11'
 claude_marker='# c11 relay claude entry'
+DSH_FILES='dsh dsh-c11.patch.yml dsh-c11.mjs'
 
 # Linux may have sha256sum and no shasum (Debian ships shasum in the full perl package).
 sha256() { if [ -x /usr/bin/shasum ]; then /usr/bin/shasum -a 256 "$@"; else sha256sum "$@"; fi; }
@@ -386,14 +390,21 @@ kit_plan() { # one "<relative path> <source>" per line: the kit after this insta
        is_ours "$root" "$KIT_BIN/c11-agent-note.txt" "$owned"; then
     for name in claude c11-agent-note.sh c11-agent-note.txt; do printf '%s =keep\n' "$KIT_BIN/$name"; done
   fi
+  # dsh's wrapper loads its plugin by a patch file, so the three go together.
+  dsh_from=$src_dir
+  for name in $DSH_FILES; do [ -f "$src_dir/$name" ] || dsh_from=; done
+  if [ -z "$dsh_from" ]; then
+    for name in $DSH_FILES; do is_ours "$root" "$KIT_BIN/$name" "$owned" || return 0; done
+  fi
+  for name in $DSH_FILES; do printf '%s %s\n' "$KIT_BIN/$name" "$([ -n "$dsh_from" ] && echo "$dsh_from/$name" || echo =keep)"; done
 }
 
 has_claude() { # the app's Claude wrapper and its note files sit beside --cli
   for name in claude c11-agent-note.sh c11-agent-note.txt; do [ -f "$(dirname "$cli")/$name" ] || return 1; done
 }
 
-kit_has_claude() { # <plan>: the kit after this install carries the Claude wrapper
-  printf '%s\n' "$1" | /usr/bin/awk -v r="$KIT_BIN/claude" '$1 == r { found = 1 } END { exit !found }'
+kit_has() { # <plan> <name>: the kit after this install carries that wrapper
+  printf '%s\n' "$1" | /usr/bin/awk -v r="$KIT_BIN/$2" '$1 == r { found = 1 } END { exit !found }'
 }
 
 relay_stub() { # bin/c11 and bin/c11h: the kit's CLI in relay mode for this session
@@ -423,6 +434,28 @@ exec '$root/$KIT_BIN/claude' "\$@"
 EOF
 }
 
+dsh_entry() { # <root> <session>: bin/dsh, the kit's dsh wrapper, or the next dsh on PATH once an older installer took the kit's away
+  cat <<EOF
+#!/bin/sh
+# c11 dsh wrapper: c11 relay dsh entry, written by scripts/c11-atlas-relay.sh.
+# Session $2. Runs c11's dsh wrapper, which in a c11 terminal here gives
+# 'dsh web' c11's prompt; it then runs the next dsh on PATH.
+[ ! -x '$1/$KIT_BIN/dsh' ] || exec '$1/$KIT_BIN/dsh' "\$@"
+set -f; IFS=:
+for dir in \$PATH; do
+  if [ "\$dir" != '$1/bin' ] && [ -f "\$dir/dsh" ] && [ -x "\$dir/dsh" ]; then exec "\$dir/dsh" "\$@"; fi
+done
+echo "dsh: command not found" >&2
+exit 127
+EOF
+}
+
+# An installer from before dsh leaves bin/dsh in place and its manifest does not name it.
+is_our_dsh() { # <root> <owned> <session>
+  is_ours "$1" bin/dsh "$2" && return 0
+  real_path "$1/bin/dsh" && [ -f "$1/bin/dsh" ] && [ ! -L "$1/bin/dsh" ] && [ "$(sha_of "$1/bin/dsh")" = "$(dsh_entry "$1" "$3" | sha256 | /usr/bin/awk '{print $1}')" ]
+}
+
 preflight_one() { # <session>: die, writing nothing, if an installer path holds a file not ours
   root=$(root_for "$1")
   owned=$(owned_before "$root" "$1")
@@ -430,10 +463,11 @@ preflight_one() { # <session>: die, writing nothing, if an installer path holds 
     die "$root/manifest.json exists and is not one this installer wrote (edited since, or foreign); nothing written"
   fi
   plan=$(kit_plan)
-  will=$(printf '%s\n' $OWNED; printf '%s\n' "$plan" | /usr/bin/awk '{print $1}'; if kit_has_claude "$plan"; then echo libexec/claude; fi)
+  will=$(printf '%s\n' $OWNED; printf '%s\n' "$plan" | /usr/bin/awk '{print $1}'; if kit_has "$plan" claude; then echo libexec/claude; fi; if kit_has "$plan" dsh; then echo bin/dsh; fi)
   for rel in $will; do
     real_path "$root/$rel" || die "$root/$rel exists through a symlink; nothing written"
     if [ -e "$root/$rel" ] || [ -L "$root/$rel" ]; then
+      if [ "$rel" = bin/dsh ] && is_our_dsh "$root" "$owned" "$1"; then continue; fi
       is_ours "$root" "$rel" "$owned" || die "$root/$rel exists and this installer did not write it (or it changed since); nothing written"
     fi
   done
@@ -467,7 +501,7 @@ install_one() { # <session> <cli>
     case "$rel" in
       "$KIT_BIN/c11")
         [ -f "$root/$rel" ] && [ "$(sha_of "$root/$rel")" = "$sha" ] || write_file "$root/$rel" 755 < "$src" ;;
-      "$KIT_BIN/claude") write_file "$root/$rel" 755 < "$src" ;;
+      "$KIT_BIN/claude" | "$KIT_BIN/dsh") write_file "$root/$rel" 755 < "$src" ;;
       *) write_file "$root/$rel" 644 < "$src" ;;
     esac
   done
@@ -490,7 +524,7 @@ Not a socket. c11 terminals point C11_SOCKET_PATH here so that a c11 CLI
 other than c11's relay fails closed instead of reaching this machine's c11.
 EOF
   extra=
-  if kit_has_claude "$plan"; then
+  if kit_has "$plan" claude; then
     mkdir -p "$root/libexec"
     claude_entry | write_file "$root/libexec/claude" 755
     extra=libexec/claude
@@ -518,6 +552,12 @@ EOF
     if is_ours "$root" libexec/claude "$owned"; then rm -f "$root/libexec/claude"; fi
     if is_ours "$root" bin/claude "$owned"; then rm -f "$bin/claude"; fi
     [ -e "$root/libexec/claude" ] || note_broken_chain "$root"
+  fi
+  if kit_has "$plan" dsh; then
+    dsh_entry "$root" "$session" | write_file "$bin/dsh" 755
+    extra="$extra bin/dsh"
+  elif is_our_dsh "$root" "$owned" "$session"; then
+    rm -f "$bin/dsh"
   fi
   # Retired paths go only after the shims above no longer name them.
   for rel in $RETIRED; do if is_ours "$root" "$rel" "$owned"; then rm -f "$root/$rel"; fi; done
@@ -593,6 +633,7 @@ uninstall_one() { # <session>
     [ -n "$rel" ] && [ "$rel" != manifest.json ] || continue
     if is_ours "$root" "$rel" "$owned"; then rm -f "$root/$rel"; fi
   done
+  if is_our_dsh "$root" "$owned" "$1"; then rm -f "$root/bin/dsh"; fi
   is_ours "$root" manifest.json "$owned" && rm -f "$root/manifest.json"
   find "$root" -depth -type d -empty -exec rmdir {} \; 2>/dev/null || true
   note_left "$root" "$owned"

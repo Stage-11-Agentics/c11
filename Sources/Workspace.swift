@@ -6935,6 +6935,8 @@ final class Workspace: Identifiable, ObservableObject {
     }
 
     private var hcRemoteMailboxStatus: [UUID: String] = [:]
+    /// C11-751: the panels whose journal held a dialog open at its last projection.
+    private var mailboxJournalAskOpen: Set<UUID> = []
     /// C11H-237: when c11 recorded each remote terminal's current word.
     private var hcRemoteMailboxStatusSince: [UUID: Date] = [:]
     @Published private(set) var pinnedPanelIds: Set<UUID> = []
@@ -8373,6 +8375,8 @@ final class Workspace: Identifiable, ObservableObject {
         input.turnUnknown = !nativeRoute && mailboxTurnIsUnknown(surfaceId: surfaceId, terminalPanel: terminalPanel,
                                                                  headless: headless)
         input.idleScreen = idleScreen
+        // C11-751: a dialog the journal holds open is the hold, before any screen is read.
+        input.journalAsk = MailboxStdinDelivery.journalAskOpen(journalSnapshot)
         return input
     }
 
@@ -8707,6 +8711,11 @@ final class Workspace: Identifiable, ObservableObject {
                 mailboxWaitByPanel[surfaceId] = hold
             } else if reason == MailboxIdleScreen.hold {
                 mailboxWaitByPanel[surfaceId] = .init(code: reason, since: mailboxTurnUnknownClock[surfaceId]?.began ?? Date())
+            } else if reason == MailboxDoorbell.dialogHold, let journal = mailboxJournalSnapshot(surfaceId),
+                      MailboxStdinDelivery.journalAskOpen(journal) {
+                // C11-751: a dialog the journal holds open has been open since the journal says.
+                mailboxWaitByPanel[surfaceId] = .init(code: reason,
+                    since: Date(timeIntervalSince1970: Double(journal.sinceMs) / 1000))
             } else {
                 mailboxWaitByPanel[surfaceId] = .init(code: reason, since: nil)
             }
@@ -10237,6 +10246,9 @@ final class Workspace: Identifiable, ObservableObject {
                 let state = PromptInputClassifier.classify(region, harness: harness).state
                 let snapshot = self.mailboxJournalSnapshot(surfaceId)
                 guard self.mailboxAgentOwnsTerminal(surfaceId: surfaceId) else { return no("not_foreground") }
+                // C11-751: a dialog that opened since the look that chose to ring. A definite no: the line is
+                // not typed, and a line already out gets no Return.
+                guard !MailboxStdinDelivery.journalAskOpen(snapshot) else { return no(MailboxDoorbell.dialogHold) }
                 guard !MailboxStdinDelivery.journalTurnOpen(snapshot) else { return no("turn_open") }
                 guard !MailboxStdinDelivery.journalInterruptionSettling(snapshot, now: Date()) else {
                     return no("interruption_settling")
@@ -10455,7 +10467,8 @@ final class Workspace: Identifiable, ObservableObject {
                     surfaceId: surfaceId, epoch: epoch, busyExhausted: false, strandedDoorbell: false)
                 self.logMailboxDoorbellRelook(attempted, plan: plan, surfaceId: surfaceId)
                 self.scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
-            case .refused(.guardRefused) where freshRing && (lastNo.why == MailboxIdleScreen.hold || lastNo.why == "turn_working"):
+            case .refused(.guardRefused) where freshRing && (lastNo.why == MailboxIdleScreen.hold
+                || lastNo.why == "turn_working" || lastNo.why == MailboxDoorbell.dialogHold):
                 // C11-712: between the decision and the write the agent started working, or its screen stopped
                 // showing it idle with its turn still unknown. Zero bytes. The attempt gives back its idle
                 // period and its place under the cap, as a look that held would have. No turn edge may ever
@@ -10469,9 +10482,11 @@ final class Workspace: Identifiable, ObservableObject {
                     }
                     ledger.draftWatch = ledger.seriesBeforeRing
                 }
-                if lastNo.why == MailboxIdleScreen.hold {
-                    self.logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: MailboxIdleScreen.hold)
-                    let plan = self.mailboxDoorbellPlan(decision: .skip(reason: MailboxIdleScreen.hold),
+                // C11-751: a dialog the journal learned of between the decision and the write holds the same
+                // way, under its own name.
+                if let held = lastNo.why, held == MailboxIdleScreen.hold || held == MailboxDoorbell.dialogHold {
+                    self.logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: held)
+                    let plan = self.mailboxDoorbellPlan(decision: .skip(reason: held),
                         surfaceId: surfaceId, epoch: epoch, busyExhausted: false, strandedDoorbell: false)
                     self.logMailboxDoorbellRelook(attempted, plan: plan, surfaceId: surfaceId)
                     self.scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
@@ -10601,6 +10616,8 @@ final class Workspace: Identifiable, ObservableObject {
             composer = MailboxDoorbellRecovery.composer(
                 state: state, text: state == .draft ? PromptInputClassifier.composerText(region, harness: harness) : nil)
         }
+        composer = MailboxDoorbellRecovery.composer(
+            composer, askOpen: MailboxStdinDelivery.journalAskOpen(mailboxJournalSnapshot(surfaceId)))
         return MailboxDoorbellRecovery.Look(sameTarget: true,
             agentOwnsTerminal: mailboxAgentOwnsTerminal(surfaceId: surfaceId),
             operatorUntouched: untouched, composer: composer)
@@ -10693,7 +10710,8 @@ final class Workspace: Identifiable, ObservableObject {
             journalSnapshot,
             now: Date()
         )
-        journalRefusal = journalTurnOpen ? "turn_open" : journalInterruptionSettling ? "interruption_settling" : nil
+        journalRefusal = MailboxStdinDelivery.journalAskOpen(journalSnapshot) ? MailboxDoorbell.dialogHold
+            : journalTurnOpen ? "turn_open" : journalInterruptionSettling ? "interruption_settling" : nil
         // C11-712: the turn clock as it stands at this read. With the turn unknown, the Return goes in only
         // while this same read shows the agent idle; otherwise the line waits, held as a stranded line is.
         if !journalTurnOpen, !journalInterruptionSettling,
@@ -10888,6 +10906,7 @@ final class Workspace: Identifiable, ObservableObject {
             journalTurnOpen: MailboxStdinDelivery.journalTurnOpen(
                 mailboxJournalSnapshot(surfaceId)
             ),
+            journalAskOpen: MailboxStdinDelivery.journalAskOpen(mailboxJournalSnapshot(surfaceId)),
             remoteCoreWorking: remoteCoreWorking(surfaceId, owns: owns),
             remoteCoreWorkingSince: hcRemoteMailboxStatusSince[surfaceId],
             now: Date()
@@ -10979,6 +10998,9 @@ final class Workspace: Identifiable, ObservableObject {
     /// never a working one. When a journal turn that held the gate closes and
     /// nothing else rang, the doorbell looks once (`journal_turn_closed`).
     func noteJournalProjectionForMailbox(_ snapshot: JournalSnapshot?, boundary: JournalMailboxBoundary?, panelID: UUID) {
+        let askOpen = MailboxStdinDelivery.journalAskOpen(snapshot)
+        let askChanged = mailboxJournalAskOpen.contains(panelID) != askOpen
+        if askOpen { mailboxJournalAskOpen.insert(panelID) } else { mailboxJournalAskOpen.remove(panelID) }
         var idleApplied = false
         if let boundary {
             idleApplied = noteMailboxBoundary(boundary, panelID: panelID)
@@ -10986,7 +11008,15 @@ final class Workspace: Identifiable, ObservableObject {
             noteMailboxAgentLifecycle(surfaceId: panelID, source: .reported,
                 activity: .working, at: Date(timeIntervalSince1970: Double(snapshot.observedAtMs) / 1000))
         }
-        noteMailboxJournalTurn(snapshot, panelID: panelID, idleApplied: idleApplied, endedAt: boundary?.at)
+        let looked = noteMailboxJournalTurn(snapshot, panelID: panelID, idleApplied: idleApplied, endedAt: boundary?.at)
+        // C11-751: mail that was waiting when the agent's dialog opened or closed is looked at once, so its hold
+        // says `dialog` exactly while one is open. A look the turn's own end already took is not repeated. The
+        // look types nothing a ring check would not.
+        if askChanged, !idleApplied, !looked, panels[panelID] != nil,
+           mailboxStdinState.buffer.pendingCount(surfaceId: panelID) > 0 {
+            onMailboxRecheckForTesting?(panelID, askOpen ? "journal_ask_opened" : "journal_ask_closed")
+            ringMailboxDoorbellIfStillBuffered(surfaceId: panelID)
+        }
     }
 
     /// C11H-237: one look when the journal's open turn closes while mail
@@ -10995,24 +11025,26 @@ final class Workspace: Identifiable, ObservableObject {
     /// machine's own core agrees it is no longer working
     /// (`remoteTurnEndConfirmed`); otherwise the ring decision's own rules
     /// (decay window, composer read) decide.
+    /// True when it looked at the waiting mail (its own look, or the idle edge it applied).
+    @discardableResult
     private func noteMailboxJournalTurn(_ snapshot: JournalSnapshot?, panelID: UUID, idleApplied: Bool,
-                                        endedAt: Date? = nil) {
+                                        endedAt: Date? = nil) -> Bool {
         if MailboxStdinDelivery.journalTurnOpen(snapshot), let snapshot {
             mailboxJournalTurnOpenSince[panelID] = Date(timeIntervalSince1970: Double(snapshot.sinceMs) / 1000)
             mailboxJournalTurnEndedAt.removeValue(forKey: panelID)
-            return
+            return false
         }
         guard let openSince = mailboxJournalTurnOpenSince.removeValue(forKey: panelID), !idleApplied,
-              panels[panelID] != nil else { return }
+              panels[panelID] != nil else { return false }
         let ended = endedAt ?? snapshot.map { Date(timeIntervalSince1970: Double($0.sinceMs) / 1000) } ?? Date()
         mailboxJournalTurnEndedAt[panelID] = ended
         if remoteTurnEndConfirmed(panelID) {
             noteMailboxAgentLifecycle(surfaceId: panelID, source: .reported, activity: .idle, at: ended)
-            return
+            return true
         }
         let covered = mailboxStdinState.doorbell.ledger(for: panelID).coveredIds
         guard let entry = mailboxStdinState.buffer.queuedEntries(surfaceId: panelID)
-            .first(where: { !covered.contains($0.id) }) else { return }
+            .first(where: { !covered.contains($0.id) }) else { return false }
         // The gate decides: on another machine it stays closed while that
         // machine's core says working (`MailboxStdinBuffer.promptGate`), so a
         // relayed end from a headless run nested in a running turn opens nothing.
@@ -11021,6 +11053,7 @@ final class Workspace: Identifiable, ObservableObject {
             hold: "journal_turn", holdSince: openSince)
         onMailboxRecheckForTesting?(panelID, "journal_turn_closed")
         ringMailboxDoorbellIfStillBuffered(surfaceId: panelID)
+        return true
     }
 
     /// C11H-237: an agent on another machine whose relayed hooks closed its
@@ -11043,7 +11076,8 @@ final class Workspace: Identifiable, ObservableObject {
     /// edges never carry a PID. A turn edge the journal accepted for a Codex
     /// there (its turn end, relayed under the panel's hc owner) is that
     /// Codex's own report, not a headless run.
-    /// True when it applied an idle edge (the edge's own flush looked at the mail).
+    /// True when the edge looked at the waiting mail: an idle edge's own flush, or the end of a turn with a
+    /// prompt queued in it.
     @discardableResult
     func noteMailboxBoundary(_ boundary: JournalMailboxBoundary, panelID: UUID) -> Bool {
         if boundary.attached {
@@ -11057,6 +11091,21 @@ final class Workspace: Identifiable, ObservableObject {
         // there (`remoteTurnEndConfirmed` decides).
         let remoteStart = remotePanel && boundary.working
         let source: AgentLifecycleSource = boundary.headless && !remoteCodex && !remoteStart ? .headless : .reported
+        // C11-751: the end of a turn that had a prompt queued in it is not an idle edge. Claude may already be
+        // in that prompt's own turn, which sends no hook until its first tool call. The gate stays closed for
+        // a settle time from the end, then the mail rings only on a screen that shows the agent idle
+        // (`MailboxStdinBuffer.QueuedTurnEnd`). A turn the journal then learns of holds the mail in the usual
+        // way, and its end rings it. The look here names the hold and arms its re-look.
+        if source == .reported, !boundary.working, let queuedAt = boundary.queuedPromptAt, panels[panelID] != nil {
+            if let pid = boundary.pid {
+                mailboxStdinState.buffer.noteAgentProcess(surfaceId: panelID, process: .init(
+                    pid: pid, startTime: MailboxAgentForeground.processTerminalInfo(pid: pid)?.startTime))
+            }
+            mailboxStdinState.buffer.noteTurnEndedWithQueuedPrompt(surfaceId: panelID, queuedAt: queuedAt,
+                                                                   endedAt: boundary.at)
+            ringMailboxDoorbellIfStillBuffered(surfaceId: panelID)
+            return true
+        }
         noteMailboxAgentLifecycle(
             surfaceId: panelID,
             source: source,
@@ -18576,6 +18625,7 @@ extension Workspace: BonsplitDelegate {
         hcRemoteReportedStatus.removeValue(forKey: panelId)
         mailboxJournalTurnOpenSince.removeValue(forKey: panelId)
         mailboxJournalTurnEndedAt.removeValue(forKey: panelId)
+        mailboxJournalAskOpen.remove(panelId)
         mailboxWaitByPanel.removeValue(forKey: panelId)
         mailboxTurnUnknownClock.removeValue(forKey: panelId)
         panelSheetStatusEntered.removeValue(forKey: panelId)

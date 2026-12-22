@@ -685,8 +685,10 @@ c11 send --panel panel:3 --allow-unguarded "continue"
 `input-state` inspects one exact terminal panel's bounded active-screen region and
 returns `input_state`, `draft_length`, `dialog_kind`, `source`, and `observed_at_ms`; it never
 returns prompt text. `dialog_kind` names a recognized `dialog`: `permission`,
-`choice`, `trust`, `plan`, `resume` (Claude Code's `Resume this conversation?`)
-or `usage_limit` (Claude Code's rate-limit options menu or its auto-continue
+`choice`, `trust`, `plan` (Claude Code's plan approval), `question` (Claude
+Code's question dialog in any of its forms, including one drawn over the
+composer), `resume` (Claude Code's `Resume this conversation?`) or
+`usage_limit` (Claude Code's rate-limit options menu or its auto-continue
 wait); it is null otherwise.
 A Claude Code panel whose cursor window shows no idle prompt also reads the
 screen's bottom rows, where those two dialogs are drawn. It requires `--panel` and does not use the focused panel as a

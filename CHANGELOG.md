@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Fixed
+
+- **c11 no longer types its mail line into an agent's open question or plan approval.** An agent's question dialog could take c11's mail line as its answer. It happened when the agent was working on a message you had queued while it was busy: Claude Code starts that turn without the report c11 was waiting for, so c11 read the agent as idle, typed its line into the composer, and pressed Return after the question had opened over it. c11 now does not ring at the end of a turn that had a message queued in it until it knows the agent is idle, sees the queued message's turn from its first tool call, holds mail while a question or a plan approval is open whatever the screen shows, and recognises those dialogs on screen in every form, including one drawn over the composer. `c11 mailbox status` and `c11 fleet` name the hold `dialog` while the dialog is open, and go back to naming the turn once it is answered. A panel no longer reads as waiting on a question for the rest of the turn after you answer it. Mail rings when the turn ends.
+
 ## [2.0.7] - 2026-12-22
 
 Headline: **c11 2.0.7. An agent that raised its own flag gets its mail at once, a mail notice that was typed but not sent is sent within seconds, and c11 commands no longer look up the macOS Keychain.**

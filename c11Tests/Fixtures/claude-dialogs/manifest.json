@@ -1,0 +1,166 @@
+{
+ "claude_code": "2.1.355",
+ "captured": "2026-12-22, tmux 3.6a, 100x32",
+ "screens": [
+  {
+   "file": "question-first-option.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 14,
+   "cursor_visible": false,
+   "note": "One question, the first option selected. The cursor is hidden on that row."
+  },
+  {
+   "file": "question-free-text-focused.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 7,
+   "cursor_y": 18,
+   "cursor_visible": true,
+   "note": "One question, the free-text row selected: its placeholder is SGR 2 and the cursor sits on it."
+  },
+  {
+   "file": "question-free-text-line.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 51,
+   "cursor_y": 18,
+   "cursor_visible": true,
+   "note": "The doorbell line pasted while the first option was selected: it lands in the free-text row."
+  },
+  {
+   "file": "questions-tabs.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 24,
+   "cursor_visible": false,
+   "note": "Three questions: the tab row, the first question."
+  },
+  {
+   "file": "questions-multi-select.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 23,
+   "cursor_visible": false,
+   "note": "A multi-select question: `space to toggle`, no `enter to select`."
+  },
+  {
+   "file": "questions-multi-select-line.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 55,
+   "cursor_y": 27,
+   "cursor_visible": true,
+   "note": "The doorbell line pasted into a multi-select question: checked free-text row, `enter to confirm`."
+  },
+  {
+   "file": "questions-review.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 26,
+   "cursor_visible": false,
+   "note": "The review screen: `Submit answers` and `Cancel`."
+  },
+  {
+   "file": "question-queued-line-above.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 24,
+   "cursor_visible": false,
+   "note": "A question open while a message queued earlier waits above it."
+  },
+  {
+   "file": "question-over-draft.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 46,
+   "cursor_y": 28,
+   "cursor_visible": true,
+   "note": "A question that opened while the composer held the doorbell line: the composer stays on screen under the question, with `Send or clear your message to answer`."
+  },
+  {
+   "file": "question-fullscreen.screen",
+   "renderer": "fullscreen",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 25,
+   "cursor_visible": false,
+   "note": "One question in Claude Code's fullscreen renderer."
+  },
+  {
+   "file": "plan-approval.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 1,
+   "cursor_y": 25,
+   "cursor_visible": false,
+   "note": "The plan approval dialog: `Would you like to proceed?`."
+  },
+  {
+   "file": "plan-approval-over-draft.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 46,
+   "cursor_y": 28,
+   "cursor_visible": true,
+   "note": "The doorbell line pasted while the plan approval dialog was open: the composer comes back under it."
+  },
+  {
+   "file": "plan-exit.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 1,
+   "cursor_y": 27,
+   "cursor_visible": false,
+   "note": "`Exit plan mode?` with no plan file."
+  },
+  {
+   "file": "working-empty-composer.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 24,
+   "cursor_visible": true,
+   "note": "A working agent: its composer is on screen and empty."
+  },
+  {
+   "file": "working-line-in-composer.screen",
+   "renderer": "inline",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 46,
+   "cursor_y": 24,
+   "cursor_visible": true,
+   "note": "The doorbell line typed into a working agent's composer."
+  },
+  {
+   "file": "idle-empty-composer.screen",
+   "renderer": "fullscreen",
+   "cols": 100,
+   "rows": 32,
+   "cursor_x": 2,
+   "cursor_y": 29,
+   "cursor_visible": true,
+   "note": "An idle agent's empty composer, after a declined question."
+  }
+ ]
+}

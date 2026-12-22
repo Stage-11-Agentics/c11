@@ -25,6 +25,9 @@ enum MailboxDoorbell {
     static let turnlessReringInterval: TimeInterval = 300
     /// Typed into the agent. Not chrome, so it is not localized.
     static let text = "c11 mail waiting: run c11 mailbox recv --ack"
+    /// The hold mail waits under while the agent has a dialog open: the journal's word
+    /// (`MailboxStdinDelivery.journalAskOpen`) or a screen that shows one.
+    static let dialogHold = "dialog"
 
     enum Decision: Equatable {
         case ring
@@ -108,6 +111,9 @@ enum MailboxDoorbell {
         var turnUnknown: Bool = false
         /// C11-712: what the screen read says about a live turn. Nil when it was not read.
         var idleScreen: MailboxIdleScreen.Verdict? = nil
+        /// C11-751: the journal holds a dialog open for this agent (`MailboxStdinDelivery.journalAskOpen`).
+        /// Nothing is typed until it is answered, whatever the composer shows.
+        var journalAsk: Bool = false
 
         static let absent = Input(hasUnread: false, prompt: nil)
     }
@@ -303,6 +309,13 @@ enum MailboxDoorbell {
         if input.inputPaused, !input.nativeRoute,
            !MailboxDoorbellSequence.unreadIsCovered(unreadIds: input.unreadIds, coveredIds: input.coveredIds) {
             return .skip(reason: MailboxDoorbellRecovery.pausedHold)
+        }
+        // C11-751: an open question or plan review takes what is typed as its answer. The journal knows it is
+        // open from the tool call that opened it, so this needs no screen read and comes before every check
+        // that reads one. A native route types nothing; mail a ring already covered asks for no ring.
+        if input.journalAsk, !input.nativeRoute,
+           !MailboxDoorbellSequence.unreadIsCovered(unreadIds: input.unreadIds, coveredIds: input.coveredIds) {
+            return .skip(reason: dialogHold)
         }
         // C11H-304: a headless ring that was not confirmed is never typed again in the same idle period. A read
         // of the composer that no longer shows its line, or the agent's next turn, ends the hold (C11H-306).
@@ -1413,6 +1426,13 @@ enum MailboxDoorbellRecovery {
         case .dialog: return .dialog
         case .unknown, .unavailable: return .unread
         }
+    }
+
+    /// C11-751: what a look acts on once the journal has been asked. With a dialog open by the journal's word
+    /// (`MailboxStdinDelivery.journalAskOpen`) no key goes in, whatever the composer reads as: a clear key
+    /// pressed then lands with the dialog on screen.
+    static func composer(_ read: Composer, askOpen: Bool) -> Composer {
+        askOpen ? .dialog : read
     }
 
     /// One look at the panel: the composer, and the facts that must hold beside it.

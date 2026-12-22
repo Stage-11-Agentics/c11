@@ -101,7 +101,13 @@ enum ClaudeHookMapping {
         // SessionEnd is session-scoped. Claude may include a prompt_id that
         // belongs to a later prompt; carrying it would make the reducer reject
         // the end as stale against the session's last committed turn.
-        draft.turnID = kind == .sessionEnded ? nil : opaque(object["prompt_id"] as? String)
+        // C11-751: a subagent's tool hooks carry `agent_id` and the prompt id
+        // of the turn that launched it, also after that turn has ended and
+        // later ones have run. That id says nothing about the turn the panel's
+        // own agent is in, so it is left out (`JournalReducer` reads a new
+        // prompt id from the agent itself as a turn it started).
+        let fromSubagent = !isChild && opaque(object["agent_id"] as? String) != nil
+        draft.turnID = kind == .sessionEnded || fromSubagent ? nil : opaque(object["prompt_id"] as? String)
         draft.requestID = request
         if kind == .attentionResolved { draft.resolution = .resumed }
         if kind == .errorReported { draft.reasonCode = .sessionFailure }

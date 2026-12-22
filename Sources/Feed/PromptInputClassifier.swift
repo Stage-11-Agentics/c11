@@ -23,6 +23,9 @@ enum PromptChooserKind: String, Equatable, Sendable {
     /// Claude Code's rate-limit options menu, `What do you want to do?`
     /// under `You've hit your … limit` (C11H-320).
     case usageLimit = "usage_limit"
+    /// Claude Code's question dialog (`AskUserQuestion`), in any of its forms
+    /// (C11-751).
+    case question
 }
 
 struct PromptInputClassification: Equatable, Sendable {
@@ -292,6 +295,20 @@ enum PromptInputClassifier {
 
         if let kind = supervisorDialog(lines, harness: harness, cursorY: region.cursorY, forSupervisor: forSupervisor) {
             return Analysis(classification: .init(state: .dialog, draftLength: nil, dialogKind: kind), composerText: nil)
+        }
+        // C11-751: Claude Code's question and plan dialogs, before any composer is read: one of their forms
+        // keeps the composer on screen under the dialog. A dialog this cannot name carries no kind, so a
+        // chooser c11 already names (`supportedChooserKind`) is still named by its own reader.
+        if isClaude(harness) {
+            let cursorWindow = PromptRegionRows(complete: region.complete, rows: region.rows, cells: region.cells,
+                                                text: region.text, wrapFlags: region.wrapFlags)
+            let found = [captured.screenBottom.flatMap(claudeOpenDialog), claudeOpenDialog(cursorWindow)].compactMap { $0 }
+            if !found.isEmpty {
+                // Either window may hold the rows that name it.
+                let kind = found.compactMap(\.kind).first
+                return Analysis(classification: .init(state: .dialog, draftLength: nil, dialogKind: kind?.rawValue),
+                                composerText: nil)
+            }
         }
         // Pi's extension chooser hides the cursor. Read its bounded bottom
         // rows as well, but require the chooser footer and bottom status rails.
@@ -880,6 +897,88 @@ enum PromptInputClassifier {
             return .usageLimit
         }
         return nil
+    }
+
+    /// C11-751: what `claudeOpenDialog` found. `kind` is nil for a dialog it cannot name.
+    struct ClaudeOpenDialog: Equatable {
+        let kind: PromptChooserKind?
+    }
+
+    /// C11-751: a Claude Code dialog that is open now, read from one window of the screen (the bottom rows, or
+    /// the rows around the cursor): the question dialog (`AskUserQuestion`) and the plan approval
+    /// (`ExitPlanMode`), as Claude Code 2.1.355 draws them. Two shapes:
+    ///
+    /// - The dialog owns the foot of the screen. Its footer is the last thing printed and ends in
+    ///   `esc to cancel`; a numbered option sits above it. The composer is gone, so no composer row follows.
+    ///   Every form has this shape: one question, several with tabs, multi-select, the free-text row focused
+    ///   or filled, the review screen, the plan approval and `Exit plan mode?`.
+    /// - The dialog sits over the composer. When it opens while the composer holds text (or, for the plan
+    ///   approval, when text is pasted while it is open), Claude Code keeps the composer on screen under the
+    ///   dimmed dialog and prints `Send or clear your message to answer` above it. The cursor is in the
+    ///   composer and the composer reads as an ordinary draft, but a Return there goes to the dialog.
+    ///
+    /// A quoted copy higher in the transcript matches neither: the first needs the footer to be the last
+    /// printed row, the second needs the hint directly above the live composer's rule. Nil for anything else.
+    /// A permission prompt is named before this is asked (`supervisorDialog`), and so is a chooser c11
+    /// already names (`supportedChooserKind`).
+    ///
+    /// The dialog is named when the window holds the rows that say which it is: the plan approval's
+    /// `Would you like to proceed?` or `Exit plan mode?`, or the question dialog's `Ask` header. Any other
+    /// numbered Claude dialog of the first shape (a picker the operator opened) is a dialog with no name.
+    static func claudeOpenDialog(_ window: PromptRegionRows) -> ClaudeOpenDialog? {
+        guard let physical = boundedLines(window) else { return nil }
+        let lines = logicalLines(physical, paintFull: window.wrapFlags ? nil : fullRows(window))
+        guard let last = lines.indices.last(where: { !isBlank(lines[$0]) }) else { return nil }
+        func kind(above index: Int) -> ClaudeOpenDialog {
+            let above = lines[max(0, index - 14)..<index].map { collapsedLowercased($0.text) }
+            let text = above.joined(separator: " ")
+            if text.contains("would you like to proceed?") || text.contains("exit plan mode?") {
+                return ClaudeOpenDialog(kind: .plan)
+            }
+            return ClaudeOpenDialog(kind: above.contains { $0 == "ask" || $0.hasPrefix("ask ") } ? .question : nil)
+        }
+        func hasOption(above index: Int) -> Bool {
+            lines[max(0, index - 14)..<index].contains { isClaudeOptionRow($0) || isNumberedClaudeOption($0) }
+        }
+        // The dialog over the composer: the hint, blank rows, the composer's rule, the composer.
+        if let prompt = lines.indices.last(where: { claudeComposerRow(lines[$0]) }) {
+            guard prompt >= 2, isRule(lines[prompt - 1]) else { return nil }
+            var index = prompt - 2
+            while index >= 0, isBlank(lines[index]) { index -= 1 }
+            var block: [String] = []
+            while index >= 0, !isBlank(lines[index]), !isRule(lines[index]), block.count < 3 {
+                block.insert(lines[index].text, at: 0)
+                index -= 1
+            }
+            let hint = collapsedLowercased(block.joined(separator: " "))
+            guard hint.hasPrefix(claudeAnswerHint), hasOption(above: index + 1) else { return nil }
+            return kind(above: index + 1)
+        }
+        // The dialog at the foot of the screen, with no composer in the window: its footer may wrap on a
+        // narrow panel.
+        var first = last
+        while first > 0, last - first < 3, !isBlank(lines[first - 1]), !isRule(lines[first - 1]),
+              !isClaudeOptionRow(lines[first - 1]), !isNumberedClaudeOption(lines[first - 1]) { first -= 1 }
+        let footer = collapsedLowercased(lines[first...last].map(\.text).joined(separator: " "))
+        guard footer.hasSuffix("esc to cancel"), hasOption(above: first) else { return nil }
+        return kind(above: first)
+    }
+
+    /// The hint Claude Code prints between a dimmed dialog and the composer under it, lowercased.
+    private static let claudeAnswerHint = "send or clear your message to answer"
+
+    /// Claude's live composer row: `❯` and a no-break space at the start of the row.
+    private static func claudeComposerRow(_ line: Line) -> Bool {
+        guard let prefix = currentPromptPrefix(in: line) else { return false }
+        return !prefix.isBoxed && !prefix.isCodex
+    }
+
+    /// The selected option of a numbered Claude menu: `❯`, a space, then `N.`.
+    private static func isNumberedClaudeOption(_ line: Line) -> Bool {
+        guard isClaudeOption(line) else { return false }
+        let text = line.text.trimmingCharacters(in: .whitespaces).dropFirst()
+        return isClaudeOptionRow(Line(y: line.y, softWrap: false, wrapContinuation: false,
+                                      scalars: text.unicodeScalars.map { StyledScalar(value: $0, faint: false) }))
     }
 
     /// Which rows reach the window's last column with a printed character.

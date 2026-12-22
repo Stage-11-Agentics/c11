@@ -9,7 +9,7 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 ### Added
 
 - **DeepSeek Harness (dsh) is a c11 agent.** Pick it in the agent picker or run `c11 launch-agent --type dsh`. dsh has no terminal interface of its own, so c11 gives its panel a line prompt: replies print above it, and `c11 send`, mail, Waiting and Done work as they do for any agent. It resumes the same session after a restart. Approvals and questions are answered on dsh's web page: `/web` opens it beside the agent, signed in and on the same session, in a panel no agent can read or click. It follows a restarted agent and closes with it. Agents start with full access: no approval prompts and no dsh sandbox. `C11_DSH_CONSOLE_DISABLED=1` drops the prompt, and `C11_DSH_HOOKS_DISABLED=1` runs dsh as it is outside c11.
-- **`c11 browser open --operator-only --url-stdin`** opens a page only the operator can use. Every browser command on it is refused, it has its own cookies, and its address, which may hold a sign-in token, stays out of arguments, history, saved sessions and logs. (C11-754)
+- **`c11 browser open --operator-only --url-stdin`** opens a page only the operator can use. Browser commands that read or act on it are refused, it has its own cookies, and its address, which may hold a sign-in token, stays out of arguments, history, saved sessions and logs. (C11-754)
 
 ### Fixed
 

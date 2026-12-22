@@ -238,21 +238,6 @@ enum DefaultAgentLaunchComposition: Equatable {
 /// One socket request, carried explicitly across worker → main hops. Never a
 /// process-wide stack: overlapping connections must not lend each other focus.
 final class SocketCommandContext: @unchecked Sendable {
-    /// Whether the request really came from inside `panel`'s terminal, rather
-    /// than only saying so.
-    @MainActor func cameFrom(panel: UUID, in workspace: Workspace) -> Bool {
-        // Only the authenticated relay executor sets this field; its policy
-        // replaces every caller alias with the verified panel.
-        if relayMachine != nil { return true }
-        if let key = HCProcessAdmission.shared.panelIdentity(panel)?.key ?? hcInventory?.panelBindings[panel] {
-            return MailboxCaptainCaller.verify(panel: panel, key: key, peerPID: callerPID,
-                                               inventory: hcInventory, admitted: verifiedHCTerminal)
-        }
-        guard let device = callerTTYDevice, let tty = workspace.panelTTYNames[panel],
-              let panelDevice = TerminalPIDResolver.ttyDevice(for: tty) else { return false }
-        return UInt32(bitPattern: panelDevice) == device
-    }
-
     static let threadKey = "com.stage11.c11.socket-request"
     static var current: SocketCommandContext? {
         Thread.current.threadDictionary[threadKey] as? SocketCommandContext

@@ -1,3 +1,4 @@
+import Network
 import WebKit
 import XCTest
 
@@ -34,61 +35,89 @@ final class OperatorOnlyBrowserTests: XCTestCase {
     }
 
     func testNoBrowserVerbActsOnIt() {
-        let panel = UUID(), owner = UUID()
-        OperatorOnlyBrowsers.shared.register(panel, owner: owner)
-        defer { _ = OperatorOnlyBrowsers.shared.closed([panel]) }
+        let panel = BrowserPanel(workspaceId: UUID(), operatorOnly: identity())
+        defer { panel.close(); _ = OperatorOnlyBrowsers.shared.closed([panel.id]) }
         for method in ["browser.eval", "browser.click", "browser.navigate", "browser.snapshot", "browser.fill", "browser.screenshot",
                        "browser.cookies.get", "browser.state.save", "browser.storage.get", "browser.focus_webview", "browser.reload"] {
             for key in ["surface_id", "panel_id", "tab_id"] {
-                guard case .err(let code, _, _)? = TerminalController.showViewerBrowserRefusal(method: method, params: [key: panel.uuidString]) else {
+                guard case .err(let code, _, _)? = TerminalController.showViewerBrowserRefusal(method: method, params: [key: panel.id.uuidString]) else {
                     XCTFail("\(method) by \(key)"); continue
                 }
                 XCTAssertEqual(code, OperatorOnlyBrowser.errorCode)
             }
         }
-        XCTAssertNil(TerminalController.showViewerBrowserRefusal(method: "browser.eval", params: ["surface_id": owner.uuidString]))
+        XCTAssertNil(TerminalController.showViewerBrowserRefusal(method: "browser.eval", params: ["surface_id": UUID().uuidString]))
+        // The handlers' own check, for a short ref or the focused panel.
+        guard case .err(OperatorOnlyBrowser.errorCode, _, _)? = TerminalController.automationRefusal(panel) else { return XCTFail("by panel") }
+        XCTAssertNil(TerminalController.automationRefusal(BrowserPanel(workspaceId: UUID())))
     }
 
     func testAnOwnersCloseNamesOnlyItsOwnPanel() {
         let index = OperatorOnlyBrowsers()
-        let (a, b, ownerA, ownerB) = (UUID(), UUID(), UUID(), UUID())
-        index.register(a, owner: ownerA)
-        index.register(b, owner: ownerB)
-        XCTAssertEqual(index.panels(of: ownerA), [a])
-        XCTAssertEqual(index.closed([ownerA]), [a])
-        XCTAssertEqual(index.closed([a]), [])
+        let (a, b, ofA, ofB) = (UUID(), UUID(), identity(), identity())
+        index.register(a, ofA)
+        index.register(b, ofB)
+        XCTAssertEqual(index.panels(of: ofA.owner), [a])
+        XCTAssertEqual(index.closed([ofA.owner]).panels, [a])
+        XCTAssertEqual(index.closed([a]).stores, [ofA], "a closed panel's sign-in is given up")
         XCTAssertFalse(index.contains(a))
-        XCTAssertEqual(index.panels(of: ownerB), [b])
-        XCTAssertEqual(index.closed([b, ownerB]), [], "closed together, nothing is left to close")
+        XCTAssertEqual(index.panels(of: ofB.owner), [b])
+        XCTAssertEqual(index.closed([b, ofB.owner]).panels, [], "closed together, nothing is left to close")
     }
 
-    func testThePanelShowsAndSavesTheBareAddressAndKeepsItsOwnStore() {
-        let owner = UUID()
-        let panel = BrowserPanel(workspaceId: UUID(), operatorOnly: OperatorOnlyBrowser(owner: owner))
-        defer { panel.close(); _ = OperatorOnlyBrowsers.shared.closed([panel.id]) }
+    func testEverySignInHasAStoreOfItsOwn() {
+        let one = identity()
+        let others = [identity(), OperatorOnlyBrowser(owner: one.owner, origin: "http://127.0.0.1:9999")]
+        XCTAssertEqual(one.storeIdentifier, OperatorOnlyBrowser(owner: one.owner, origin: one.origin).storeIdentifier)
+        XCTAssertEqual(Set(([one] + others).map(\.storeIdentifier)).count, 3)
+    }
+
+    // A server that answers without a redirect leaves the token in WebKit's own address and history.
+    func testTheTokenStaysOutAndTheCookieStaysHome() async throws {
+        let (first, second) = (try Server(), try Server())
+        defer { first.stop(); second.stop() }
+        // In a remote workspace too, the page is this Mac's.
+        let panel = BrowserPanel(workspaceId: UUID(), isRemoteWorkspace: true, operatorOnly: OperatorOnlyBrowser(owner: UUID(), origin: first.origin))
+        let owner = try XCTUnwrap(panel.operatorOnly).owner
+        defer { panel.close(); OperatorOnlyBrowsers.shared.closed([panel.id]).stores.forEach { $0.discardStore() } }
         XCTAssertTrue(panel.refusesAutomation)
         XCTAssertTrue(OperatorOnlyBrowsers.shared.contains(panel.id))
-        let store = OperatorOnlyBrowser.dataStore(remoteWorkspace: nil)
-        XCTAssertTrue(panel.webView.configuration.websiteDataStore === store)
-        XCTAssertFalse(store === WKWebsiteDataStore.default())
 
-        panel.loadPrivately(address, localStorage: ["k": "v"])
-        XCTAssertEqual(panel.currentURL?.absoluteString, "http://127.0.0.1:5151/")
-        XCTAssertFalse(panel.preferredURLStringForOmnibar()?.contains("SECRET") ?? false)
-        let history = panel.sessionNavigationHistorySnapshot()
-        XCTAssertFalse("\(history)".contains("SECRET"))
-        XCTAssertFalse("\(BrowserHistoryStore.shared.entries)".contains("SECRET"))
-        XCTAssertNotEqual(OperatorOnlyBrowser.storeIdentifier(remoteWorkspace: owner), OperatorOnlyBrowser.storeIdentifier(remoteWorkspace: nil))
+        func load(_ server: Server, _ token: String) async throws {
+            let before = server.pages.count
+            panel.loadPrivately(try XCTUnwrap(BrowserPrivateURL("\(server.origin)/?token=\(token)")))
+            XCTAssertEqual(panel.currentURL?.absoluteString, "\(server.origin)/")
+            for _ in 0..<500 where server.pages.count == before || panel.webView.isLoading { try await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertTrue(panel.webView.url?.absoluteString.contains(token) == true, "control: WebKit itself holds the token")
+        }
+        let later = "LATERlaterLATERlater"
+        try await load(first, token)
+        try await load(first, later)
+        XCTAssertEqual(first.pages.map(\.cookie), [nil, "sid=home"], "the page stays signed in to its own server")
+        XCTAssertTrue(panel.webView.backForwardList.backList.contains { $0.url.absoluteString.contains(token) }, "control")
+        let seen = [panel.currentURL?.absoluteString ?? "", panel.preferredURLStringForOmnibar() ?? "", "\(panel.sessionNavigationHistorySnapshot())",
+                    panel.displayTitle, "\(BrowserHistoryStore.shared.entries)"].joined(separator: " ")
+        XCTAssertTrue(seen.contains(first.origin))
+        XCTAssertFalse(seen.contains(token), seen)
+        XCTAssertFalse(seen.contains(later), seen)
+
+        let panelID = panel.id
+        try await load(second, later)
+        XCTAssertEqual(second.pages.map(\.cookie), [nil], "another server on this Mac is never sent the sign-in")
+        XCTAssertEqual(panel.id, panelID)
+        XCTAssertEqual(panel.operatorOnly, OperatorOnlyBrowser(owner: owner, origin: second.origin))
+        XCTAssertEqual(OperatorOnlyBrowsers.shared.panels(of: owner), [panelID])
     }
 
     func testTheOwnerSurvivesASessionSnapshot() throws {
-        let owner = UUID()
         var snapshot = SessionBrowserPanelSnapshot(urlString: "http://127.0.0.1:5151/", profileID: nil, shouldRenderWebView: true,
                                                    pageZoom: 1, developerToolsVisible: false, backHistoryURLStrings: nil, forwardHistoryURLStrings: nil)
-        XCTAssertNil(try roundTrip(snapshot).operatorOnlyOwner)
-        snapshot.operatorOnlyOwner = owner
-        XCTAssertEqual(try roundTrip(snapshot).operatorOnlyOwner, owner)
+        XCTAssertNil(try roundTrip(snapshot).operatorOnly)
+        snapshot.operatorOnly = identity()
+        XCTAssertEqual(try roundTrip(snapshot).operatorOnly, snapshot.operatorOnly)
     }
+
+    private func identity() -> OperatorOnlyBrowser { OperatorOnlyBrowser(owner: UUID(), origin: address.origin) }
 
     private func roundTrip(_ snapshot: SessionBrowserPanelSnapshot) throws -> SessionBrowserPanelSnapshot {
         try JSONDecoder().decode(SessionBrowserPanelSnapshot.self, from: JSONEncoder().encode(snapshot))
@@ -127,5 +156,41 @@ final class OperatorOnlyBrowserTests: XCTestCase {
     private final class Loaded: NSObject, WKNavigationDelegate {
         let loaded = XCTestExpectation(description: "loaded")
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded.fulfill() }
+    }
+
+    /// Answers every page 200 with a cookie, and keeps what it was asked.
+    private final class Server: @unchecked Sendable {
+        private let listener: NWListener
+        private let lock = NSLock()
+        private var asked: [(path: String, cookie: String?)] = []
+        var pages: [(path: String, cookie: String?)] { lock.lock(); defer { lock.unlock() }; return asked.filter { $0.path.hasPrefix("/?") } }
+        var origin: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
+
+        init() throws {
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            listener = try NWListener(using: parameters)
+            let ready = DispatchSemaphore(value: 0)
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+            listener.newConnectionHandler = { [weak self] connection in
+                connection.start(queue: .global())
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                    let lines = String(decoding: data ?? Data(), as: UTF8.self).components(separatedBy: "\r\n")
+                    let cookie = lines.first { $0.lowercased().hasPrefix("cookie:") }.map { String($0.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+                    if let self {
+                        self.lock.lock()
+                        self.asked.append((lines[0].split(separator: " ").dropFirst().first.map(String.init) ?? "", cookie))
+                        self.lock.unlock()
+                    }
+                    let body = "<title>page</title>hello"
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: sid=home; HttpOnly; SameSite=Strict; Path=/; Max-Age=600\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                    connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
+                }
+            }
+            listener.start(queue: .global())
+            guard ready.wait(timeout: .now() + 5) == .success else { throw URLError(.cannotConnectToHost) }
+        }
+
+        func stop() { listener.cancel() }
     }
 }

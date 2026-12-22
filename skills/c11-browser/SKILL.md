@@ -49,13 +49,13 @@ Notes:
 
 ## A page only the operator may use
 
-`c11 browser open --operator-only --url-stdin` opens a page for the operator that no agent can read or drive: every browser command on it, yours included, answers `operator_only`. Use it when the page holds the operator's own controls or its address holds a sign-in token. The URL goes in on standard input, never as an argument, and c11 shows, saves and logs it without its query.
+`c11 browser open --operator-only --url-stdin` opens a page for the operator that no agent can read or drive: every browser command that reads or acts on it, yours included, answers `operator_only`; `panel list` still shows its bare address and title. Use it when the page holds the operator's own controls or its address holds a sign-in token. The URL goes in on standard input, never as an argument, and c11 shows, saves and logs it without its query.
 
 ```bash
 printf '%s' "$SIGN_IN_URL" | c11 --json browser open --operator-only --url-stdin
 ```
 
-Your panel has one such page: a second open points it at the new URL, and it closes when your panel closes. `--if-open` points an open one and never opens one (`"opened": "none"`). `--local-storage KEY=VALUE` sets a value on the page's own origin before it loads. The page has its own cookies, apart from every browser profile. Run it from the panel it is for; c11 checks the caller's terminal.
+Your panel has one such page: a second open points it at the new URL, and it closes when your panel closes, or with `--operator-only --close`. `--if-open` points an open one and never opens one (`"opened": "none"`). `--local-storage KEY=VALUE` sets a value on the page's own origin before it loads. The page has its own cookies, apart from every browser profile and every other such page. Run it from the panel it is for; c11 checks where the command comes from.
 
 ## Browser Profiles
 

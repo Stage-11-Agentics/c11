@@ -608,9 +608,9 @@ struct SessionBrowserPanelSnapshot: Codable, Sendable {
     /// Durable browser-to-agent association. Optional so pre-companion
     /// session-v1 snapshots continue to decode unchanged.
     var linkedAgent: AgentPanelLink? = nil
-    /// C11-754: the panel an operator-only browser belongs to. A build that
-    /// does not know it opens an ordinary panel, which is not signed in.
-    var operatorOnlyOwner: UUID? = nil
+    /// C11-754: whose operator-only page this is, and on which server. A build
+    /// that does not know it opens an ordinary panel, which is not signed in.
+    var operatorOnly: OperatorOnlyBrowser? = nil
 }
 
 struct SessionMarkdownPanelSnapshot: Codable, Sendable {

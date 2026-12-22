@@ -310,10 +310,12 @@ extension CMUXCLI {
             let (argsAfterOperatorOnly, operatorOnly) = parseFlag(argsAfterInsecure, name: "--operator-only")
             let (argsAfterStdin, urlFromStdin) = parseFlag(argsAfterOperatorOnly, name: "--url-stdin")
             let (argsAfterIfOpen, ifOpen) = parseFlag(argsAfterStdin, name: "--if-open")
-            let (storageArgs, urlArgs) = parseRepeatedOption(argsAfterIfOpen, name: "--local-storage")
-            guard operatorOnly == urlFromStdin, operatorOnly || (!ifOpen && storageArgs.isEmpty) else {
+            let (argsAfterClose, closes) = parseFlag(argsAfterIfOpen, name: "--close")
+            let (storageArgs, urlArgs) = parseRepeatedOption(argsAfterClose, name: "--local-storage")
+            guard operatorOnly == (urlFromStdin != closes), !(urlFromStdin && closes),
+                  urlFromStdin || (!ifOpen && storageArgs.isEmpty) else {
                 throw CLIError(message: String(localized: "browser.operatorOnly.cli.together",
-                    defaultValue: "browser open: --operator-only and --url-stdin go together; --if-open and --local-storage need both"))
+                    defaultValue: "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin"))
             }
             var localStorage: [String: String] = [:]
             for item in storageArgs {
@@ -330,8 +332,16 @@ extension CMUXCLI {
                     throw CLIError(message: String(localized: "browser.operatorOnly.cli.placement",
                         defaultValue: "browser open --operator-only takes its URL from standard input and opens beside the calling panel; leave out the URL, --panel, --area, --workspace, --window and --profile"))
                 }
-                url = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                // An older c11 would open an ordinary panel, signed in for every agent.
+                let features = (try? client.sendV2(method: "system.capabilities"))?["features"] as? [[String: Any]] ?? []
+                guard features.contains(where: { $0["id"] as? String == CapabilityFeatures.ID.browserOperatorOnly.rawValue }) else {
+                    throw CLIError(message: String(localized: "browser.operatorOnly.cli.unsupported",
+                        defaultValue: "the running c11 does not support operator-only panels; restart it to update"))
+                }
+                if urlFromStdin {
+                    url = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             }
             let respectExternalOpenRules: Bool = {
                 guard let raw = ProcessInfo.processInfo.environment["C11_RESPECT_EXTERNAL_OPEN_RULES"]
@@ -403,7 +413,8 @@ extension CMUXCLI {
             }
             if operatorOnly {
                 params["operator_only"] = true
-                params["private_url"] = true
+                params["private_url"] = urlFromStdin
+                params["close"] = closes
                 params["if_open"] = ifOpen
                 params["local_storage"] = localStorage
             }

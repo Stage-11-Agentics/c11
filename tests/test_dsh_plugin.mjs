@@ -29,11 +29,11 @@ fs.writeFileSync(cli, `#!/usr/bin/env node
 const args = process.argv.slice(2)
 let stdin = ''
 if (args.includes('--stdin') || args.includes('--url-stdin')) stdin = require('node:fs').readFileSync(0, 'utf8')
-require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args.slice(2), stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
-if (args.includes('browser')) {
+require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args.slice(2), parent: process.ppid, stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
+if (args.includes('browser') && !args.includes('--close')) {
   // Answers as c11 does: a panel opens once, and --if-open never opens one.
   const fs = require('node:fs'), open = process.env.FAKE_C11_LOG + '.open'
-  if (process.env.FAKE_C11_REFUSES) { console.error('Error: ' + process.env.FAKE_C11_REFUSES); process.exit(1) }
+  if (process.env.FAKE_C11_REFUSES || fs.existsSync(process.env.FAKE_C11_LOG + '.refuse')) { console.error('Error: ' + process.env.FAKE_C11_REFUSES); process.exit(1) }
   const had = fs.existsSync(open)
   if (!had && !args.includes('--if-open')) fs.writeFileSync(open, '')
   console.log(JSON.stringify(had ? { opened: 'existing', panel_id: 'WEB' } : args.includes('--if-open') ? { opened: 'none' } : { opened: 'new', panel_id: 'WEB' }))
@@ -135,7 +135,7 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true, bef
   module.apply(ctx)
   const session = { id: 'session-new', header: { id: 'session-new', cwd: '/work' } }
   return {
-    term, stdin, stdout, stderr, stray, calls, fire, listeners, url, token, writers, agentFor, session,
+    log, term, stdin, stdout, stderr, stray, calls, fire, listeners, url, token, writers, agentFor, session,
     internals: module.internals,
     type: text => stdin.emit('data', Buffer.from(text)),
     event: (type, data, from = session) => fire('session/event', from, { type, data }),
@@ -349,7 +349,7 @@ const tests = {
   },
 
   async 'an orderly end closes the web page; a crash or a hang-up leaves it to c11'() {
-    const closes = dsh => dsh.reports().filter(({ args }) => args[0] === 'close-panel').map(({ args }) => args)
+    const closes = dsh => dsh.web().filter(({ args }) => args.includes('--close'))
     const ends = {
       orderly: dsh => { dsh.stop(); dsh.exit() },
       crash: dsh => dsh.exit(),
@@ -361,11 +361,43 @@ const tests = {
       dsh.type('/web\r')
       await until('/web', () => dsh.term.text.replace(/\n/g, '').includes('beside this panel, signed in'))
       end(dsh)
-      if (how === 'orderly') await until('the close', () => closes(dsh).length === 1)
-      else await sleep(250)
-      assert.deepEqual(closes(dsh), how === 'orderly' ? [['close-panel', '--panel', 'WEB']] : [], how)
+      // At once: c11 refuses a command whose parent process is already gone.
+      const now = closes(dsh)
+      await sleep(250)
+      assert.equal(closes(dsh).length, now.length)
+      assert.deepEqual(now.map(({ args }) => args), how === 'orderly' ? [['browser', 'open', '--operator-only', '--close']] : [], how)
+      assert.ok(now.every(({ parent }) => parent === process.pid))
       if (how === 'crash') dsh.stop()
     }
+  },
+
+  async 'a page still opening when dsh stops is closed too, and none is closed that was never asked for'() {
+    const quiet = await boot()
+    await until('the look for an open panel', () => quiet.web().length === 1)
+    await sleep(100)
+    quiet.stop(); quiet.exit()
+    assert.equal(quiet.web().length, 1)
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    await until('the look for an open panel', () => dsh.web().length === 1)
+    await sleep(100)
+    dsh.type('/web\r')
+    await sleep(5)
+    dsh.stop(); dsh.exit()
+    assert.ok(dsh.web().at(-1).args.includes('--close'))
+  },
+
+  async 'a refused re-point is tried again, unless the operator got there first'() {
+    const dsh = await boot()
+    fs.writeFileSync(dsh.log + '.refuse', '')
+    await until('the first look', () => dsh.web().length === 1)
+    await sleep(100)
+    fs.rmSync(dsh.log + '.refuse')
+    dsh.type('/web\r')
+    await until('/web', () => dsh.web().length === 2)
+    await sleep(2300)
+    assert.equal(dsh.web().length, 2, 'the operator\'s page was loaded again')
+    dsh.stop()
   },
 
   async 'on another machine /web opens nothing and says so'() {

@@ -2442,7 +2442,7 @@ extension Workspace {
                 developerToolsVisible: browserPanel.isDeveloperToolsVisible(),
                 backHistoryURLStrings: historySnapshot.backHistoryURLStrings,
                 forwardHistoryURLStrings: historySnapshot.forwardHistoryURLStrings,
-                operatorOnlyOwner: browserPanel.operatorOnly?.owner
+                operatorOnly: browserPanel.operatorOnly
             )
             markdownSnapshot = nil
         case .markdown:
@@ -2726,7 +2726,7 @@ extension Workspace {
                 pendingHibernate: restoredHibernated,
                 createdAt: snapshot.createdAt,
                 showViewer: showSession,
-                operatorOnly: snapshot.browser?.operatorOnlyOwner.map(OperatorOnlyBrowser.init)
+                operatorOnly: snapshot.browser?.operatorOnly
             ) else {
                 return nil
             }

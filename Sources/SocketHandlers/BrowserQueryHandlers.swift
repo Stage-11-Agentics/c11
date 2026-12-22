@@ -343,6 +343,7 @@ extension TerminalController {
         v2MainSync {
             guard let ws = v2ResolveWorkspace(params: params, workspaceManager: workspaceManager),
                   let browserPanel = ws.browserPanel(for: surfaceId) else { return }
+            if let refusal = Self.automationRefusal(browserPanel) { result = refusal; return }
             if let requested {
                 browserPanel.setKeepLive(requested)
             }

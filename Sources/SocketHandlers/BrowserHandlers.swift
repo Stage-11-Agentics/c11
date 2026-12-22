@@ -1412,15 +1412,22 @@ extension TerminalController {
             self.withSocketCommandPolicy(commandKey: "browser.open_split", isV2: true) {
                 self.v2RefreshKnownRefs()
                 guard self.v2Bool(params, "operator_only") == true else { return self.v2BrowserOpenSplitOnMain(params: params) }
-                // C11-754: the owner is the panel the request came from. A
-                // caller that only names another panel could re-point its page.
-                guard let context, let caller = context.callerPanelId,
-                      let place = AppDelegate.shared?.workspaceContainingPanel(panelId: caller),
-                      context.cameFrom(panel: caller, in: place.workspace) else {
+                // C11-754: the owner is the panel the request came from, by hc's
+                // own proof. A caller that only names another panel, or a
+                // terminal name any client can report, could re-point its page.
+                guard let context, context.relayMachine == nil, let caller = context.callerPanelId,
+                      AppDelegate.shared?.workspaceContainingPanel(panelId: caller) != nil,
+                      let key = HCProcessAdmission.shared.panelIdentity(caller)?.key ?? context.hcInventory?.panelBindings[caller],
+                      MailboxCaptainCaller.verify(panel: caller, key: key, peerPID: context.callerPID,
+                                                  inventory: context.hcInventory, admitted: context.verifiedHCTerminal) else {
                     return .err(code: "no_caller", message: String(localized: "browser.operatorOnly.noCaller",
                         defaultValue: "run c11 browser open --operator-only inside the c11 panel it is for"), data: nil)
                 }
-                return self.v2BrowserOpenSplitOnMain(params: params, operatorOnly: OperatorOnlyBrowser(owner: caller))
+                if self.v2Bool(params, "close") == true {
+                    OperatorOnlyBrowsers.shared.panels(of: caller).forEach(OperatorOnlyBrowsers.close)
+                    return .ok(["opened": "none"])
+                }
+                return self.v2BrowserOpenSplitOnMain(params: params, operatorOnlyOwner: caller)
             }
         }) else {
             return v2BrowserMainHopTimeoutResult()
@@ -1428,7 +1435,7 @@ extension TerminalController {
         return result
     }
 
-    func v2BrowserOpenSplitOnMain(params: [String: Any], operatorOnly: OperatorOnlyBrowser? = nil) -> V2CallResult {
+    func v2BrowserOpenSplitOnMain(params: [String: Any], operatorOnlyOwner: UUID? = nil) -> V2CallResult {
         if let url = v2String(params, "url"), PanelLinkTarget.isLink(url) {
             PanelLinkActivation.log(target: url, origin: "socket", activation: "refused", result: "direct_load_refused")
             return .err(code: "operator_activation_required", message: PanelLinkNotice.activation.text, data: nil)
@@ -1453,18 +1460,20 @@ extension TerminalController {
             privateURL = address
         }
         let localStorage = params["local_storage"] as? [String: String] ?? [:]
-        if let operatorOnly {
+        var operatorOnly: OperatorOnlyBrowser?
+        if let owner = operatorOnlyOwner {
             guard let address = privateURL else {
                 return .err(code: "invalid_params", message: String(localized: "browser.operatorOnly.needsStdin",
                     defaultValue: "--operator-only needs --url-stdin"), data: nil)
             }
-            if let open = OperatorOnlyBrowsers.shared.live(owner: operatorOnly.owner) {
+            if let open = OperatorOnlyBrowsers.shared.live(owner: owner) {
                 if open.panel.lifecycleState == .hibernated { open.panel.setHibernated(false) }
                 open.panel.loadPrivately(address, localStorage: localStorage)
                 if v2Bool(params, "if_open") != true { open.workspace.showInArea(open.panel.id) }
                 return .ok(operatorOnlyPayload(open.panel, workspace: open.workspace, manager: open.manager))
             }
             if v2Bool(params, "if_open") == true { return .ok(["opened": "none"]) }
+            operatorOnly = OperatorOnlyBrowser(owner: owner, origin: address.origin)
         }
         let url = privateURL == nil ? v2String(params, "url").flatMap { URL(string: $0) } : nil
         let respectExternalOpenRules = v2Bool(params, "respect_external_open_rules") ?? false

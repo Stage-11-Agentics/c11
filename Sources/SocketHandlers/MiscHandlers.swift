@@ -602,7 +602,23 @@ extension TerminalController {
                 defaultValue: "Captain routing requires a verified live calling panel; no envelope was written."), data: nil)
         }
         let callerWorkspace = located.workspace
-        guard context.cameFrom(panel: claimed, in: callerWorkspace) else {
+        let verified: Bool
+        if context.relayMachine != nil {
+            // Only the authenticated relay executor sets this context field;
+            // its policy replaces every caller alias with the verified panel.
+            verified = true
+        } else if let key = HCProcessAdmission.shared.panelIdentity(claimed)?.key
+            ?? context.hcInventory?.panelBindings[claimed] {
+            verified = MailboxCaptainCaller.verify(
+                panel: claimed, key: key, peerPID: context.callerPID,
+                inventory: context.hcInventory, admitted: context.verifiedHCTerminal
+            )
+        } else if let device = context.callerTTYDevice,
+                  let tty = callerWorkspace.panelTTYNames[claimed],
+                  let panelDevice = TerminalPIDResolver.ttyDevice(for: tty) {
+            verified = UInt32(bitPattern: panelDevice) == device
+        } else { verified = false }
+        guard verified else {
             return .err(code: "captain_caller_unverified", message: String(localized: "mailbox.captain.callerUnverified",
                 defaultValue: "Captain routing requires a verified live calling panel; no envelope was written."), data: nil)
         }

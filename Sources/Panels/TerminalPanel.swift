@@ -523,6 +523,13 @@ final class TerminalPanel: Panel, ObservableObject {
                                      isLive: @escaping @MainActor () -> Bool) {
         let delivery = AgentRegistry.shared.manifest(for: agent)?.launch.promptDelivery ?? .postBoot
         let isRemote = hcRemoteTarget != nil
+        guard AgentRegistry.shared.manifest(for: agent)?.launch.accepts(launch.command) != false else {
+            AppDelegate.shared?.notificationStore?.addNotification(
+                workspaceId: workspaceId, surfaceId: id, title: agent.displayName, subtitle: "",
+                body: String(localized: "agentLaunch.ambiguousProgram", defaultValue: "Not started: its launch command must run the agent exactly once, so c11 knows where the model and prompt go. Change it under Edit Launch Agents.")
+            )
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let context = WorkspaceMissionLaunchContext.forLaunch(isRemote: isRemote, missionRoot: missionRoot)
             let prompt = launch.initialPrompt
@@ -544,9 +551,11 @@ final class TerminalPanel: Panel, ObservableObject {
                 }
                 return
             }
-            let command = context.command(launch.command)
-            let plan = LaunchPromptDelivery.compose(
-                command: command, delivery: delivery, promptFilePath: staged?.url.path
+            let composed = LaunchPromptDelivery.compose(
+                command: launch.command, delivery: delivery, promptFilePath: staged?.url.path
+            )
+            let plan = LaunchPromptDelivery.Plan(
+                launchLine: context.command(composed.launchLine), delayedPrompt: composed.delayedPrompt
             )
             DispatchQueue.main.async {
                 guard let self, isLive() else {
@@ -560,7 +569,7 @@ final class TerminalPanel: Panel, ObservableObject {
                         // the prompt file there first and composes with the path
                         // it lands at, as `launch-agent --on` does.
                         self.submitRemoteLaunch(promptURL: staged.url, isLive: isLive) { remotePath in
-                            LaunchPromptDelivery.compose(command: command, delivery: delivery, promptFilePath: remotePath)
+                            LaunchPromptDelivery.compose(command: launch.command, delivery: delivery, promptFilePath: remotePath)
                         }
                     } else {
                         self.submitLaunchPlan(plan, isLive: isLive)

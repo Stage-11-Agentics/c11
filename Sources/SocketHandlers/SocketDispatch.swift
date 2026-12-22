@@ -1997,7 +1997,10 @@ extension TerminalController {
     /// the pane. Searches the bundled wrapper dir, the app PATH, and the
     /// common user-install dirs.
     nonisolated static func agentLaunchBinaryWarning(launchLine: String) -> String? {
-        guard let binary = launchLine.split(separator: " ").first.map(String.init),
+        // A kind may put assignments before its command, with quoted values (`C11_AGENT_PROMPT='Read …' dsh web`).
+        let assignments = #"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*(?:\s+|$))*"#
+        let command = launchLine.replacingOccurrences(of: assignments, with: "", options: .regularExpression)
+        guard let binary = command.split(separator: " ").first.map(String.init),
               !binary.isEmpty else { return nil }
         guard !isShellBuiltin(binary) else { return nil }
         let fm = FileManager.default

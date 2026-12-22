@@ -51,11 +51,14 @@ def run(wrapper: str, argv: list[str], *, tty_stdout: bool, in_c11: bool = True)
         if wrapper == "omp":
             for extension in ("omp-prompt-cache.ts", "omp-native-mail.ts"):
                 shutil.copy2(BIN / extension, wrapper_dir / extension)
+        if wrapper == "dsh":
+            for part in ("dsh-c11.patch.yml", "dsh-c11.mjs"):
+                shutil.copy2(BIN / part, wrapper_dir / part)
         log = tmp / "real.log"
         notify_log = tmp / "notify.log"
         make_executable(
             real_dir / wrapper,
-            '#!/usr/bin/env bash\nprintf "%s %s\\n" "${C11_AGENT_INTERACTIVE_PID-__UNSET__}" "$$" > "$FAKE_LOG"\n'
+            '#!/usr/bin/env bash\n# stands in for @deepseek-ai/dsh and the others\nprintf "%s %s\\n" "${C11_AGENT_INTERACTIVE_PID-__UNSET__}" "$$" > "$FAKE_LOG"\n'
             'printf "%s\\n" "$@" > "$FAKE_LOG.args"\n',
         )
         # Fake c11: answers ping, accepts everything else, and records the
@@ -68,6 +71,8 @@ def run(wrapper: str, argv: list[str], *, tty_stdout: bool, in_c11: bool = True)
         sock_path = str(tmp / "c11.sock")
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.bind(sock_path)
+        # The operator's own agent must never be in reach of this test.
+        assert shutil.which(wrapper, path="/usr/bin:/bin") is None, f"a real {wrapper} is in reach"
         env = {
             "PATH": f"{wrapper_dir}:{real_dir}:/usr/bin:/bin",
             "HOME": str(tmp),
@@ -156,6 +161,13 @@ CASES = [
     ("omp", ["commit"], True, True, False),             # management subcommand
     ("omp", [], False, True, False),
     ("omp", [], True, False, False),
+    ("dsh", ["web", "--no-open", "--port", "0"], True, True, True),
+    ("dsh", ["--profile", "web"], True, True, True),
+    ("dsh", ["headless", "hi"], True, True, False),
+    ("dsh", ["web", "--help"], True, True, False),
+    ("dsh", ["tui"], True, True, False),                # a profile with its own terminal UI
+    ("dsh", ["web"], False, True, False),
+    ("dsh", ["web"], True, False, False),
 ]
 
 

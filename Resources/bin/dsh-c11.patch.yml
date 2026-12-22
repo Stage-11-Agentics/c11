@@ -1,0 +1,7 @@
+# c11: loads the bundled c11 plugin into this one dsh process. Resources/bin/dsh copies this file
+# and dsh-c11.mjs into c11's runtime folder and passes the copy by dsh's own --patch flag.
+# The explicit id matters: dsh stops and restarts a row without one after every start.
+- insert:
+    - id: c11
+      name: './dsh-c11.mjs'
+# For a server started with `--port 0` the wrapper appends one more row, for `storage-json`.

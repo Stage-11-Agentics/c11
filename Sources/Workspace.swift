@@ -12747,10 +12747,39 @@ final class Workspace: Identifiable, ObservableObject {
         // kept after its session ended still asks (it may hold a recovery
         // offer), with the plain close copy.
         if closeHoldsHCSession(panelIds: [panelId]) { return true }
+        if liveAgentDrawsShellPrompt(panelId: panelId) { return true }
         return Self.resolveCloseConfirmation(
             shellActivityState: panelShellActivityStates[panelId],
             fallbackNeedsConfirmClose: fallbackNeedsConfirmClose
         )
+    }
+
+    /// Whether a live agent here draws its prompt as a shell prompt. dsh's
+    /// console marks its prompt row with OSC 133 so that Ghostty clears it on a
+    /// resize; Ghostty then reports an idle shell, whose terminal closes
+    /// without asking.
+    func liveAgentDrawsShellPrompt(panelId: UUID) -> Bool {
+        guard surfaceActivityTerminalKind(panelId: panelId) == "dsh",
+              let terminal = panels[panelId] as? TerminalPanel, terminal.surface.hasLiveProcess() else { return false }
+        return Self.agentHoldsShellPrompt(
+            ownsTerminal: mailboxAgentOwnsTerminal(surfaceId: panelId),
+            shellActivityState: panelShellActivityStates[panelId]
+        )
+    }
+
+    /// The kernel's word that the agent is in the foreground settles it. Without
+    /// it (no turn report has named the process yet), only the shell's own
+    /// report of a prompt says the agent is gone.
+    nonisolated static func agentHoldsShellPrompt(
+        ownsTerminal: Bool,
+        shellActivityState: PanelShellActivityState?
+    ) -> Bool {
+        ownsTerminal || shellActivityState != .promptIdle
+    }
+
+    /// Whether a close Ghostty itself asks for (its close keybind) is confirmed first.
+    func ghosttyCloseNeedsConfirm(panelId: UUID, ghosttyNeedsConfirm: Bool) -> Bool {
+        ghosttyNeedsConfirm || liveAgentDrawsShellPrompt(panelId: panelId)
     }
 
     func updatePanelGitBranch(panelId: UUID, branch: String, isDirty: Bool) {

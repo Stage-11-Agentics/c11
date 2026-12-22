@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# c11 dsh wrapper - makes `dsh web` (DeepSeek Harness) an agent c11 can drive and resume.
+#
+# When `dsh web` starts in a c11 terminal (CMUX_SURFACE_ID set + socket live), this wrapper:
+#   1. declares the panel as terminal_type=dsh and wrapper-claims a placeholder conversation,
+#   2. loads the bundled plugin dsh-c11.mjs into that one process by dsh's own --patch flag; the
+#      plugin gives the terminal a line prompt, reports turns, and pushes the exact session id,
+#   3. sends dsh's error stream to a file in c11's runtime folder: a child process dsh starts (an
+#      MCP server) inherits that stream and would otherwise write over the prompt. dsh's own errors
+#      still reach the terminal through the plugin.
+#
+#   4. gives a server started with `--port 0` its own folder for what dsh keeps per server (scheduled
+#      tasks, the web page's workspace list), under c11's runtime folder and named by the session, so
+#      it follows the session through resume. Many such servers can run at once, and dsh runs a
+#      scheduled task once in every server that shares the folder.
+#
+# Everything else runs the real dsh unchanged: outside c11, with C11_DSH_HOOKS_DISABLED=1, without a
+# terminal, any other profile (headless, acp, sdk, one with its own terminal UI), `dsh plugin`,
+# help, config dumps, a dsh started from inside a dsh agent, and another program named dsh.
+# Nothing is written to the dsh home. C11_DSH_CONSOLE_DISABLED=1 keeps the reports and drops the
+# prompt.
+#
+# See `Resources/bin/claude` for the reference wrapper and the constraints all wrappers honour.
+
+set -uo pipefail
+
+# The positive interactive-agent marker is set below only for a launch that reads its terminal.
+unset C11_AGENT_INTERACTIVE_PID
+
+self_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# Skips this wrapper, and another c11 bundle's copy of it: two would otherwise call each other forever.
+find_real_dsh() {
+    local IFS=: d
+    for d in $PATH; do
+        [[ -n "$d" && "$d" != "$self_dir" && -f "$d/dsh" && -x "$d/dsh" ]] || continue
+        LC_ALL=C grep -aq '# c11 dsh wrapper' < <(head -c 512 "$d/dsh" 2>/dev/null) && continue
+        printf '%s' "$d/dsh" && return 0
+    done
+    return 1
+}
+
+REAL_DSH="$(find_real_dsh)" || { echo "Error: dsh not found in PATH" >&2; exit 127; }
+
+[[ -n "${CMUX_SURFACE_ID:-}" && "${C11_DSH_HOOKS_DISABLED:-}" != "1" && -t 0 && -t 1 ]] || exec "$REAL_DSH" "$@"
+
+# Started in the background (`dsh web &`), taking the keyboard would stop the whole server.
+read -r job_state job_tty < <(ps -o stat=,tty= -p $$ 2>/dev/null) || true
+[[ "${job_tty:-?}" == \?* || "$job_state" == *+* ]] || exec "$REAL_DSH" "$@"
+
+# A dsh agent's own shell inherits this mark: that dsh is the agent's tool, not this panel's agent.
+[[ -z "${C11_DSH_OWNER_PID:-}" ]] || exec "$REAL_DSH" "$@"
+
+# Only the web profile. dsh reads its own flags first, so the patch goes right after the profile.
+case "${1:-}" in
+    web|--profile=web) profile_args=("$1"); shift ;;
+    --profile)
+        [[ "${2:-}" == web ]] || exec "$REAL_DSH" "$@"
+        profile_args=("$1" "$2"); shift 2 ;;
+    *) exec "$REAL_DSH" "$@" ;;
+esac
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help|-V|--version|--dump-*) exec "$REAL_DSH" "${profile_args[@]}" "$@" ;;
+    esac
+done
+
+# `dsh` is also the name of a distributed shell, for which `web` would be a host.
+is_deepseek_harness() {
+    local target
+    target="$(readlink -f "$REAL_DSH" 2>/dev/null || printf '%s' "$REAL_DSH")"
+    [[ "$target" == *"/@deepseek-ai/dsh/"* ]] && return 0
+    LC_ALL=C grep -aq '@deepseek-ai/dsh' < <(head -c 65536 "$target" 2>/dev/null)
+}
+is_deepseek_harness || exec "$REAL_DSH" "${profile_args[@]}" "$@"
+
+c11_bin="$self_dir/c11"
+[[ -x "$c11_bin" ]] || c11_bin="$(command -v c11 || true)"
+socket="${CMUX_SOCKET_PATH:-}"
+c11_call() {
+    CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC=0.75 "$c11_bin" --socket "$socket" "$@" >/dev/null 2>&1
+}
+if [[ -z "$c11_bin" || -z "$socket" || ! -S "$socket" ]] || ! c11_call ping; then
+    exec "$REAL_DSH" "${profile_args[@]}" "$@"
+fi
+
+# c11's runtime folder: `launch/<pid>.<random>` holds this launch's files, `sessions/<session id>` what
+# dsh keeps per server (4). Not the temporary folder: macOS clears that after three days, and dsh
+# reads its patch file again on every settings change, for as long as the server lives.
+if [[ "$(uname -s)" == Darwin ]]; then
+    runtime="${HOME:-}/Library/Application Support/c11/runtime/dsh"
+else
+    runtime="${XDG_STATE_HOME:-${HOME:-}/.local/state}/c11/runtime/dsh"
+fi
+clear_run() {
+    local file
+    for file in dsh-c11.patch.yml dsh-c11.mjs note.txt ended.json console-closed stderr.log; do
+        /bin/rm -f "$1/$file" 2>/dev/null
+    done
+    /bin/rmdir "$1" 2>/dev/null
+}
+is_live() {
+    [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
+}
+run_dir=""
+if [[ -n "${HOME:-}" ]] && (umask 077 && mkdir -p "$runtime/launch" "$runtime/sessions") 2>/dev/null; then
+    # A private copy, because the server outlives the c11 build that started it.
+    for old in "$runtime"/launch/*.*; do
+        owner="${old##*/}"; owner="${owner%%.*}"
+        [[ -d "$old" && "$owner" =~ ^[0-9]+$ ]] || continue
+        is_live "$owner" || clear_run "$old"
+    done
+    run_dir="$(mktemp -d "$runtime/launch/$$.XXXXXX" 2>/dev/null || true)"
+fi
+if [[ -z "$run_dir" ]] || ! cp "$self_dir/dsh-c11.patch.yml" "$self_dir/dsh-c11.mjs" "$run_dir/" 2>/dev/null; then
+    [[ -z "$run_dir" ]] || clear_run "$run_dir"
+    exec "$REAL_DSH" "${profile_args[@]}" "$@"
+fi
+
+# The folder of (4). A new session's id is chosen here, because dsh needs the folder before it has a
+# session; C11_DSH_SESSION names the one to resume.
+is_session_id() {
+    [[ "$1" =~ ^session-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
+}
+owner_of() {
+    local owner=""
+    [[ -f "$1/.c11-owner" ]] && read -r owner < "$1/.c11-owner"
+    printf '%s' "$owner"
+}
+# Clears a folder nothing can reach again: no dsh runs on it, and its session was never stored (the
+# plugin records where it was, in .c11-session, when it tells c11) or has been deleted since.
+clear_unreachable_storage() {
+    local dir stored
+    for dir in "$runtime"/sessions/session-*; do
+        [[ -d "$dir" && ! -L "$dir" && -f "$dir/.c11-owner" ]] || continue
+        is_session_id "${dir##*/}" || continue
+        is_live "$(owner_of "$dir")" && continue
+        if [[ -f "$dir/.c11-session" ]]; then
+            stored="$(<"$dir/.c11-session")"
+            # A sessions folder that is missing altogether may be a disk that is not attached.
+            [[ -d "$stored" || ! -d "${stored%/*/*}" ]] && continue
+        fi
+        /bin/rm -rf -- "$dir"
+    done
+}
+unset C11_DSH_NEW_SESSION C11_DSH_STORAGE_ROOT
+own_port=0 previous=""
+for arg in "$@"; do
+    [[ "$arg" == "--port=0" || ( "$previous" == "--port" && "$arg" == 0 ) ]] && own_port=1
+    previous="$arg"
+done
+if [[ "$own_port" == 1 ]]; then
+    session="${C11_DSH_SESSION:-}"
+    # A panel closed a moment ago: its dsh may take 5 s to stop, and holds the session until then.
+    if is_session_id "$session"; then
+        for _ in {1..12}; do is_live "$(owner_of "$runtime/sessions/$session")" || break; sleep 0.5; done
+    fi
+    # A session still open in another dsh cannot be reopened here, and its folder is taken.
+    if [[ -z "$session" ]] || { is_session_id "$session" && is_live "$(owner_of "$runtime/sessions/$session")"; }; then
+        session="session-$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+        is_session_id "$session" && export C11_DSH_NEW_SESSION="$session"
+    fi
+    storage="$runtime/sessions/$session"
+    if is_session_id "$session" && (umask 077 && mkdir -p "$storage") 2>/dev/null \
+        && printf '%s\n' "$$" > "$storage/.c11-owner" \
+        && printf -- '- id: storage-json\n  config:\n    root: !!js process.env.C11_DSH_STORAGE_ROOT\n' >> "$run_dir/dsh-c11.patch.yml"; then
+        export C11_DSH_STORAGE_ROOT="$storage"
+    fi
+    clear_unreachable_storage
+fi
+
+# The per-launch c11 note. dsh has no flag that carries text, so the plugin adds it.
+if [[ "${C11_AGENT_NOTE_DISABLED:-}" != "1" && -r "$self_dir/c11-agent-note.sh" ]]; then
+    # shellcheck source=/dev/null
+    . "$self_dir/c11-agent-note.sh" && c11_agent_note "$self_dir" > "$run_dir/note.txt" 2>/dev/null || true
+fi
+
+export C11_AGENT_INTERACTIVE_PID=$$
+export C11_DSH_OWNER_PID=$$
+export C11_AGENT_HOOK_CLI="$c11_bin"
+
+( c11_call set-agent --type dsh; c11_call conversation claim --kind dsh --cwd "$PWD" ) &
+disown 2>/dev/null || true
+
+set -- "${profile_args[@]}" --patch "$run_dir/dsh-c11.patch.yml" "$@"
+
+# Watches from outside, because a crash runs no code of dsh's own. It tells c11 the session ended, and
+# without the plugin's mark of a normal end (dsh failed to start, or crashed) it puts the terminal
+# back and prints the reason, which is in the error file.
+dsh_pid=$$
+(
+    while kill -0 "$dsh_pid" 2>/dev/null; do sleep 1; done
+    if [[ ! -e "$run_dir/console-closed" && -s "$run_dir/stderr.log" ]]; then
+        printf '\033[?2004l\033[?7h'
+        tail -n 40 "$run_dir/stderr.log"
+    fi
+    # A session resumed meanwhile belongs to its new dsh.
+    if [[ -s "$run_dir/ended.json" ]] && { [[ -z "${C11_DSH_STORAGE_ROOT:-}" ]] || [[ "$(owner_of "$C11_DSH_STORAGE_ROOT")" == "$dsh_pid" ]]; }; then
+        ended="$(<"$run_dir/ended.json")"
+        unset C11_AGENT_INTERACTIVE_PID  # it names a process that is gone
+        c11_call agent-event append --stdin <<< "${ended/\"emitted_at_ms\":0/\"emitted_at_ms\":$(date +%s)999}"
+    fi
+    clear_run "$run_dir"
+) 2>/dev/null &
+disown 2>/dev/null || true
+
+# Without the prompt there is nothing to protect, and an operator's own redirect stays.
+if [[ "${C11_DSH_CONSOLE_DISABLED:-}" == "1" || ! -t 2 ]]; then
+    exec "$REAL_DSH" "$@"
+fi
+exec "$REAL_DSH" "$@" 2>"$run_dir/stderr.log"

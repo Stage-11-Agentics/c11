@@ -55,6 +55,13 @@ enum LaunchPromptDelivery {
             return Plan(launchLine: command + " " + DefaultAgentResolver.shellQuote(instruction), delayedPrompt: nil)
         case .flag(let name):
             return Plan(launchLine: command + " " + name + " " + DefaultAgentResolver.shellQuote(instruction), delayedPrompt: nil)
+        case .env(let name, let program):
+            let assignment = name + "=" + DefaultAgentResolver.shellQuote(instruction)
+            guard let line = LaunchEnvironmentPrefix.inserting(assignment, into: command, program: program) else {
+                // Callers refuse such a command first; the brief is never dropped silently.
+                return Plan(launchLine: command, delayedPrompt: instruction)
+            }
+            return Plan(launchLine: line, delayedPrompt: nil)
         case .postBoot:
             return Plan(launchLine: command, delayedPrompt: instruction)
         }

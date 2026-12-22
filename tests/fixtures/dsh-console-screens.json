@@ -1,0 +1,186 @@
+{
+ "prompt": [
+  {
+   "name": "empty",
+   "cols": 80,
+   "draft": "",
+   "row": "› ",
+   "cursorX": 2,
+   "reads": "empty"
+  },
+  {
+   "name": "one-word",
+   "cols": 80,
+   "draft": "hello",
+   "row": "› hello",
+   "cursorX": 7,
+   "reads": "draft"
+  },
+  {
+   "name": "spaces-only",
+   "cols": 80,
+   "draft": "   ",
+   "row": "›    ",
+   "cursorX": 5,
+   "reads": "draft"
+  },
+  {
+   "name": "trailing-space",
+   "cols": 80,
+   "draft": "hello ",
+   "row": "› hello ",
+   "cursorX": 8,
+   "reads": "draft"
+  },
+  {
+   "name": "newline",
+   "cols": 80,
+   "draft": "first\nsecond",
+   "row": "› first⏎second",
+   "cursorX": 14,
+   "reads": "draft"
+  },
+  {
+   "name": "tab",
+   "cols": 80,
+   "draft": "a\tb",
+   "row": "› a⇥b",
+   "cursorX": 5,
+   "reads": "draft"
+  },
+  {
+   "name": "numbered",
+   "cols": 80,
+   "draft": "1. first choice",
+   "row": "› 1. first choice",
+   "cursorX": 17,
+   "reads": "draft"
+  },
+  {
+   "name": "doorbell",
+   "cols": 80,
+   "draft": "c11 mail waiting: run c11 mailbox recv --ack",
+   "row": "› c11 mail waiting: run c11 mailbox recv --ack",
+   "cursorX": 46,
+   "reads": "draft"
+  },
+  {
+   "name": "doorbell-clipped",
+   "cols": 40,
+   "draft": "c11 mail waiting: run c11 mailbox recv --ack",
+   "row": "› …11…iting: run c11 mailbox recv --ack",
+   "cursorX": 39,
+   "reads": "draft"
+  },
+  {
+   "name": "doorbell-very-narrow",
+   "cols": 14,
+   "draft": "c11 mail waiting: run c11 mailbox recv --ack",
+   "row": "› …37…v --ack",
+   "cursorX": 13,
+   "reads": "draft"
+  },
+  {
+   "name": "exact-fit",
+   "cols": 20,
+   "draft": "aaaaaaaaaaaaaaaaa",
+   "row": "› aaaaaaaaaaaaaaaaa",
+   "cursorX": 19,
+   "reads": "draft"
+  },
+  {
+   "name": "one-over",
+   "cols": 20,
+   "draft": "aaaaaaaaaaaaaaaaaa",
+   "row": "› …4…aaaaaaaaaaaaaa",
+   "cursorX": 19,
+   "reads": "draft"
+  },
+  {
+   "name": "cjk",
+   "cols": 20,
+   "draft": "日本語の下書きです。もっと長い文",
+   "row": "› …9…。もっと長い文",
+   "cursorX": 19,
+   "reads": "draft"
+  },
+  {
+   "name": "too-narrow",
+   "cols": 6,
+   "draft": "c11 mail waiting: run c11 mailbox recv --ack",
+   "row": "› …",
+   "cursorX": 3,
+   "reads": "draft"
+  }
+ ],
+ "replies": [
+  {
+   "name": "done",
+   "lines": [
+    "c11: this terminal is the prompt for one dsh session.",
+    "",
+    "> do the thing",
+    "◦ bash: npm test",
+    "",
+    "• All tests pass.",
+    "",
+    "  Needs you: nothing",
+    "› "
+   ],
+   "reply": "All tests pass.\n\nNeeds you: nothing",
+   "state": "done"
+  },
+  {
+   "name": "waiting",
+   "lines": [
+    "> do the thing",
+    "",
+    "• I need a decision.",
+    "",
+    "  Needs you: 1. Pick A or B",
+    "› "
+   ],
+   "reply": "I need a decision.\n\nNeeds you: 1. Pick A or B",
+   "state": "waiting"
+  },
+  {
+   "name": "quoted-line-is-not-an-echo",
+   "lines": [
+    "> summarise",
+    "",
+    "• They wrote:",
+    "  > ship it",
+    "",
+    "  Needs you: nothing",
+    "› "
+   ],
+   "reply": "They wrote:\n> ship it\n\nNeeds you: nothing",
+   "state": "done"
+  },
+  {
+   "name": "numbered-echo-is-not-a-choice",
+   "lines": [
+    "> 1. do this first",
+    "",
+    "• Did it.",
+    "",
+    "  Needs you: nothing",
+    "› "
+   ],
+   "reply": "Did it.\n\nNeeds you: nothing",
+   "state": "done"
+  },
+  {
+   "name": "interrupted",
+   "lines": [
+    "> long job",
+    "",
+    "• Starting.",
+    "■ Conversation interrupted",
+    "› "
+   ],
+   "reply": null,
+   "state": "interrupted"
+  }
+ ]
+}

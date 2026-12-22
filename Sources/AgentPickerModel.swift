@@ -272,7 +272,7 @@ struct AgentPickerModel {
         // No derived provider. Router harnesses still read as "router"; everything
         // else (custom / unknown) shows nothing.
         switch harness {
-        case "opencode", "pi", "omp":
+        case "opencode", "pi", "omp", "dsh":
             return String(localized: "agentPicker.provider.router", defaultValue: "router")
         default: return ""
         }

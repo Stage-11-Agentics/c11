@@ -217,16 +217,21 @@ enum DefaultAgentLaunchComposition: Equatable {
         cwd: String?,
         promptFilePath: String?
     ) -> Plan {
-        var line = ""
-        if let cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            line += "cd \(DefaultAgentResolver.shellQuote(cwd)) && "
+        let delivery: AgentPromptDelivery
+        if let declared = AgentRegistry.shared.manifest(for: agent)?.launch.promptDelivery, case .env = declared {
+            // Read from the environment at boot, so there is no ready state to wait for.
+            delivery = declared
+        } else {
+            delivery = agent == .claudeCode ? .positional : .postBoot
         }
-        line += bareCommand
-        return LaunchPromptDelivery.compose(
-            command: line,
-            delivery: agent == .claudeCode ? .positional : .postBoot,
+        let plan = LaunchPromptDelivery.compose(
+            command: bareCommand,
+            delivery: delivery,
             promptFilePath: promptFilePath
         )
+        guard let cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return plan }
+        return Plan(launchLine: "cd \(DefaultAgentResolver.shellQuote(cwd)) && \(plan.launchLine)",
+                    delayedPrompt: plan.delayedPrompt)
     }
 }
 
@@ -11262,6 +11267,9 @@ class TerminalController {
             )
             guard !resolved.launch.bareCommand.isEmpty else {
                 return "ERROR: resolved agent has empty command (configure it in Settings → Default Agent)"
+            }
+            guard AgentRegistry.shared.manifest(for: resolved.agent)?.launch.accepts(resolved.launch.bareCommand) != false else {
+                return "ERROR: " + AgentLaunchPlanError.ambiguousProgramMessage(kind: resolved.agent.rawValue)
             }
             let outcome = launchInExistingSurface(
                 surfaceArg: inSurfaceArg,

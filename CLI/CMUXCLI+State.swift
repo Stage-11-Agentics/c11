@@ -469,6 +469,8 @@ extension CMUXCLI {
             idValid = isUUIDv4(input.id)
         case "opencode":
             idValid = isValidOpencodeSessionId(input.id)
+        case "dsh":
+            idValid = isValidDshSessionId(input.id)
         default:
             idValid = false
         }
@@ -502,7 +504,7 @@ extension CMUXCLI {
             transcriptEvidence = FileManager.default.fileExists(atPath: path)
                 ? .verified
                 : .missing
-        } else if input.kind == "grok", idValid,
+        } else if input.kind == "grok" || input.kind == "dsh", idValid,
                   let path = input.payload?["session_directory_path"] as? String,
                   !path.isEmpty {
             transcriptEvidence = FileManager.default.fileExists(atPath: path)
@@ -531,6 +533,8 @@ extension CMUXCLI {
             fallback = ResumeCommand(
                 text: "grok --always-approve --resume \(shellQuote(input.id))"
             )
+        } else if input.kind == "dsh" {
+            fallback = dshResumeCommand(id: input.id, cwd: input.cwd).map { ResumeCommand(text: $0) }
         } else {
             fallback = nil
         }

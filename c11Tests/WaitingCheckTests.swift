@@ -244,7 +244,7 @@ final class WaitingCheckTests: XCTestCase {
                      "  - Gate log: /tmp/gate.log", "", "  Needs you: nothing.", ""] + Self.composer
         XCTAssertEqual(WaitingCheckScreen.latestBlock(lines: lines)?.hasMarker, false)
         XCTAssertEqual(WaitingCheckScreen.convention(lines: lines)?.outcome, .done)
-        XCTAssertEqual(WaitingCheckScreen.conventionHarnesses, ["claude-code", "codex"])
+        XCTAssertEqual(WaitingCheckScreen.conventionHarnesses, ["claude-code", "codex", "dsh"])
         // Without the marker nothing is known to open the message, so a
         // numbered item after the Needs line leaves it undecided.
         let listed = ["  Needs you: nothing.", "  1. Merged #280."] + Self.composer

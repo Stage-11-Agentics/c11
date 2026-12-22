@@ -46,7 +46,7 @@ Choose the channel by whether the communication needs a record:
 
 Declare `mailbox.address` once during orientation, before peers need to reach the panel. The address is stable across title changes, so it is the right value to use with `--to`; a title is display text and can change.
 
-Pushed mail is on by default for an interactive agent a c11 wrapper launched. A panel with no `mailbox.delivery` whose live agent kind has a typed composer reader or a native route (Claude Code, Codex, Grok, OpenCode, Pi, omp) is treated as `stdin`; the kind comes from `launch-agent`'s stamp or the wrapper's `set-agent`, overridden by detection (a shell once the agent exits, a remote agent hc names). c11 decides this in the app and writes nothing to the panel. A `mailbox.delivery` the panel set wins exactly as set. To opt out:
+Pushed mail is on by default for an interactive agent a c11 wrapper launched. A panel with no `mailbox.delivery` whose live agent kind has a typed composer reader or a native route (Claude Code, Codex, Grok, OpenCode, Pi, omp, dsh) is treated as `stdin`; the kind comes from `launch-agent`'s stamp or the wrapper's `set-agent`, overridden by detection (a shell once the agent exits, a remote agent hc names). c11 decides this in the app and writes nothing to the panel. A `mailbox.delivery` the panel set wins exactly as set. To opt out:
 
 ```bash
 c11 set-metadata --panel "$C11_PANEL_ID" --key mailbox.delivery --value off --type string   # or mailbox.doorbell=off
@@ -621,7 +621,7 @@ Receive protocol:
 
 c11 never pastes a `<c11-msg>` block where it would corrupt input: a build's stdin, a `vim` buffer, an agent's permission prompt, or a half-typed line in an agent's composer. Two gates decide when a push lands, depending on what owns the panel.
 
-**Agent panels** (Claude Code, Codex, Grok, OpenCode, Pi, omp). An agent TUI keeps its shell "command running" for its whole life, so the gate is the agent's own turn edge, which c11 hears from the agent's lifecycle:
+**Agent panels** (Claude Code, Codex, Grok, OpenCode, Pi, omp, dsh). An agent TUI keeps its shell "command running" for its whole life, so the gate is the agent's own turn edge, which c11 hears from the agent's lifecycle:
 
 | Harness | At its prompt when | Working when |
 |---------|--------------------|--------------|
@@ -631,6 +631,7 @@ c11 never pastes a `<c11-msg>` block where it would corrupt input: a build's std
 | OpenCode | each `session.idle`, or `session.status` reporting idle (its lifecycle plugin) | `chat.message`, any submitted Return |
 | Pi | `session_start` at an idle prompt, each `agent_settled` (its extension's idle report) | `agent_start`, any submitted Return |
 | omp | `session_start`, `session_switch` and `agent_end` once `isIdle()` is true and no newer turn has begun (native route only; omp has no typed reader) | `agent_start`, any submitted Return |
+| dsh | the session is bound, and `agent/status` idle, from the plugin its wrapper loads | `agent/status` running, any submitted Return |
 
 A turn end read from a transcript counts at the time the agent wrote it, not when c11 read it, and is ignored if a Return was submitted after it: the agent has had input since.
 
@@ -657,7 +658,7 @@ A permission prompt, an `AskUserQuestion` prompt or any other notification never
 
 **Only an interactive agent that owns its terminal is ever typed into.** Two guards hold for every harness:
 
-- *Interactive marker.* Each c11 agent wrapper (Claude, Codex, Grok, OpenCode, Pi, omp) exports `C11_AGENT_INTERACTIVE_PID`, its own PID, only when stdin and stdout are terminals and no print, one-shot or background mode is requested (`claude -p`/`--print`/`--bg`/`--background`, `opencode run`; `codex exec`, `grok -p`, `pi -p`, `omp -p` and omp's management subcommands bypass the wrapper's agent path entirely). Lifecycle reports carry that PID. A report without it is headless: the panel counts as an agent that is never at its prompt, so its mail is never pasted.
+- *Interactive marker.* Each c11 agent wrapper (Claude, Codex, Grok, OpenCode, Pi, omp, dsh) exports `C11_AGENT_INTERACTIVE_PID`, its own PID, only when stdin and stdout are terminals and no print, one-shot or background mode is requested (`claude -p`/`--print`/`--bg`/`--background`, `opencode run`; `codex exec`, `grok -p`, `pi -p`, `omp -p`, omp's management subcommands and every dsh profile but `web` bypass the wrapper's agent path entirely). Lifecycle reports carry that PID. A report without it is headless: the panel counts as an agent that is never at its prompt, so its mail is never pasted.
 - *Terminal ownership.* Before it types the doorbell line, and again just before the Return, c11 asks the kernel four things, and every one must hold:
   1. That PID is still the process that registered: its start time matches, so a later process reusing the PID never qualifies.
   2. Its process group is the foreground process group of its terminal.
@@ -690,7 +691,7 @@ Each decision is recorded in `_dispatch.log`, so `c11 mailbox trace <id>` shows 
 
 ### Doorbell
 
-Every panel with push on whose composer c11 recognizes gets one invitation instead of a pasted `<c11-msg>` block. Claude Code, OpenCode, Grok, Codex, and Pi get the line, and only from the reader for that panel's own type. A panel with no known type, or a type with no reader, is not rung. That includes omp and GitHub Copilot. Those seats get no typed doorbell; omp is rung only through its native route (above). `c11 send` still refuses a Claude-style draft or dialog on that panel. An empty prompt there stays unknown. The mail waits in the inbox for `c11 mailbox recv --ack`. c11 types:
+Every panel with push on whose composer c11 recognizes gets one invitation instead of a pasted `<c11-msg>` block. Claude Code, OpenCode, Grok, Codex, Pi and dsh get the line, and only from the reader for that panel's own type. A panel with no known type, or a type with no reader, is not rung. That includes omp and GitHub Copilot. Those seats get no typed doorbell; omp is rung only through its native route (above). `c11 send` still refuses a Claude-style draft or dialog on that panel. An empty prompt there stays unknown. The mail waits in the inbox for `c11 mailbox recv --ack`. c11 types:
 
 `c11 mail waiting: run c11 mailbox recv --ack`
 
@@ -759,7 +760,7 @@ Mail is never drained at prompt submit. Added to a turn the operator just starte
 | Claude Code | `hookSpecificOutput.additionalContext`; Claude takes one more turn without a hook error | folded into the `c11 claude-hook stop` hook `Resources/bin/claude` already injects via `--settings` |
 | Codex | does not drain | `Resources/bin/codex` passes `notify` only. It does not pass a Stop hook, a hooks config, or `--enable hooks`. Codex reads the doorbell with `c11 mailbox recv --ack` |
 | Grok Build | does not drain | no per-launch Stop hook; Grok reads the doorbell with `c11 mailbox recv --ack` |
-| OpenCode, Pi, omp | do not drain | their wrappers install no Stop hook; they read the doorbell with `c11 mailbox recv --ack` |
+| OpenCode, Pi, omp, dsh | do not drain | their wrappers install no Stop hook; they read the doorbell with `c11 mailbox recv --ack` |
 
 The hook command is:
 

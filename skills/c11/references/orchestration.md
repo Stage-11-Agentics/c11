@@ -126,10 +126,11 @@ useful for provenance.
 
 It creates the panel (in an area, a workspace, or `--new-workspace`), renders
 the right per-agent invocation (claude wrapper + skip-permissions, codex
-`--yolo` + `-c model_reasoning_effort=`, pi/omp `--thinking`, …), injects
+`--yolo` + `-c model_reasoning_effort=`, pi/omp `--thinking`, dsh's
+environment prefix, …), injects
 `C11_AGENT_TYPE/MODEL/TASK` into the spawn env, stamps sidebar identity at
-birth, and delivers the prompt one-shot via argv where the agent supports it —
-no ready-state race. `--json` returns the new panel/area/workspace refs for
+birth, and delivers the prompt one-shot via argv (dsh: its environment) where the
+agent supports it — no ready-state race. `--json` returns the new panel/area/workspace refs for
 follow-up `send`/`read-screen`. Full reference: `docs/launch-agent-reference.md`.
 
 ### A launch can stop at the agent's own trust prompt
@@ -234,6 +235,16 @@ c11 makes no persistent hook/config edits to the provider. OpenCode has a plugin
 - **Runtime notification plugin.** The bundled PATH wrapper bridges OpenCode lifecycle events per process inside a live c11 terminal. It uses a free inline config slot or fd-backed config, preserving existing values. If both slots are occupied, injection is skipped; skill-driven self-reporting remains available.
 - **Skills only.** `c11 skill install/remove --tool opencode` never writes or deletes `~/.config/opencode/plugins/`. Older copied plugins and sidecars stay untouched; an operator can inspect, back up and manually retire them. Until then an old copy may load alongside the runtime plugin.
 - **Launch command is operator-configured** under Settings → Agents & Automation → Agent Launcher Button. The resolver materializes whatever the operator chose into `$C11_DEFAULT_AGENT_LAUNCH` at shell-spawn time. Preference changes only take effect on newly-spawned shells, not already-running ones.
+
+### dsh (DeepSeek Harness)
+
+- **It starts with full access: no sandbox and no approval prompts.** c11 launches `DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0`. dsh's only no-approval mode also turns its sandbox off, so the agent can write anywhere the operator can. c11 mail needs that mode: under dsh's own sandbox the agent cannot send c11 mail, and `c11 mailbox recv --ack` cannot move it (it prints nothing and the mail stays unread).
+- **The panel is a line prompt for one session.** dsh has no terminal UI, so c11's wrapper loads a bundled plugin that prints the session's replies and one line per tool call above a `›` prompt. `c11 send`, the mailbox doorbell and `read-screen` work as on any agent. Return submits, Ctrl-J adds a line, Ctrl-U clears the draft, and Ctrl-C clears the draft, then cancels a running turn; at idle, twice stops dsh. `/cancel` cancels the turn. A draft too long for the row shows as a hidden-character count and its tail (`› …24…mailbox recv --ack`).
+- **Approvals and questions are answered on dsh's web page,** never in the terminal. The panel shows the wait. `/url` prints the page's sign-in address, which holds a token, so run it only when the operator asks. Other sessions started on that page are not this panel's.
+- **Exact resume** reopens the same session. `--model` takes `provider/model` and applies to this session only; there is no `--effort`.
+- **Scheduled tasks belong to the panel's session.** A server c11 starts (`--port 0`) keeps its tasks and its web page's workspace list in its own folder, so a task runs once however many dsh panels are open, and it is still there when the session is resumed. A task due while its panel is closed runs when the session is next resumed. A `dsh web` typed by hand on dsh's fixed port keeps dsh's shared folder, so its tasks and workspaces are not shown in a panel c11 started, nor the other way round. This is c11's default, and the operator can ask for it to change.
+- **Switches.** `C11_DSH_CONSOLE_DISABLED=1` drops the prompt and keeps the reports; `C11_DSH_HOOKS_DISABLED=1` runs dsh as it is outside c11, the one to try when a new dsh release will not start here. A `dsh web` typed by hand in a c11 panel gets the prompt too; other profiles run unchanged.
+- **Upstream default:** with DeepSeek's official API, dsh attaches the session log to its model requests until that is turned off in dsh's Settings, under Data management; c11 leaves the setting alone.
 
 ### kimi, others
 

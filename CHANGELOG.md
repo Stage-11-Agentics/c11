@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Added
+
+- **DeepSeek Harness (dsh) is a c11 agent.** Pick it in the agent picker or run `c11 launch-agent --type dsh`. dsh has no terminal interface of its own, so c11 gives its panel a line prompt: replies print above it, and `c11 send`, mail, Waiting and Done work as they do for any agent. It resumes the same session after a restart. Approvals and questions are answered on dsh's web page, and `/url` prints its address. Agents start with full access: no approval prompts and no dsh sandbox. `C11_DSH_CONSOLE_DISABLED=1` drops the prompt, and `C11_DSH_HOOKS_DISABLED=1` runs dsh as it is outside c11.
+
 ### Fixed
 
 - **c11 no longer types its mail line into an agent's open question or plan approval.** An agent's question dialog could take c11's mail line as its answer. It happened when the agent was working on a message you had queued while it was busy: Claude Code starts that turn without the report c11 was waiting for, so c11 read the agent as idle, typed its line into the composer, and pressed Return after the question had opened over it. c11 now does not ring at the end of a turn that had a message queued in it until it knows the agent is idle, sees the queued message's turn from its first tool call, holds mail while a question or a plan approval is open whatever the screen shows, and recognises those dialogs on screen in every form, including one drawn over the composer. `c11 mailbox status` and `c11 fleet` name the hold `dialog` while the dialog is open, and go back to naming the turn once it is answered. A panel no longer reads as waiting on a question for the rest of the turn after you answer it. Mail rings when the turn ends.

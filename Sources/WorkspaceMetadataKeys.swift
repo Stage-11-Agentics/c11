@@ -156,6 +156,25 @@ nonisolated public func isValidOpencodeSessionId(_ candidate: String) -> Bool {
     return opencodeSessionIdPattern.firstMatch(in: candidate, options: [], range: range) != nil
 }
 
+/// A dsh (DeepSeek Harness) session id: `session-` and a UUID.
+/// Shared by the conversation strategy and the CLI's `state verify`.
+nonisolated public func isValidDshSessionId(_ candidate: String) -> Bool {
+    candidate.range(
+        of: "\\Asession-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z",
+        options: .regularExpression
+    ) != nil
+}
+
+/// The line that reopens a dsh session, for the app's restore and the CLI's
+/// `state verify`. dsh takes its working folder from where it starts and runs
+/// without asking, so with no folder that can be typed there is no line.
+nonisolated public func dshResumeCommand(id: String, cwd: String?) -> String? {
+    guard isValidDshSessionId(id), let cwd, cwd.first == "/",
+          cwd.count <= claudeSessionProjectDirMaxLen, !containsTerminalControlByte(cwd) else { return nil }
+    let folder = cwd.replacingOccurrences(of: "'", with: "'\\''")
+    return "cd '\(folder)' && DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(id)' dsh web --no-open --port 0"
+}
+
 /// Path grammar for `opencode.session_project_dir`. Identical to
 /// `claude.session_project_dir` (absolute POSIX path, no NUL/newline/
 /// carriage-return/single-quote, ≤4096). Delegates to the shared

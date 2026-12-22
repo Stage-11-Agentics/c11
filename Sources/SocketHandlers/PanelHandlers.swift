@@ -25,6 +25,10 @@ private final class HCSocketSendResult: @unchecked Sendable {
     private var doorbellOpen = false
     func setDoorbellOpen() { lock.lock(); doorbellOpen = true; lock.unlock() }
     var refusedForDoorbell: Bool { lock.lock(); defer { lock.unlock() }; return doorbellOpen }
+    /// Reads that found no dsh prompt and are to be made again (`SendInputGuard.shouldLookAgain`).
+    private var lookCount = 0
+    var looks: Int { lock.lock(); defer { lock.unlock() }; return lookCount }
+    func noteLook() { lock.lock(); lookCount += 1; lock.unlock() }
     /// C11-724: true while the send is still reading and has asked for no write. A send that runs out of time
     /// in that state wrote nothing, and says so.
     private var reading = false
@@ -1340,6 +1344,7 @@ extension TerminalController {
 
             let decision = SendInputGuard.perform(
                 state: observation.classification.state,
+                promptRowShown: observation.classification.promptRowShown,
                 allowUnguarded: allowUnguarded,
                 targetAvailable: targetIsCurrent
             ) {
@@ -1452,8 +1457,16 @@ extension TerminalController {
         let harness: String? = resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId)
         guard let region = capturePromptInputRegion(surface: native, harness: harness) else { return false }
         let observation = PromptInputObservation.activeScreen(region, harness: harness)
+        // The dsh console clears its prompt row while it prints, so a read in the middle of that finds no
+        // prompt and cannot see a draft. Look again a few times before typing at a terminal with no prompt.
+        if SendInputGuard.shouldLookAgain(state: observation.classification.state, harness: harness,
+                                          allowUnguarded: allowUnguarded, looks: result.looks) {
+            result.noteLook()
+            return false
+        }
         if case .deliver(let status) = SendInputGuard.decide(
-            state: observation.classification.state, allowUnguarded: allowUnguarded) {
+            state: observation.classification.state, promptRowShown: observation.classification.promptRowShown,
+            allowUnguarded: allowUnguarded) {
             result.setGuardStatus(status.rawValue)
             // C11H-298: the screen just read is the baseline the Return is judged against.
             var baseline = sendConfirmationFacts(panelID: resolved.panelId, record: terminal.hcLiveRecord)
@@ -1586,7 +1599,7 @@ extension TerminalController {
                 let expectation = SendSubmitConfirmation.expectation(wantsReturn: delivery.wantsReturn,
                     bodyIsEmpty: delivery.body.isEmpty, screen: false, isAgent: isAgent,
                     unguarded: allowUnguarded, baseline: baseline,
-                    localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body))
+                    localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body, harness: harness))
                 result.setConfirmation(expectation, baseline: baseline, harness: nil, agentOwned: isAgent)
                 let outcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn, source: .socket,
                     screenGuard: nil, waitSeconds: waitSeconds)
@@ -1598,14 +1611,23 @@ extension TerminalController {
         // C11-713: busy while a doorbell line is out and unsettled, before this send takes a place in line
         // (the check before any byte asks again).
         guard !MailboxDoorbellRing.isOpen(resolved.panelId) else { result.set(.refused(.queueFull)); return }
+        let localCommand = SendSubmitConfirmation.isLocalCommand(delivery.body,
+            harness: resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId))
         let screenGuard: HCInputGuard = { [self] receipt in
             hcSocketGuardAllows(receipt, terminal: terminal, allowUnguarded: allowUnguarded,
                                 wantsReturn: delivery.wantsReturn, bodyIsEmpty: delivery.body.isEmpty,
-                                localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body),
+                                localCommand: localCommand,
                                 resolved: resolved, result: result)
         }
         var outcome: HCInputOutcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn,
             source: .socket, screenGuard: screenGuard, waitSeconds: HCInputReadyQueue.socketWaitSeconds)
+        var looks = 0
+        while result.looks > looks, case .refused(.guardRefused) = outcome, !Task.isCancelled {
+            looks = result.looks
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            outcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn,
+                source: .socket, screenGuard: screenGuard, waitSeconds: HCInputReadyQueue.socketWaitSeconds)
+        }
         if result.refusedForDoorbell, case .refused(.guardRefused) = outcome { outcome = .refused(.queueFull) }
         terminal.noteHCSocketSend(body: delivery.body, wantsReturn: delivery.wantsReturn, outcome: outcome)
         result.set(outcome)

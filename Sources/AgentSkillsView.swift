@@ -688,6 +688,7 @@ struct AgentSkillsOnboardingSheet: View {
     @State private var copilotOptIn: Bool = false
     @State private var piOptIn: Bool = false
     @State private var ompOptIn: Bool = false
+    @State private var dshOptIn: Bool = false
     @State private var initializedDefaultOptIns: Bool = false
     @State private var selectedAction: AgentSkillsOnboardingAction = .install
 
@@ -1050,6 +1051,7 @@ struct AgentSkillsOnboardingSheet: View {
         case .copilot: return $copilotOptIn
         case .pi: return $piOptIn
         case .omp: return $ompOptIn
+        case .dsh: return $dshOptIn
         }
     }
 
@@ -1063,6 +1065,7 @@ struct AgentSkillsOnboardingSheet: View {
             (.copilot, copilotOptIn),
             (.pi, piOptIn),
             (.omp, ompOptIn),
+            (.dsh, dshOptIn),
         ]
         let optedIn = Set(selections.filter { $0.1 }.map(\.0))
         let selectedKeys = AgentSkillsOnboarding.selectedKeys(rows: model.rows, optedIn: optedIn)
@@ -1143,6 +1146,7 @@ struct AgentSkillsOnboardingSheet: View {
         copilotOptIn = defaults[.copilot] ?? false
         piOptIn = defaults[.pi] ?? false
         ompOptIn = defaults[.omp] ?? false
+        dshOptIn = defaults[.dsh] ?? false
     }
 }
 

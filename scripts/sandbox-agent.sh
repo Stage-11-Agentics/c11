@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# Agent panels (Claude Code, Codex, Grok, Pi, omp) inside a sandbox guest's c11.
+# Agent panels (Claude Code, Codex, Grok, Pi, omp, dsh) inside a sandbox guest's c11.
 # Usage: scripts/sandbox-agent.sh <run-id> <stage|launch|screen|c11|wipe|verify-clean> [args...]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=sandbox-common.sh
 source "$SCRIPT_DIR/sandbox-common.sh"
+
+# The dsh kind: dsh needs Node ^24.22.3 or >=26.13.1. The date pins what npm
+# resolves for dsh's own dependencies.
+DSH_VERSION=0.3.0-rc.4
+DSH_RESOLVED_BEFORE=2026-12-21
+DSH_NODE_VERSION=v26.15.1
+DSH_NODE="node-$DSH_NODE_VERSION-darwin-arm64"
+DSH_NODE_SHA256=61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515
 
 usage() {
   cat <<'EOF'
@@ -15,7 +23,7 @@ Agents run inside the guest that sandbox-up.sh started. Every command below
 reaches the guest over SSH through the Tart host. Nothing runs on, or takes
 focus on, the machine where this script is invoked.
 
-  stage [claude,codex,grok,pi,omp,pi-live,omp-live,opencode-live]
+  stage [claude,codex,grok,pi,omp,dsh,pi-live,omp-live,opencode-live]
       Copy the Tart host's installed agent CLIs into the guest and stage one
       access credential per kind, exported on the Tart host by the Overwatch
       seat launcher (seat.sh export-cred). Default: all three. Run it again to
@@ -26,6 +34,11 @@ focus on, the machine where this script is invoked.
       real model-provider authentication is not exercised in this mode.
       omp does the same with the host's omp package (built into a
       self-contained install on the host) and a Bun runtime new enough for it.
+      dsh stages DeepSeek Harness from npm with a Node it accepts, both pinned
+      below and downloaded once to the Tart host's ~/c11-dsh-stage, where
+      neither dsh nor any package script runs. Its model is a scripted mock
+      (scripts/fixtures/dsh-mock-llm.mjs lists the MOCK: lines a prompt can
+      hold), it has no credential, and the dsh process can connect only to the guest itself.
       pi-live and omp-live run the same agents against OpenRouter with a real
       model, and opencode-live runs the host's OpenCode the same way (from
       ~/.opencode/bin, Homebrew or PATH on the Tart host). They stage one credential: the OpenRouter key, read from
@@ -34,7 +47,7 @@ focus on, the machine where this script is invoked.
       stage and again for verify-clean, which searches for it. The key is
       never put in an argument, a file on this machine, or output.
 
-  launch <claude|codex|grok|pi|omp|pi-live|omp-live|opencode-live> <brief-file> [--title T] [--model M] [--effort E]
+  launch <claude|codex|grok|pi|omp|dsh|pi-live|omp-live|opencode-live> <brief-file> [--title T] [--model M] [--effort E]
          [--workspace REF] [--address A] [--no-push] [--no-wait] [--timeout S]
       Copy the brief into the guest and launch a typed agent tab in the guest
       c11 with `c11 launch-agent --prompt-file`, so the agent is told to read
@@ -82,8 +95,8 @@ sandbox_validate_kinds() {
   local IFS=,
   for k in $list; do
     case "$k" in
-      claude|codex|grok|pi|omp|pi-live|omp-live|opencode-live) ;;
-      *) sandbox_die "unknown agent kind '$k'. Kinds: claude, codex, grok, pi, omp, pi-live, omp-live, opencode-live." ;;
+      claude|codex|grok|pi|omp|dsh|pi-live|omp-live|opencode-live) ;;
+      *) sandbox_die "unknown agent kind '$k'. Kinds: claude, codex, grok, pi, omp, dsh, pi-live, omp-live, opencode-live." ;;
     esac
   done
 }
@@ -106,7 +119,7 @@ lib_dir=/usr/local/libexec/c11-sandbox
 # callers keep it in a variable or a pipe, never a file or argv.
 export_cred() {
   local kind="$1"
-  if [[ "$kind" == pi || "$kind" == omp ]]; then
+  if [[ "$kind" == pi || "$kind" == omp || "$kind" == dsh ]]; then
     print -r -- '{"agent":"'"$kind"'","env":{},"account":"controlled-provider"}'
     return
   fi
@@ -249,7 +262,7 @@ for line in sys.stdin:
         vals = [t["access_token"]] + ([t["id_token"]] if t.get("id_token") else [])
     elif kind == "grok":
         vals = [json.loads(env["GROK_ACCESS_TOKEN_JSON"])["access_token"]]
-    elif kind in ("pi", "omp"):
+    elif kind in ("pi", "omp", "dsh"):
         vals = []  # Controlled provider; no credential is staged.
     elif kind in ("pi-live", "omp-live", "opencode-live"):
         vals = [env["OPENROUTER_API_KEY"]]
@@ -382,6 +395,25 @@ export XDG_CONFIG_HOME="$base/config" XDG_DATA_HOME="$base/data" XDG_STATE_HOME=
 export OPENCODE_DISABLE_AUTOUPDATE=1
 exec /usr/local/libexec/c11-sandbox/opencode/opencode "$@"
 SH
+cat > "$tmp/dsh" <<'SH'
+#!/bin/sh
+# DeepSeek Harness on a scripted mock model: no key, analytics off, connections to this machine only.
+# dsh takes its own flags right after the profile name, so the mock's --patch goes there, ahead of the
+# one c11's wrapper added. State is in the guest's ~/.dsh.
+lib=/usr/local/libexec/c11-sandbox/dsh
+fixtures="$HOME/c11-sandbox/agents/dsh"
+export DSH_TELEMETRY_DISABLED=1 DSH_TELEMETRY_MODE=DISABLED
+unset DEEPSEEK_API_KEY DEEPSEEK_BASE_URL
+patch="$fixtures/dsh-mock-llm.patch.yml"
+case "${1:-}" in
+  ''|plugin) ;;
+  --profile) if [ $# -ge 2 ]; then name="$2"; shift 2; set -- --profile "$name" --patch "$patch" "$@"; fi ;;
+  --profile=*) name="$1"; shift; set -- "$name" --patch "$patch" "$@" ;;
+  -*) ;;
+  *) name="$1"; shift; set -- "$name" --patch "$patch" "$@" ;;
+esac
+exec "$lib/node/bin/node" --import "$fixtures/dsh-loopback-guard.mjs" "$lib/app/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"
+SH
 cat > "$tmp/stage.py" <<'PY'
 # c11 sandbox credential stager. stdin: one JSON line per kind from seat.sh export-cred.
 # Writes each secret as a mode 600 file and seeds first-run state. Prints paths, never values.
@@ -448,7 +480,7 @@ for line in sys.stdin:
             "[analytics]",
             "enabled = false",
             ""]))
-    elif kind in ("pi", "omp"):
+    elif kind in ("pi", "omp", "dsh"):
         print("%s controlled provider: no credentials staged" % kind)
     elif kind == "pi-live":
         write_secret(os.path.join(home, "c11-sandbox", "agents", "pi-config", "auth.json"),
@@ -502,6 +534,7 @@ PY
 /usr/bin/sudo -n /usr/bin/install -m 755 "$tmp/omp" "$lib/omp-shim"
 /usr/bin/sudo -n /usr/bin/install -m 755 "$tmp/omp-live" "$lib/omp-live-shim"
 /usr/bin/sudo -n /usr/bin/install -m 755 "$tmp/opencode-live" "$lib/opencode-live-shim"
+/usr/bin/sudo -n /usr/bin/install -m 755 "$tmp/dsh" "$lib/dsh-shim"
 mkdir -p "$HOME/c11-sandbox/agents"
 /usr/bin/install -m 644 "$tmp/stage.py" "$HOME/c11-sandbox/agents/stage.py"
 rm -rf "$tmp"
@@ -514,6 +547,7 @@ for k in ${=kinds}; do
     pi-live) /usr/bin/sudo -n /bin/ln -sfn "$lib/pi-live-shim" /usr/local/bin/pi ;;
     omp) /usr/bin/sudo -n /bin/ln -sfn "$lib/omp-shim" /usr/local/bin/omp ;;
     omp-live) /usr/bin/sudo -n /bin/ln -sfn "$lib/omp-live-shim" /usr/local/bin/omp ;;
+    dsh) /usr/bin/sudo -n /bin/ln -sfn "$lib/dsh-shim" /usr/local/bin/dsh ;;
     opencode-live) /usr/bin/sudo -n /bin/ln -sfn "$lib/opencode-live-shim" /usr/local/bin/opencode ;;
   esac
   v="$(/usr/local/bin/${k%-live} --version </dev/null 2>/dev/null | head -n 1 || true)"
@@ -527,9 +561,10 @@ cmd_stage() {
   local kinds="${1:-claude,codex,grok}"
   [[ $# -le 1 ]] || sandbox_die "stage takes one comma-separated kind list"
   sandbox_validate_kinds "$kinds"
-  local installer_b64 pi_fixture_b64 omp_fixture_b64
+  local installer_b64 pi_fixture_b64 omp_fixture_b64 dsh_fixtures_b64
   pi_fixture_b64="$(base64 < "$SCRIPT_DIR/fixtures/pi-mailbox-provider.ts" | tr -d '\n')"
   omp_fixture_b64="$(base64 < "$SCRIPT_DIR/fixtures/omp-mailbox-provider.ts" | tr -d '\n')"
+  dsh_fixtures_b64="$(cd "$SCRIPT_DIR/fixtures" && COPYFILE_DISABLE=1 tar -czf - dsh-* | base64 | tr -d '\n')"
   installer_b64="$(sandbox_agent_guest_installer | base64 | tr -d '\n')"
   sandbox_on_host <<EOF
 set -eu
@@ -553,6 +588,10 @@ typeset -A versions payload
 # pi-live and omp-live run the same installed agent as pi and omp.
 bases=(\${(u)\${kinds%-live}})
 for k in \$bases; do
+  if [[ "\$k" == dsh ]]; then
+    versions[dsh]="$DSH_VERSION $DSH_NODE"
+    continue
+  fi
   case "\$k" in
     omp) b="\$HOME/.bun/bin/omp"; [[ -e "\$b" ]] || b="\$(command -v omp)" ;;
     claude) b="\$HOME/.local/bin/claude"; [[ -e "\$b" ]] || b="\$(command -v claude)" ;;
@@ -567,12 +606,12 @@ for k in \$bases; do
   [[ -n "\${versions[\$k]}" ]] || die "\$k --version did not answer on this host (\$b)"
   payload[\$k]="\$b"
 done
-guest_has="\$(print -r -- 'for k in claude codex grok pi omp opencode; do print -r -- "\$k=\$(cat /usr/local/libexec/c11-sandbox/\$k/VERSION 2>/dev/null)"; done' | guest_ssh "\$ip")"
+guest_has="\$(print -r -- 'for k in claude codex grok pi omp dsh opencode; do print -r -- "\$k=\$(cat /usr/local/libexec/c11-sandbox/\$k/VERSION 2>/dev/null)"; done' | guest_ssh "\$ip")"
 copied=()
 for k in \$bases; do
   have="\$(print -r -- "\$guest_has" | sed -n "s/^\$k=//p")"
   [[ "\$have" == "\${versions[\$k]}" ]] && continue
-  b="\${payload[\$k]}"
+  b="\${payload[\$k]:-}"
   inc="c11-sandbox/agents/incoming"
   print -r -- "rm -rf \\"\\\$HOME/\$inc/\$k\\"" | guest_ssh "\$ip" >/dev/null
   if [[ "\$k" == pi ]]; then
@@ -605,6 +644,23 @@ for k in \$bases; do
     fi
     COPYFILE_DISABLE=1 /usr/bin/tar -C "\${stage_dir:h}" -s ",^\${stage_dir:t},omp/package," -cf - "\${stage_dir:t}" | guest_receive_tar "\$ip" "/Users/\$guest_user/\$inc"
     COPYFILE_DISABLE=1 /usr/bin/tar -C "\${runtime:h}" -s ",^\${runtime:t}\$,omp/runtime," -cf - "\${runtime:t}" | guest_receive_tar "\$ip" "/Users/\$guest_user/\$inc"
+  elif [[ "\$k" == dsh ]]; then
+    # Node and the dsh install, built once on this host. npm runs with package
+    # scripts off, so the one that matters (the pty helper's mode) is done by hand.
+    stage_dir="\$HOME/c11-dsh-stage/$DSH_VERSION-$DSH_NODE"
+    if [[ ! -f "\$stage_dir/complete" ]]; then
+      /bin/rm -rf "\$stage_dir"; mkdir -p "\$stage_dir/dsh/app"
+      /usr/bin/curl -fsSL --max-time 600 -o "\$stage_dir/node.tgz" "https://nodejs.org/dist/$DSH_NODE_VERSION/$DSH_NODE.tar.gz" || die "could not download $DSH_NODE"
+      print -r -- "$DSH_NODE_SHA256  \$stage_dir/node.tgz" | /usr/bin/shasum -a 256 -c - >/dev/null || die "$DSH_NODE has the wrong checksum"
+      /usr/bin/tar -xzf "\$stage_dir/node.tgz" -C "\$stage_dir/dsh"
+      mv "\$stage_dir/dsh/$DSH_NODE" "\$stage_dir/dsh/node"
+      print -r -- '{"name":"c11-dsh-stage","private":true}' > "\$stage_dir/dsh/app/package.json"
+      (cd "\$stage_dir/dsh/app" && PATH="\$stage_dir/dsh/node/bin:\$PATH" npm install --ignore-scripts --no-audit --no-fund \
+        --before=$DSH_RESOLVED_BEFORE "@deepseek-ai/dsh@$DSH_VERSION" </dev/null >/dev/null) || die "could not build the dsh $DSH_VERSION install on this host"
+      /bin/chmod 755 "\$stage_dir"/dsh/app/node_modules/node-pty/prebuilds/darwin-*/spawn-helper
+      : > "\$stage_dir/complete"
+    fi
+    COPYFILE_DISABLE=1 /usr/bin/tar -C "\$stage_dir" -cf - dsh | guest_receive_tar "\$ip" "/Users/\$guest_user/\$inc"
   elif [[ "\$k" == codex && -d "\${b:h:h}/codex-resources" ]]; then
     # The Homebrew cask keeps resources beside bin/; ship the whole version directory.
     COPYFILE_DISABLE=1 /usr/bin/tar -C "\${b:h:h:h}" -s ",^\${b:h:h:t},codex," -cf - "\${b:h:h:t}" | guest_receive_tar "\$ip" "/Users/\$guest_user/\$inc"
@@ -623,6 +679,8 @@ for k in \$bases; do
   fi
   copied+=("\$k")
 done
+# The dsh shim loads these at every start, the version check below included.
+print -r -- 'mkdir -p "\$HOME/c11-sandbox/agents/dsh"; printf %s ${dsh_fixtures_b64} | /usr/bin/base64 -D | /usr/bin/tar -xzf - -C "\$HOME/c11-sandbox/agents/dsh"' | guest_ssh "\$ip"
 # 3. Install the CLIs and helpers in the guest (no secrets in this script).
 {
   printf 'kinds=%q\n' "\${(j: :)kinds}"
@@ -652,7 +710,7 @@ if (( \${+cred[claude]} )); then
 fi
 new_fps="\$(for k in \$kinds; do print -r -- "\${cred[\$k]}"; done | secret_tool fingerprints | tr '\n' ' ')"
 needs_cred=0
-for k in \$kinds; do [[ "\$k" == pi || "\$k" == omp ]] || needs_cred=1; done
+for k in \$kinds; do [[ "\$k" == pi || "\$k" == omp || "\$k" == dsh ]] || needs_cred=1; done
 (( needs_cred == 0 )) || [[ -n "\${new_fps// /}" ]] || die "could not fingerprint the staged credentials"
 fps="\$FINGERPRINTS \$new_fps"
 {
@@ -696,7 +754,7 @@ EOF
 
 cmd_launch() {
   local kind="${1:-}" brief="${2:-}"
-  [[ -n "$kind" && -n "$brief" ]] || sandbox_die "launch needs <claude|codex|grok|pi|omp|pi-live|omp-live|opencode-live> <brief-file>"
+  [[ -n "$kind" && -n "$brief" ]] || sandbox_die "launch needs <claude|codex|grok|pi|omp|dsh|pi-live|omp-live|opencode-live> <brief-file>"
   shift 2
   sandbox_validate_kinds "$kind"
   [[ -f "$brief" ]] || sandbox_die "brief not found: $brief"
@@ -785,8 +843,13 @@ case "\$kind" in
     ready='Controlled protocol fixture'
     fail='Failed to load extension|Model .* not found|No models available|Cannot find module|Setup step'
     ;;
+  dsh)
+    # The prompt line c11's plugin draws, empty.
+    ready='^› *\$'
+    fail='Cannot find (module|package)|dsh: (error|startup)|command not found'
+    ;;
   pi-live)
-    # A narrow panel cuts the status line to `openai/g…`.
+    # A narrow panel cuts the status line to "openai/g…".
     ready='gpt-4o-mini|openai/'
     fail='Failed to load extension|No API key found|No model found|Cannot find module'
     ;;

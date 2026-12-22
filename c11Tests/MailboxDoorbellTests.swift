@@ -3835,6 +3835,7 @@ final class MailboxDoorbellRecoveryTests: XCTestCase {
         XCTAssertNil(Recovery.refusal(harness: "codex", recoveries: 0))
         XCTAssertNil(Recovery.refusal(harness: "claude-code", recoveries: 0))
         XCTAssertNil(Recovery.refusal(harness: " Codex ", recoveries: 0))
+        XCTAssertNil(Recovery.refusal(harness: "dsh", recoveries: 0))
         for harness in ["grok", "opencode", "pi", "omp", "copilot", ""] {
             XCTAssertEqual(Recovery.refusal(harness: harness, recoveries: 0), .harness, harness)
         }
@@ -4056,7 +4057,7 @@ final class MailboxTurnUnknownTests: XCTestCase {
         XCTAssertEqual(verdict(nil, "codex"), .unread)
         XCTAssertEqual(verdict([], "codex"), .unread)
         XCTAssertEqual(verdict(codexIdle, "codex", complete: false), .unread)
-        for harness in ["grok", "opencode", "pi", "omp", nil] {
+        for harness in ["grok", "opencode", "pi", "omp", "dsh", nil] {
             XCTAssertEqual(verdict(codexIdle, harness), .unread, harness ?? "nil")
         }
     }

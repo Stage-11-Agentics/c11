@@ -25,6 +25,7 @@ enum SendInputGuard {
 
     static func decide(
         state: PromptInputState,
+        promptRowShown: Bool = false,
         allowUnguarded: Bool
     ) -> SendInputGuardDecision {
         if allowUnguarded {
@@ -37,21 +38,32 @@ enum SendInputGuard {
             return .refuse(reason: "dialog")
         case .empty, .suggestion:
             return .deliver(.checked)
+        // The prompt is there and what it holds is not known: it may be a draft.
+        case .unknown where promptRowShown:
+            return .refuse(reason: "unknown_prompt")
         case .unknown, .unavailable:
             return .deliver(.unknown)
         }
+    }
+
+    /// Whether a read that found no prompt is worth making again before typing: only for dsh, whose console
+    /// redraws its prompt row below every printed line. A dsh with its console off has no prompt at all, so
+    /// after five reads the send goes ahead as it does for any terminal c11 cannot read.
+    static func shouldLookAgain(state: PromptInputState, harness: String?, allowUnguarded: Bool, looks: Int) -> Bool {
+        harness == "dsh" && state == .unknown && !allowUnguarded && looks < 5
     }
 
     /// Keeps the write behind the same decision seam exercised by unit tests.
     @discardableResult
     static func perform(
         state: PromptInputState,
+        promptRowShown: Bool = false,
         allowUnguarded: Bool,
         targetAvailable: Bool = true,
         deliver: () -> Void
     ) -> SendInputGuardDecision {
         guard targetAvailable else { return .unavailable }
-        let decision = decide(state: state, allowUnguarded: allowUnguarded)
+        let decision = decide(state: state, promptRowShown: promptRowShown, allowUnguarded: allowUnguarded)
         if case .deliver = decision { deliver() }
         return decision
     }
@@ -146,7 +158,11 @@ enum SendSubmitConfirmation {
 
     /// A line the agent handles itself, without a turn: a slash command (`/clear`, `/model opus`) or a `!` shell
     /// line. An absolute path (`/Users/me/brief.md, read it`) is a message, not a command.
-    static func isLocalCommand(_ body: String) -> Bool {
+    /// c11's dsh console has two of its own, `/cancel` and `/url`; every other line starts a dsh turn.
+    static func isLocalCommand(_ body: String, harness: String? = nil) -> Bool {
+        if harness == "dsh" {
+            return ["/cancel", "/url"].contains(body.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         let trimmed = body.drop { $0 == " " || $0 == "\t" }
         if trimmed.first == "!" { return true }
         guard trimmed.first == "/" else { return false }

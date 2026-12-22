@@ -30,7 +30,7 @@ cold. A process that exits leaves no mark at all: the panel becomes a plain term
     and `!` shell lines send no request and leave it alone. Codex, Grok Build and Kimi Code
     (its `wire.jsonl` request and usage lines) publish no lifetime, so c11 estimates one
     (Codex 2 hours, Grok and Kimi 1 hour) from measured reuse.
-  - **c11's runtime plugins.** OpenCode's plugin and the Pi and omp extensions report each
+  - **c11's runtime plugins.** The OpenCode and dsh plugins and the Pi and omp extensions report each
     request over the socket (`agent.prompt_cache.report`): an Anthropic TTL (Pi and omp
     honour `PI_CACHE_RETENTION=long`, omp's OAuth default is 1 hour), else an estimate.
     Custom kinds can report the same way.

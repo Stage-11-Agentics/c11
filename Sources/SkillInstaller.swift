@@ -12,6 +12,7 @@ enum SkillInstallerTarget: String, CaseIterable {
     case copilot
     case pi
     case omp
+    case dsh
 
     var displayName: String {
         switch self {
@@ -23,6 +24,7 @@ enum SkillInstallerTarget: String, CaseIterable {
         case .copilot: return "GitHub Copilot"
         case .pi: return "Pi"
         case .omp: return "oh-my-pi"
+        case .dsh: return "DeepSeek Harness"
         }
     }
 

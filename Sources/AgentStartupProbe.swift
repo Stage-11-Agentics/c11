@@ -135,6 +135,8 @@ enum AgentStartupProbe {
         "github-copilot": ["copilot"],
         "pi": ["pi"],
         "omp": ["omp"],
+        // Always under node; the bare name `dsh` is also another tool's.
+        "dsh": [],
     ]
 
     private static func basename(_ path: String) -> String {
@@ -158,6 +160,7 @@ enum AgentStartupProbe {
             return ["kimi", "kimi-cli"].contains(basename(entry))
                 || entry.hasSuffix("/kimi_cli/__main__.py")
         }
+        if kind == "dsh" { return executable == "node" && AgentDetector.isDshServer(arguments: process.arguments) }
         guard isJavaScript, !entry.hasPrefix("-") else { return false }
         switch kind {
         case "claude-code":

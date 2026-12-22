@@ -778,7 +778,7 @@ extension MailboxPanelResolverTests {
     }
 
     func testDeliveryDefaultsToStdinForEveryHarnessWithAReaderOrNativeRoute() {
-        for kind in ["claude-code", "claude", "codex", "grok", "opencode", "pi", "omp", " Codex "] {
+        for kind in ["claude-code", "claude", "codex", "grok", "opencode", "pi", "omp", "dsh", " Codex "] {
             XCTAssertEqual(policy(nil, kind: kind), .init(handlers: ["stdin"], source: .default), kind)
         }
         for kind in ["copilot", "shell", "unknown", "", nil] as [String?] {

@@ -1084,8 +1084,8 @@ extension CMUXCLI {
 
             Flags:
               --type <kind>            Required. Built-in: claude-code, codex, grok,
-                                       kimi, opencode, github-copilot, pi, omp — or a
-                                       kebab-case custom kind backed by
+                                       kimi, opencode, github-copilot, pi, omp, dsh —
+                                       or a kebab-case custom kind backed by
                                        ~/.config/c11/agents/<kind>.json
               --model <id>             Model to pin (rendered per the kind's template)
               --effort <tier>          Effort/thinking tier (errors if the kind has none)
@@ -1836,6 +1836,8 @@ extension CMUXCLI {
               --panel <id|ref>   Target panel (default: $C11_PANEL_ID)
               --needs-you            The agent stopped on the operator: plays the needs-you sound
                                      (without it, the turn-end sound)
+              --turn-end             The agent's turn ended: the waiting check reads the panel's
+                                     screen. Needs a target panel; not with --needs-you
 
             Example:
               c11 notify --title "Build done" --body "All tests passed"
@@ -2052,7 +2054,7 @@ extension CMUXCLI {
 
             Subcommands:
               get                              Print the configured default agent type.
-              set <type>                       Set the default agent (claude-code | codex | kimi | opencode | github-copilot | custom).
+              set <type>                       Set the default agent (claude-code | codex | grok | kimi | opencode | github-copilot | pi | omp | dsh | custom).
               launch [flags]                   Launch the default (or --agent <type>) agent.
 
             launch flags:

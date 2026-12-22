@@ -109,7 +109,7 @@ Auto-exported into every c11 panel child process.
 | `C11_SOCKET_PATH` | Override socket path (auto-discovers tagged/debug sockets). Must name a c11 socket: in `~/Library/Application Support/c11/`, or `/tmp/c11.sock`, `/tmp/c11-*.sock`, `/tmp/c11.*.sock`. Any other path is refused with an error naming it, never replaced; a c11h or cmux socket is skipped. `--socket <path>` takes any path |
 | `C11_SOCKET_PASSWORD` | Socket auth password (if set in Settings) |
 | `C11_SHELL_INTEGRATION` | Set to `1` in c11 terminals — use to detect you're inside c11 |
-| `C11_AGENT_TYPE` | Declared agent TUI type (`claude-code`, `codex`, `grok`, `kimi`, `opencode`, `github-copilot`, `pi`, `omp`, kebab-case custom); read at panel start |
+| `C11_AGENT_TYPE` | Declared agent TUI type (`claude-code`, `codex`, `grok`, `kimi`, `opencode`, `github-copilot`, `pi`, `omp`, `dsh`, kebab-case custom); read at panel start |
 | `C11_AGENT_MODEL` | Declared agent model identifier |
 | `C11_AGENT_TASK` | Declared agent task ID |
 | `C11_AGENT_ACCOUNT` | Optional login name a launcher sets for a Claude session (for example the account a config home holds); `fleet` shows it as `account`, source `env` |
@@ -235,7 +235,7 @@ c11 launch-agent --type <kind> [--model <id>] [--effort <tier>] \
     [--task <id>] [--area <id|ref> | --workspace <id|ref> | --new-workspace] [--split right|down|left|up] [--cwd <path>] [--on <machine>] \
     [--prompt <text> | --prompt-file <path>] [--title <text>] \
     [--flag <reason>] [--delegated] [--env K=V ...] [--wait-ready <seconds>] [--json]
-    # Launch a typed agent (claude-code|codex|grok|kimi|opencode|github-copilot|pi|omp,
+    # Launch a typed agent (claude-code|codex|grok|kimi|opencode|github-copilot|pi|omp|dsh,
     # or a custom kind with ~/.config/c11/agents/<kind>.json) into a new panel or a
     # fresh workspace; --split puts it in a new area beside the target area instead.
     # One command owns the per-agent invocation quirks, model/effort
@@ -784,9 +784,9 @@ c11 set-agent --type codex --task lat-412
 c11 set-agent --type opencode --model <model-id>
 ```
 
-- `--type` accepts canonical values (`claude-code`, `codex`, `grok`, `kimi`, `opencode`, `github-copilot`, `pi`, `omp`) and any kebab-case custom value.
+- `--type` accepts canonical values (`claude-code`, `codex`, `grok`, `kimi`, `opencode`, `github-copilot`, `pi`, `omp`, `dsh`) and any kebab-case custom value.
 - Writes land as `source: declare` in the metadata store, overriding heuristic auto-detection but not user-explicit writes.
-- c11 also **detects the live model** for Claude Code, Codex, pi, omp, Grok and opencode from their own session files (read-only) and publishes it as `model_detected` (raw id) at the derived tier; the v2 `sidebar.state` payload's `agent_chip` carries it as `model_detected` (the v1 text `sidebar_state` does not), with `display_label` the friendly name (`Opus 5.5`) and `per_key_sources.model` the tier of whichever source `display_label` shows. An agent's own `set-agent --model` wins over detection; launch stamps do not (they are recorded at the `heuristic` tier), so the detected id follows `/model` changes within ~10 s. Kimi and GitHub Copilot files carry no model, so their panels read `model_detection: unsupported: …`. Read it with `c11 get-metadata --panel <s> --key model_detected`.
+- c11 also **detects the live model** for Claude Code, Codex, pi, omp, Grok and opencode from their own session files (read-only) and publishes it as `model_detected` (raw id) at the derived tier; the v2 `sidebar.state` payload's `agent_chip` carries it as `model_detected` (the v1 text `sidebar_state` does not), with `display_label` the friendly name (`Opus 5.5`) and `per_key_sources.model` the tier of whichever source `display_label` shows. An agent's own `set-agent --model` wins over detection; launch stamps do not (they are recorded at the `heuristic` tier), so the detected id follows `/model` changes within ~10 s. A dsh panel's model is declared by c11's bundled plugin (`set-agent --model`), at launch and when it changes. Kimi and GitHub Copilot files carry no model, so their panels read `model_detection: unsupported: …`. Read it with `c11 get-metadata --panel <s> --key model_detected`.
 - Environment declaration: `C11_AGENT_TYPE`, `C11_AGENT_TASK`, `C11_AGENT_ROLE` in the panel's startup env are read once at panel-child-process start. `C11_AGENT_MODEL` is the model the launch asked for; c11 records it as a launch stamp (tier `heuristic`), not a declaration, so the detected model outranks it.
 - Clear with `c11 clear-metadata --key terminal_type` (no `c11 unset-agent`).
 - Bundled provider wrappers and runtime plugins may report exact loop state with
@@ -930,7 +930,7 @@ Every panel node also carries `prompt_cache`: the agent's prompt cache as of its
 |---|---|---|
 | Claude Code, Codex, Grok Build | The harness's transcript, on the 10-second sweep | Claude `ttl`; Codex and Grok `estimate` |
 | Kimi Code | `llm.request` / `usage.record` lines of the panel's `~/.kimi-code/sessions/…/wire.jsonl` (found from the Kimi process; two Kimi panels in one directory get none) | `estimate` (1 hour) |
-| OpenCode, Pi, omp | c11's runtime plugin or extension reports each request, compaction and (Pi) model or thinking change ([prompt cache reports](#prompt-cache-reports)) | Anthropic `ttl` (Pi and omp: 5 minutes, or 1 hour on `PI_CACHE_RETENTION=long` or omp OAuth); others `estimate` |
+| OpenCode, Pi, omp, dsh | c11's runtime plugin or extension reports each request, compaction (not dsh) and (Pi) model or thinking change ([prompt cache reports](#prompt-cache-reports)) | Anthropic `ttl` (Pi and omp: 5 minutes, or 1 hour on `PI_CACHE_RETENTION=long` or omp OAuth); others `estimate` |
 | Claude Code, exact | The operator's own statusline, opt-in ([statusline tap](#exact-claude-cache-the-statusline-tap)); wins over the transcript while it keeps reporting | `ttl` |
 | Custom kinds | Their own wrapper or plugin, through the same socket method | as reported |
 | GitHub Copilot | Unsupported: its hooks carry no usage and its backend cache is opaque | none |
@@ -1275,7 +1275,7 @@ recorded as unattributed and cannot change a panel. Child evidence cannot finish
 its parent. No focused-panel or cwd fallback exists.
 
 Registered adapters fix their source and confidence: `claude_hook` and
-`codex_notify` use `hook`; `opencode_plugin` and `pi_plugin` use `plugin`;
+`codex_notify` use `hook`; `opencode_plugin`, `pi_plugin` and `dsh_plugin` use `plugin`;
 `codex_transcript` and `grok_transcript` use `transcript`. `c11` is reserved for
 specific control observations. A caller cannot set a confidence integer.
 
@@ -1336,7 +1336,7 @@ Action names are the kebab-case names `list` prints. A combo is modifiers (`ctrl
 ## Prompt cache reports
 
 `agent.prompt_cache.report` tells c11 about a panel's prompt cache when c11
-cannot read it from a file. c11's own OpenCode plugin and its Pi and omp
+cannot read it from a file. c11's own OpenCode and dsh plugins and its Pi and omp
 extensions call it; a custom kind's wrapper or plugin can too. Agents do not
 report their own cache: they are stopped when it matters and cannot see it.
 Call it through the raw method, which attributes the caller's panel from its

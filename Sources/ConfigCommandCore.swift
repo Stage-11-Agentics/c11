@@ -210,11 +210,12 @@ struct ConfigCommandCore {
         "github-copilot": HarnessCapability(effortValues: nil, supportsSystemPrompt: false),
         "pi": HarnessCapability(effortValues: ["off", "minimal", "low", "medium", "high", "xhigh"], supportsSystemPrompt: false),
         "omp": HarnessCapability(effortValues: ["off", "minimal", "low", "medium", "high", "xhigh"], supportsSystemPrompt: false),
+        "dsh": HarnessCapability(effortValues: nil, supportsSystemPrompt: false),
     ]
 
     /// Built-in harnesses a config may target, in a stable display order.
     static let savableHarnesses: [String] = [
-        "claude-code", "codex", "grok", "kimi", "opencode", "github-copilot", "pi", "omp",
+        "claude-code", "codex", "grok", "kimi", "opencode", "github-copilot", "pi", "omp", "dsh",
     ]
 
     /// The custom-kind template path (mirrors `UserAgentLaunchTemplate.templateURL`).

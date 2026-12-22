@@ -12,7 +12,7 @@ their colors and reasons; delegation remains unchanged.
 | Claude Code 2.1.311, 2.1.312 | Synthetic assistant API error, `isApiErrorMessage=true`, `error=rate_limit`, status 429, terminal `stop_sequence`, monthly-spend prefix with period or middle dot | Monthly spend limit |
 | Claude Code 2.1.291 | Same structural error, session-limit sentence, rejected `quotaLimits.rateLimitType=five_hour` | Session usage limit |
 | Codex | No recorded terminal usage-limit signal available | Unsupported |
-| OpenCode, Grok, Pi, omp, other harnesses | No recorded terminal usage-limit signal available | Unsupported |
+| OpenCode, Grok, Pi, omp, dsh, other harnesses | No recorded terminal usage-limit signal available | Unsupported |
 
 The recorded Claude error belongs to the current root prompt in the same
 session. Its parent can be the root user record, a subsequent attachment,

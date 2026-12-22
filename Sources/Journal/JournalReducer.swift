@@ -143,7 +143,10 @@ enum JournalReducer {
                 // otherwise unknown until the harness reports a turn edge.
                 let liveInThisProcess = previous.appInstanceID == instanceID && previous.lastLiveSequence > 0
                 let newProcess = verifiedStart && context.verifiedRuntimeIdentity != previous.runtimeIdentity
-                guard !context.historical, !liveInThisProcess || newProcess else {
+                // c11's dsh wrapper reports the end from outside the process, so
+                // a start after it is a dsh that opened the session again.
+                let reopened = d.adapter == .dshPlugin && previous.sessionEndedAtMs != nil
+                guard !context.historical, !liveInThisProcess || newProcess || reopened else {
                     return unchanged(.observation, "session_already_known")
                 }
                 s.turnID = nil
@@ -153,7 +156,7 @@ enum JournalReducer {
                 s.terminalBarrier = false
                 s.terminalRank = 0
                 ClaudeQueuedPrompt.clear(in: &s)
-                if newProcess {
+                if newProcess || reopened {
                     // Teardown evidence belongs to the newly verified process
                     // (C11H-271), never to the launch before it.
                     s.sessionEndedAtMs = nil
@@ -191,7 +194,10 @@ enum JournalReducer {
                 // tool/status activity is not. Missing IDs remain explicitly missing.
                 let nativeSubmission = ["UserPromptSubmit", "chat.message"].contains(d.nativeEvent)
                 let newTurn = d.turnID != nil && d.turnID != s.turnID
-                guard !transcript, d.source.rank >= s.rank, nativeSubmission || newTurn else {
+                // A dsh session cannot start a turn while its last one waits, so
+                // that wait is over: its dsh died and another opened the session.
+                let dshTurn = d.adapter == .dshPlugin
+                guard !transcript, d.source.rank >= s.rank, nativeSubmission || newTurn || dshTurn else {
                     return unchanged(.advisory, "unresolved_request")
                 }
             }

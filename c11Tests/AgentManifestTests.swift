@@ -178,6 +178,7 @@ final class AgentAutoApproveCoverageTests: XCTestCase {
         "claude-code": "550e8400-e29b-41d4-a716-446655440000",
         "codex": "550e8400-e29b-41d4-a716-446655440000",
         "omp": "019f0b94-be86-7000-bf88-d9b6dcae2616",
+        "dsh": "session-019f0b94-be86-7000-bf88-d9b6dcae2616",
         "pi": "550e8400-e29b-41d4-a716-446655440000",
         "opencode": "ses_0fda89a49ffeLHwJXtrxnn4X6g",
         // grok resumes an exact UUID; kimi/copilot re-launch fresh and accept
@@ -194,7 +195,7 @@ final class AgentAutoApproveCoverageTests: XCTestCase {
             kind: kind,
             id: id,
             placeholder: false,
-            cwd: nil,
+            cwd: kind == "dsh" ? "/tmp/work" : nil,  // dsh is never resumed without its folder
             capturedAt: Date(),
             capturedVia: .hook,
             state: .alive
@@ -307,6 +308,7 @@ final class AgentFactoryCommandHistoryTests: XCTestCase {
             "github-copilot": "copilot --allow-all --autopilot",
             "pi": "pi",
             "omp": "omp --auto-approve",
+            "dsh": "DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0",
             "custom": "",
         ]
         for m in registry.all {

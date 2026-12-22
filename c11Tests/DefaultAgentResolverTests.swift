@@ -1378,4 +1378,19 @@ final class AgentLaunchPlannerTests: XCTestCase {
         )
         XCTAssertEqual(warning, "launch binary not found: /definitely/not/a/real/c11-agent-binary")
     }
+
+    /// Assignments in front of a command are not the command.
+    func testAgentLaunchBinaryWarningLooksPastAssignments() {
+        XCTAssertNil(TerminalController.agentLaunchBinaryWarning(launchLine: "MODE=full-access _B2= /bin/sh -c true"))
+        XCTAssertNil(TerminalController.agentLaunchBinaryWarning(launchLine: "MODE=full-access"))
+        // `launch-agent --type dsh --prompt-file` types a line of this shape.
+        let brief = #"MODE=full-access C11_AGENT_PROMPT='Read the file at /a b/it'\''s "one".txt. It is your brief.' X="a \" b" "#
+        XCTAssertNil(TerminalController.agentLaunchBinaryWarning(launchLine: brief + "/bin/sh web --no-open"))
+        XCTAssertEqual(TerminalController.agentLaunchBinaryWarning(launchLine: brief + "/definitely/not/real"),
+                       "launch binary not found: /definitely/not/real")
+        XCTAssertEqual(
+            TerminalController.agentLaunchBinaryWarning(launchLine: "MODE=full-access /definitely/not/real"),
+            "launch binary not found: /definitely/not/real"
+        )
+    }
 }

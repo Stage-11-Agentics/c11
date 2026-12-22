@@ -516,6 +516,11 @@ final class AgentDetector: @unchecked Sendable {
             names.append(basename(String(argv0)))
         }
 
+        // First, because a path to dsh can hold another agent's name.
+        if names.contains("node"), isDshServer(arguments: args.split(whereSeparator: \.isWhitespace).map(String.init)) {
+            return "dsh"
+        }
+
         for name in names {
             for manifest in AgentRegistry.shared.all where manifest.detectComms.contains(name) {
                 return manifest.kind
@@ -580,6 +585,25 @@ final class AgentDetector: @unchecked Sendable {
         return "unknown"
     }
 
+    /// Whether a node argv runs DeepSeek Harness's web profile, the one c11's
+    /// wrapper makes an agent. Only the script node runs counts, by its package
+    /// path or the installer's `dsh` symlink, and only with that profile first.
+    static func isDshServer(arguments: [String]) -> Bool {
+        var rest = arguments.dropFirst()
+        while let option = rest.first, option.hasPrefix("-") {
+            if ["-e", "--eval", "-p", "--print"].contains(option) { return false }
+            let takesValue = ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "-c", "--conditions"]
+            rest = rest.dropFirst(takesValue.contains(option) ? 2 : 1)
+        }
+        guard let script = rest.popFirst(),
+              script.hasSuffix("/@deepseek-ai/dsh/lib/bin.js") || basename(script) == "dsh" else { return false }
+        switch rest.popFirst() {
+        case "web", "--profile=web": return true
+        case "--profile": return rest.first == "web"
+        default: return false
+        }
+    }
+
     /// This app's `Contents/Resources/bin`, lowercased, as the shell sees it
     /// on PATH and with symlinks resolved. Empty outside an app bundle.
     static let bundledWrapperDirectories: [String] = {
@@ -604,7 +628,7 @@ final class AgentDetector: @unchecked Sendable {
             let rest = operand.dropFirst(prefix.count)
             let name = String(rest.prefix(while: { !$0.isWhitespace }))
             guard !name.isEmpty, !name.contains("/") else { continue }
-            if AgentRegistry.shared.all.contains(where: { $0.detectComms.contains(name) }) { return true }
+            if AgentRegistry.shared.all.contains(where: { $0.kind == name || $0.detectComms.contains(name) }) { return true }
         }
         return false
     }

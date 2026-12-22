@@ -240,7 +240,10 @@ class DshWrapper(unittest.TestCase):
                 # The terminal's foreground group stays this one; the program runs in another.
                 child = os.fork()
                 if child:
-                    os.setpgid(child, child)
+                    try:
+                        os.setpgid(child, child)
+                    except OSError:
+                        pass  # the child got there first, and is already running the program
                     os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
                 os.setpgid(0, 0)
         proc = subprocess.Popen(argv, env=env, cwd=self.home, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)

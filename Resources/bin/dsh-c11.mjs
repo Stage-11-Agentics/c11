@@ -392,7 +392,10 @@ function makeWebPanel({ c11, say, guard }) {
       }
       web.shown = url
       web.mayBeOpen = reply.opened !== 'none'
-      if (web.mayBeOpen) say(`c11: the web page ${reply.opened === 'new' ? 'is open beside this panel' : 'shows this session'}, signed in; only the operator can use it\n`)
+      if (!web.mayBeOpen) return
+      const where = reply.opened !== 'new' ? 'shows this session'
+        : reply.placement_strategy === 'panel_in_area' ? 'is open behind this panel, in the same area' : 'is open beside this panel'
+      say(`c11: the web page ${where}, signed in; only the operator can use it\n`)
     }).catch(() => {})
   })
   // An orderly end closes the panel. A crash leaves it, so the resumed server can take it over; and
@@ -490,7 +493,7 @@ function start(ctx) {
     // The address alone. The sign-in token is a key to every session on this server, and a line in
     // a terminal is read by any agent that looks.
     '/url': () => say(state.signInUrl
-      ? `c11: ${new URL('/', state.signInUrl).href} needs a sign-in; /web opens it signed in, beside this panel\n`
+      ? `c11: ${new URL('/', state.signInUrl).href} needs a sign-in; /web opens it signed in\n`
       : 'c11: the web page has no address yet\n'),
   }
   const onSubmit = guard(text => {
@@ -527,7 +530,7 @@ function start(ctx) {
       web.show(true)
       if (state.announced) return
       state.announced = true
-      say(`c11: this terminal is the prompt for one dsh session. Its web page is on port ${inner.webServer.port}; /web opens it beside this panel.\n`)
+      say(`c11: this terminal is the prompt for one dsh session. Its web page is on port ${inner.webServer.port}; /web opens it.\n`)
     })
     // The list of addresses is empty until dsh has finished loading.
     Promise.resolve(inner.get('loader')?.await()).then(ask, () => {})

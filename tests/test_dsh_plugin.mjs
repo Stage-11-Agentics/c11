@@ -36,7 +36,7 @@ if (args.includes('browser') && !args.includes('--close')) {
   if (process.env.FAKE_C11_REFUSES || fs.existsSync(process.env.FAKE_C11_LOG + '.refuse')) { console.error('Error: ' + process.env.FAKE_C11_REFUSES); process.exit(1) }
   const had = fs.existsSync(open)
   if (!had && !args.includes('--if-open')) fs.writeFileSync(open, '')
-  console.log(JSON.stringify(had ? { opened: 'existing', panel_id: 'WEB' } : args.includes('--if-open') ? { opened: 'none' } : { opened: 'new', panel_id: 'WEB' }))
+  console.log(JSON.stringify(had ? { opened: 'existing', panel_id: 'WEB' } : args.includes('--if-open') ? { opened: 'none' } : { opened: 'new', panel_id: 'WEB', placement_strategy: process.env.FAKE_C11_PLACEMENT }))
 }
 `, { mode: 0o755 })
 
@@ -76,7 +76,7 @@ class Terminal {
 let runs = 0
 async function boot({ cols = 80, env = {}, controller = {}, terminal = true, before = () => {} } = {}) {
   const log = path.join(temp, `calls-${++runs}.log`)
-  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY']) delete process.env[key]
+  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY', 'FAKE_C11_PLACEMENT']) delete process.env[key]
   Object.assign(process.env, {
     C11_AGENT_HOOK_CLI: cli, C11_SOCKET_PATH: '/fake.sock', FAKE_C11_LOG: log, C11_AGENT_INTERACTIVE_PID: '1',
     C11_PANEL_ID: 'PANEL', C11_TAB_ID: 'PANEL', C11_WORKSPACE_ID: 'WORKSPACE', DSH_HOME: path.join(temp, `home-${runs}`), ...env,
@@ -329,6 +329,14 @@ const tests = {
       '--local-storage', 'dsh.sessions.current={"sessionId":"session-new"}'])
     assert.deepEqual([first.stdin, second.args], [dsh.url, first.args])
     assert.ok(!JSON.stringify([...dsh.reports(), ...dsh.web()].map(({ args }) => args)).includes('SECRET'), 'the token is in an argument list')
+    dsh.stop()
+  },
+
+  async 'a page c11 had no room to put beside the panel is not said to be there'() {
+    const dsh = await boot({ cols: 200, env: { FAKE_C11_PLACEMENT: 'panel_in_area' } })
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.type('/web\r')
+    await until('the line', () => dsh.term.text.includes('is open behind this panel, in the same area, signed in'))
     dsh.stop()
   },
 

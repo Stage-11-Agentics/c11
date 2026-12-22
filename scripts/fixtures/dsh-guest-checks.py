@@ -133,9 +133,9 @@ def launch(title, script, *extra):
     return panel, made
 
 
-def dsh_panel(title):
+def dsh_panel(title, *extra):
     """A dsh panel at an empty prompt."""
-    panel, _ = launch(title, "MOCK:SAY ready")
+    panel, _ = launch(title, "MOCK:SAY ready", *extra)
     replied(panel, "ready")
     ready(panel)
     return panel
@@ -317,7 +317,8 @@ def quit_and_reopen():
 
 @check("a killed dsh resumes the same session, and still reports its turns")
 def resume():
-    panel = dsh_panel("resume")
+    # Delegated: c11 shows an unread turn-end notice before it shows "working", and nobody reads one here.
+    panel = dsh_panel("resume", "--delegated")
     before, (pid, _) = session(panel), dsh_process(panel)
     expect("c11 knows the session", before)
     os.kill(pid, signal.SIGKILL)

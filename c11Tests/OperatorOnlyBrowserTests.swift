@@ -113,8 +113,9 @@ final class OperatorOnlyBrowserTests: XCTestCase {
         var snapshot = SessionBrowserPanelSnapshot(urlString: "http://127.0.0.1:5151/", profileID: nil, shouldRenderWebView: true,
                                                    pageZoom: 1, developerToolsVisible: false, backHistoryURLStrings: nil, forwardHistoryURLStrings: nil)
         XCTAssertNil(try roundTrip(snapshot).operatorOnly)
-        snapshot.operatorOnly = identity()
-        XCTAssertEqual(try roundTrip(snapshot).operatorOnly, snapshot.operatorOnly)
+        let whose = identity()
+        snapshot.operatorOnly = whose
+        XCTAssertEqual(try roundTrip(snapshot).operatorOnly, whose)
     }
 
     private func identity() -> OperatorOnlyBrowser { OperatorOnlyBrowser(owner: UUID(), origin: address.origin) }

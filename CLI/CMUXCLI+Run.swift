@@ -2378,8 +2378,12 @@ extension CMUXCLI {
             var params: [String: Any] = ["title": title, "subtitle": subtitle, "body": body]
             // C11H-319: an agent stopped on the operator plays the needs-you
             // sound; anything else plays the turn-end sound.
+            let turnEnd = hasFlag(commandArgs, name: "--turn-end")
             if hasFlag(commandArgs, name: "--needs-you") {
+                guard !turnEnd else { throw CLIError(message: "notify: --turn-end and --needs-you are mutually exclusive") }
                 params["origin"] = "needs_you"
+            } else if turnEnd {
+                params["origin"] = "turn_end"
             }
             if let payload = nonEmptyEnv("C11_CODEX_NOTIFY_PAYLOAD_B64") {
                 params["legacy_codex_notify_payload_b64"] = payload
@@ -2394,6 +2398,7 @@ extension CMUXCLI {
             if let wsId { params["workspace_id"] = wsId }
             let sfId = try normalizeSurfaceHandle(surfaceArg, client: client, workspaceHandle: wsId)
             if let sfId { params["panel_id"] = sfId }
+            guard !turnEnd || sfId != nil else { throw CLIError(message: "notify --turn-end requires a panel (--panel)") }
 
             let method = sfId != nil ? "notification.create_for_panel" : "notification.create"
             let payload = try client.sendV2(method: method, params: params)

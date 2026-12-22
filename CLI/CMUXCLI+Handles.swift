@@ -1390,7 +1390,7 @@ extension CMUXCLI {
             return CLIFlagPreflightSpec(valueOptions: panelAndWorkspace, honorsEndOfOptions: true)
         case "notify":
             return CLIFlagPreflightSpec(
-                flags: ["--needs-you"],
+                flags: ["--needs-you", "--turn-end"],
                 valueOptions: ["--title", "--subtitle", "--body", "--workspace", "--panel"]
             )
         case "list-notifications":

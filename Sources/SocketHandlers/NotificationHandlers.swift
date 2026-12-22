@@ -60,13 +60,18 @@ extension TerminalController {
     }
 
     /// C11H-319: a caller may mark a notification `needs_you` (it stopped on
-    /// the operator), which plays the needs-you sound. Nothing else is
-    /// caller-settable: a turn end also feeds the waiting check, so only c11's
-    /// own hooks mark one.
-    private func callerOrigin(params: [String: Any]) -> TerminalNotificationOrigin? {
+    /// the operator), which plays the needs-you sound, or `turn_end`, which
+    /// the waiting check judges by reading the panel's screen. A turn end
+    /// belongs to one panel, so it counts only where the request named it
+    /// (`namesPanel`), never on whichever panel has focus.
+    nonisolated static func callerOrigin(params: [String: Any], namesPanel: Bool) -> TerminalNotificationOrigin? {
         let raw = (params["origin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             .replacingOccurrences(of: "-", with: "_")
-        return raw == TerminalNotificationOrigin.needsYou.rawValue ? .needsYou : nil
+        switch raw {
+        case TerminalNotificationOrigin.needsYou.rawValue: return .needsYou
+        case TerminalNotificationOrigin.turnEnd.rawValue where namesPanel: return .turnEnd
+        default: return nil
+        }
     }
 
     /// C11H-261: a panel-targeted notification carrying Codex's own
@@ -129,7 +134,7 @@ extension TerminalController {
                 title: title,
                 subtitle: subtitle,
                 body: body,
-                origin: callerOrigin(params: params) ?? .other
+                origin: Self.callerOrigin(params: params, namesPanel: false) ?? .other
             )
             result = .ok(["workspace_id": ws.id.uuidString, "surface_id": v2OrNull(surfaceId?.uuidString)])
         }
@@ -186,7 +191,7 @@ extension TerminalController {
                 title: title,
                 subtitle: subtitle,
                 body: body,
-                origin: callerOrigin(params: params) ?? legacyCodexNotificationOrigin(params: params)
+                origin: Self.callerOrigin(params: params, namesPanel: true) ?? legacyCodexNotificationOrigin(params: params)
             )
             result = .ok(["workspace_id": ws.id.uuidString, "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id), "surface_id": surfaceId.uuidString, "surface_ref": v2Ref(kind: .surface, uuid: surfaceId), "window_id": v2OrNull(v2ResolveWindowId(workspaceManager: workspaceManager)?.uuidString), "window_ref": v2Ref(kind: .window, uuid: v2ResolveWindowId(workspaceManager: workspaceManager))])
         }
@@ -246,7 +251,7 @@ extension TerminalController {
                 title: title,
                 subtitle: subtitle,
                 body: body,
-                origin: callerOrigin(params: params) ?? legacyCodexNotificationOrigin(params: params)
+                origin: Self.callerOrigin(params: params, namesPanel: true) ?? legacyCodexNotificationOrigin(params: params)
             )
             result = .ok(["workspace_id": ws.id.uuidString, "workspace_ref": v2Ref(kind: .workspace, uuid: ws.id), "surface_id": surfaceId.uuidString, "surface_ref": v2Ref(kind: .surface, uuid: surfaceId), "window_id": v2OrNull(v2ResolveWindowId(workspaceManager: workspaceManager)?.uuidString), "window_ref": v2Ref(kind: .window, uuid: v2ResolveWindowId(workspaceManager: workspaceManager))])
         }

@@ -282,7 +282,7 @@ function makeConsole({ onSubmit, onInterrupt, guard }) {
     clearTimeout(carryTimer)
     for (const { partial, timer } of streams) {
       clearTimeout(timer)
-      if (partial) queue += withhold(partial).replace(/(https?:\/\/[^\s?]*)\?\S*$/, '$1') + '\n'
+      if (partial) queue += withhold(partial) + '\n'
     }
     try { raw(`\r\x1b[J\x1b]133;C\x07${queue}\x1b[?2004l\x1b[?7h`) } catch { /* the terminal is gone */ }
     queue = ''

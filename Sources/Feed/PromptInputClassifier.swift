@@ -422,9 +422,9 @@ enum PromptInputClassifier {
             return Analysis(classification: PromptInputClassification(state: .empty, draftLength: nil), composerText: "")
         }
         guard !content.contains(where: \.faint) else { return nil }
-        let draft = content.map(text).joined()
+        let draft = ClippedDraft.marking(content.map(text).joined()
             .replacingOccurrences(of: "⏎", with: "\n")
-            .replacingOccurrences(of: "⇥", with: "\t")
+            .replacingOccurrences(of: "⇥", with: "\t"))
         let length = ClippedDraft(draft)?.draftLength ?? draft.unicodeScalars.count
         return Analysis(classification: PromptInputClassification(state: .draft, draftLength: length), composerText: draft)
     }

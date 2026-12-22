@@ -700,7 +700,8 @@ the target on demand in the same main-actor phase as delivery. A positive
 `draft` or supported Claude `dialog` returns `input_guard: refused` before PTY
 write, queueing, or `panel.input_sent`; `empty` and `suggestion` return
 `input_guard: checked`, and unrecognized or cold live panels remain deliverable
-with `input_guard: unknown`. Successful responses also include `input_state`,
+with `input_guard: unknown`. A dsh panel is stricter: its console clears the prompt while it prints, so when no
+prompt appears in five looks the send is refused, unless its plugin reported `dsh_console: off`. Successful responses also include `input_state`,
 `draft_length`, `source`, and `observed_at_ms`. The CLI reports
 `input_guard: unguarded` when an older app omits these fields. `--allow-unguarded`
 delivers despite a detected draft or dialog and reports `overridden`. This
@@ -1591,7 +1592,7 @@ A top-level `workspace_groups` array lists every window's groups: `id`,
 | `is_captain` | Boolean: this panel's mailbox address is a resolved captain address for at least one workspace, or a workspace group's `captain` |
 | `mailbox_unread_count` | Integer or null; last known MailboxBadgeStore count used by the mailbox cell |
 | `mailbox_unread` | Null until the panel's inbox is counted, else `{count, oldest_at, oldest_age_seconds, reason, reason_since, reason_text}` from the same cached count; `oldest_*` and `reason*` are null when `count` is 0. `reason` is why the oldest unread is not rung yet (`journal_turn`, `working_edge`, `core_working`, or the doorbell's hold reason), null when no hold has been seen. No bodies |
-| `waiting_check` | Null, or the waiting check's verdict on the panel's unread turn-end notification (only Claude's Stop hook and Codex's turn-complete callback are judged; `c11 notify` never is): `{outcome, source, needs_human, stop_kind, quote, judged_at, notification_id}`. `outcome` is `done` (counted by Done, not Waiting) or `waiting`; `source` is `convention` (a `Needs you:` line) or `jev`; `needs_human` and `stop_kind` are Jev's, null for the convention |
+| `waiting_check` | Null, or the waiting check's verdict on the panel's unread turn-end notification (Claude's Stop hook, Codex's turn-complete callback and dsh's plugin are judged; any other `c11 notify` is not): `{outcome, source, needs_human, stop_kind, quote, judged_at, notification_id}`. `outcome` is `done` (counted by Done, not Waiting) or `waiting`; `source` is `convention` (a `Needs you:` line) or `jev`; `needs_human` and `stop_kind` are Jev's, null for the convention |
 | `description` | Canonical description string or null |
 | `last_seen_at`, `being_seen` | Same timestamp/null and boolean as tree; while being seen the timestamp represents now |
 | `blocked` | Null, or why the agent cannot go on without someone: `{reason, since, source, detail, resets_at, account}`. `reason` is `usage_limit`, `api_error`, `permission_prompt`, `question_dialog` or `resume_dialog`; `source` is `screen`, `journal` or `hook`; `detail` is the limit (`five_hour`, `weekly`, `monthly_spend`, `other`), the API error code (`server_error`, `authentication_failed`, …) or the question's kind (`question`, `plan_review`, `choice`, `trust`, `plan`); `resets_at` is the limit's reset time (ISO-8601) when Claude printed one. Null while the agent works and for an agent that is merely idle |

@@ -32,7 +32,33 @@ struct OperatorOnlyBrowser: Codable, Hashable, Sendable {
         if let store = Self.stores[self] { return store }
         let store = WKWebsiteDataStore(forIdentifier: storeIdentifier)
         Self.stores[self] = store
+        Self.record { $0.insert(storeIdentifier.uuidString) }
         return store
+    }
+
+    /// Every store on disk, so one left by a crash or by a session that was
+    /// not restored can be removed: it still holds a sign-in.
+    static let recordKey = "operatorOnlyBrowserStores"
+
+    @MainActor private static func record(_ change: (inout Set<String>) -> Void) {
+        let old = Set(UserDefaults.standard.stringArray(forKey: recordKey) ?? [])
+        var new = old
+        change(&new)
+        if new != old { UserDefaults.standard.set(new.sorted(), forKey: recordKey) }
+    }
+
+    @MainActor private static func remove(_ identifier: UUID) {
+        guard !stores.keys.contains(where: { $0.storeIdentifier == identifier }) else { return }
+        WKWebsiteDataStore.remove(forIdentifier: identifier) { error in
+            guard error == nil else { return } // still in use; the next open tries again
+            DispatchQueue.main.async { MainActor.assumeIsolated { record { $0.remove(identifier.uuidString) } } }
+        }
+    }
+
+    /// Removes the stores no panel uses. Run when a page is opened, by when a
+    /// launch has restored its panels.
+    @MainActor static func removeStrayStores() {
+        (UserDefaults.standard.stringArray(forKey: recordKey) ?? []).compactMap(UUID.init).forEach(remove)
     }
 
     /// The panel is closed, or signs in to another server now.
@@ -43,7 +69,7 @@ struct OperatorOnlyBrowser: Codable, Hashable, Sendable {
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
             // The emptied folder can go once nothing uses the store.
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                MainActor.assumeIsolated { WKWebsiteDataStore.remove(forIdentifier: identifier) { _ in } }
+                MainActor.assumeIsolated { Self.remove(identifier) }
             }
         }
     }
@@ -95,7 +121,13 @@ final class OperatorOnlyBrowsers: @unchecked Sendable {
     }
 
     @MainActor static func close(_ panel: UUID) {
-        _ = AppDelegate.shared?.workspaceContainingPanel(panelId: panel)?.workspace.closePanel(panel, force: true)
+        guard let place = AppDelegate.shared?.workspaceContainingPanel(panelId: panel) else { return }
+        // Closing a workspace's last panel would leave a new shell in its place.
+        if place.workspace.panels.count == 1, place.workspaceManager.workspaces.count > 1 {
+            place.workspaceManager.closeWorkspace(place.workspace)
+        } else {
+            _ = place.workspace.closePanel(panel, force: true)
+        }
     }
 
     /// The owner's panel, where it is now.
@@ -137,8 +169,11 @@ struct BrowserPrivateURL: Equatable, Sendable {
     var origin: String { Self.origin(of: url) ?? "" }
 
     static func origin(of url: URL) -> String? {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
-        return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
+        guard let scheme = url.scheme?.lowercased(), var host = url.host?.lowercased() else { return nil }
+        if host.contains(":"), !host.hasPrefix("[") { host = "[\(host)]" }
+        // As the page's own `location.origin` has it, without a default port.
+        let port = url.port.flatMap { $0 == (scheme == "https" ? 443 : 80) ? nil : ":\($0)" } ?? ""
+        return "\(scheme)://\(host)\(port)"
     }
 
     /// The address as c11 shows and saves it.
@@ -187,5 +222,49 @@ enum BrowserLocalStorageSeed {
           for (const [key, value] of Object.entries(seed.values)) localStorage.setItem(key, value);
         } catch (_) {} })();
         """
+    }
+}
+
+/// Cookies ignore the port, so whatever an operator-only page loads from its
+/// own host on another port is sent the sign-in, and any agent can listen on
+/// one and put its address in a reply the page shows. This content rule list
+/// blocks that host, in every frame, popup, fetch and WebSocket, except the
+/// page's own server.
+enum OperatorOnlyHostBlock {
+    static let identifier = "c11-operator-only-host-block-1"
+
+    static func ruleListJSON(origin: String) -> String? {
+        guard let url = URL(string: origin), let scheme = url.scheme, let normal = BrowserPrivateURL.origin(of: url),
+              let data = try? JSONSerialization.data(withJSONObject: rules(scheme: scheme, authority: String(normal.dropFirst(scheme.count + 3))))
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func rules(scheme: String, authority: String) -> [[String: Any]] {
+        func literal(_ text: String) -> String {
+            text.map { $0 == "[" || $0 == "]" ? "\\\($0)" : $0 == "." ? "[.]" : String($0) }.joined()
+        }
+        let host = authority.replacingOccurrences(of: ":[0-9]+$", with: "", options: .regularExpression)
+        let userinfo = "([^/?#@]*@)?"
+        // WebKit's url-filter has no alternation.
+        let blocked = ["https?", "wss?"].map { "^\($0)://\(userinfo)\(literal(host))[:/?#]" }
+        let own = [scheme, scheme == "https" ? "wss" : "ws"].map { "^\($0)://\(userinfo)\(literal(authority))[/?#]" }
+        return blocked.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
+            + own.map { ["trigger": ["url-filter": $0], "action": ["type": "ignore-previous-rules"]] }
+    }
+
+    /// Adds the list for `origin`. `false`: it could not be built, and the page must not load.
+    @MainActor static func install(origin: String, into controller: WKUserContentController,
+                                   completion: @escaping @MainActor (Bool) -> Void) {
+        guard let json = ruleListJSON(origin: origin), let store = WKContentRuleListStore.default() else { completion(false); return }
+        // One identifier for every server: the store on disk keeps only the last, and each page holds its own.
+        store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { list, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let list { controller.add(list) }
+                    completion(list != nil)
+                }
+            }
+        }
     }
 }

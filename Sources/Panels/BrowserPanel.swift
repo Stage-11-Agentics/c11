@@ -192,12 +192,13 @@ final class BrowserRemoteFaviconRedirectGuard: NSObject, URLSessionTaskDelegate 
 /// The one gate every load a browser panel sends to WebKit passes: a new navigation, a restore, and
 /// a held navigation when it resumes. A load waits while a c11 ssh workspace's broker endpoint or
 /// its loopback list (#370) is not in, or while a guarded show viewer's own-address list (C11H-386)
-/// is not in its web view. One load waits at a time, the newest; when a prerequisite comes in it goes
+/// is not in its web view, or an operator-only page's own-host list (C11-754) is not. One load waits at a time, the newest; when a prerequisite comes in it goes
 /// back through `admit`, so it loads only once nothing holds it, whichever came in first.
 struct BrowserLoadGate<Navigation> {
     enum Hold: Equatable {
         case remoteWorkspace
         case showViewerBlock
+        case operatorOnlyBlock
     }
 
     struct State: Equatable {
@@ -206,11 +207,14 @@ struct BrowserLoadGate<Navigation> {
         var remoteLoopbackBlockReady = false
         var guardedShowViewer = false
         var showViewerBlockReady = false
+        var operatorOnly = false
+        var operatorOnlyBlockReady = false
 
         /// What holds a load now, if anything.
         var hold: Hold? {
             if usesRemoteWorkspaceProxy, !remoteEndpointReady || !remoteLoopbackBlockReady { return .remoteWorkspace }
             if guardedShowViewer, !showViewerBlockReady { return .showViewerBlock }
+            if operatorOnly, !operatorOnlyBlockReady { return .operatorOnlyBlock }
             return nil
         }
     }
@@ -3118,6 +3122,8 @@ final class BrowserPanel: Panel, ObservableObject {
     private var remoteLoopbackBlockWebViewID: UUID?
     /// C11H-386: the web view instance that carries the guarded show viewer's own-address block.
     private var showViewerLoopbackBlockWebViewID: UUID?
+    /// C11-754: the web view instance that carries the operator-only page's own-host block.
+    private var operatorOnlyBlockWebViewID: UUID?
     private var usesRemoteWorkspaceProxy: Bool
     private struct HeldNavigation {
         let request: URLRequest
@@ -3415,6 +3421,7 @@ final class BrowserPanel: Panel, ObservableObject {
     private func bindWebView(_ webView: CmuxWebView) {
         applyRemoteLoopbackBlock()
         applyShowViewerLoopbackBlock()
+        applyOperatorOnlyBlock()
         webView.onOperatorInput = { [weak self, weak webView] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -3668,6 +3675,10 @@ final class BrowserPanel: Panel, ObservableObject {
         navDelegate.showPageGuard = showViewer?.pageGuard
         navDelegate.openInNewPanel = { [weak self] url in
             self?.openLinkInNewPanel(url: url)
+        }
+        navDelegate.leavesOperatorOnlyServer = { [weak self] url in
+            guard let origin = self?.operatorOnly?.origin, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+            return BrowserPrivateURL.origin(of: url) != origin
         }
         navDelegate.shouldBlockInsecureHTTPNavigation = { [weak self] url in
             self?.shouldBlockInsecureHTTPNavigation(to: url) ?? false
@@ -3945,6 +3956,19 @@ final class BrowserPanel: Panel, ObservableObject {
                 return
             }
             self.showViewerLoopbackBlockWebViewID = targetID
+            self.resumeHeldNavigationIfNeeded()
+        }
+    }
+
+    /// C11-754: adds the own-host block to an operator-only page's web view. Its loads wait for it;
+    /// if the list cannot be built the page does not load, and the next navigation tries again.
+    /// A server change replaces the web view, so one web view only ever needs one list.
+    private func applyOperatorOnlyBlock() {
+        guard let operatorOnly, operatorOnlyBlockWebViewID != webViewInstanceID else { return }
+        let targetID = webViewInstanceID
+        OperatorOnlyHostBlock.install(origin: operatorOnly.origin, into: webView.configuration.userContentController) { [weak self] ok in
+            guard ok, let self, self.webViewInstanceID == targetID else { return }
+            self.operatorOnlyBlockWebViewID = targetID
             self.resumeHeldNavigationIfNeeded()
         }
     }
@@ -5088,6 +5112,7 @@ final class BrowserPanel: Panel, ObservableObject {
             let next = OperatorOnlyBrowser(owner: old.owner, origin: address.origin)
             operatorOnly = next
             OperatorOnlyBrowsers.shared.register(id, next)
+            closeOwnedPopups() // they are signed in to the old server
             websiteDataStore = next.dataStore
             replaceWebViewPreservingState(from: webView, websiteDataStore: websiteDataStore,
                                           reason: "operator_only_server", restoreNavigation: false)
@@ -5232,7 +5257,9 @@ final class BrowserPanel: Panel, ObservableObject {
             remoteEndpointReady: remoteProxyEndpoint != nil,
             remoteLoopbackBlockReady: hasRemoteLoopbackBlock,
             guardedShowViewer: isGuardedShowViewer,
-            showViewerBlockReady: hasShowViewerLoopbackBlock
+            showViewerBlockReady: hasShowViewerLoopbackBlock,
+            operatorOnly: operatorOnly != nil,
+            operatorOnlyBlockReady: operatorOnlyBlockWebViewID == webViewInstanceID
         )
     }
 
@@ -5241,6 +5268,7 @@ final class BrowserPanel: Panel, ObservableObject {
         currentURL = shownURL(for: url) ?? url
         navigationDelegate?.lastAttemptedURL = withholdingSecret(url)
         if loadGate.heldFor == .showViewerBlock { applyShowViewerLoopbackBlock() }
+        if loadGate.heldFor == .operatorOnlyBlock { applyOperatorOnlyBlock() }
     }
 
     private func load(_ navigation: HeldNavigation) {
@@ -7758,6 +7786,8 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
     /// C11-729: true when a main-frame load is the messages page from a
     /// place other than where its writer keeps it; the panel has taken it.
     var reroutesMessagesPageLoad: ((URL) -> Bool)?
+    /// C11-754: whether `url` is on another server than an operator-only page's own.
+    var leavesOperatorOnlyServer: ((URL) -> Bool)?
     var handleBlockedInsecureHTTPNavigation: ((URLRequest, BrowserInsecureHTTPNavigationIntent) -> Void)?
     /// Page-initiated opens of non-web schemes; never NSWorkspace directly.
     var requestExternalOpen: ((URL, BrowserExternalOpenOrigin, Bool, WKWebView) -> Void)?
@@ -8017,7 +8047,11 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
             return
         }
         let hasRecentMiddleClickIntent = CmuxWebView.hasRecentMiddleClickIntent(for: webView)
-        let shouldOpenInNewPanel = browserNavigationShouldOpenInNewPanel(
+        // C11-754: an operator-only panel shows its own server alone. A link to
+        // any other place opens as a new-panel link does, in an ordinary panel.
+        let leavesOperatorOnlyServer = navigationAction.targetFrame?.isMainFrame == true
+            && navigationAction.request.url.map { self.leavesOperatorOnlyServer?($0) == true } == true
+        let shouldOpenInNewPanel = leavesOperatorOnlyServer || browserNavigationShouldOpenInNewPanel(
             navigationType: navigationAction.navigationType,
             modifierFlags: navigationAction.modifierFlags,
             buttonNumber: navigationAction.buttonNumber,

@@ -114,6 +114,81 @@ final class OperatorOnlyBrowserTests: XCTestCase {
         XCTAssertEqual(OperatorOnlyBrowsers.shared.panels(of: owner), [panelID])
     }
 
+    // Cookies ignore the port: an address an agent puts in a reply would carry the sign-in to its own server.
+    func testThePageSendsItsSignInToNoOtherPort() async throws {
+        let (home, thief) = (try Server(), try Server())
+        defer { home.stop(); thief.stop() }
+        let (to, port) = (thief.origin, thief.origin.split(separator: ":").last!)
+        thief.bounce = "\(to)/bounced"
+        home.body = """
+        <title>page</title><img src="/own.png"><img src="\(to)/img"><iframe src="\(to)/frame"></iframe>
+        <img src="http://localhost:\(port)/bounce"><script>
+        fetch('\(to)/fetch', { mode: 'no-cors', credentials: 'include' }).catch(() => {});
+        new WebSocket('ws://127.0.0.1:\(port)/socket'); new WebSocket(`ws://${location.host}/own-socket`);
+        </script>
+        """
+        let all: Set = ["/img", "/frame", "/fetch", "/socket", "/bounced"]
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let plain = WKWebView(frame: .zero, configuration: configuration)
+        plain.load(URLRequest(url: try XCTUnwrap(URL(string: "\(home.origin)/?control=1"))))
+        for _ in 0..<500 where !all.isSubset(of: thief.paths) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(all.isSubset(of: thief.paths), "control: without the block every route is open, \(thief.paths)")
+        XCTAssertEqual(thief.requests.first { $0.path == "/img" }?.cookie, "sid=home", "control: and carries the sign-in")
+        plain.stopLoading()
+        home.forget(); thief.forget()
+
+        let panel = BrowserPanel(workspaceId: UUID(), operatorOnly: OperatorOnlyBrowser(owner: UUID(), origin: home.origin))
+        defer { panel.close(); OperatorOnlyBrowsers.shared.closed([panel.id]).stores.forEach { $0.discardStore() } }
+        defer { _ = BrowserHistoryStore.shared.removeHistoryEntry(urlString: "\(home.origin)/") }
+        panel.loadPrivately(try XCTUnwrap(BrowserPrivateURL("\(home.origin)/?token=\(UUID().uuidString)")))
+        for _ in 0..<500 where !home.paths.isSuperset(of: ["/own.png", "/own-socket"]) || !thief.paths.contains("/bounce") {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(home.requests.first { $0.path == "/own.png" }?.cookie, "sid=home", "its own server is not blocked")
+        XCTAssertTrue(home.paths.contains("/own-socket"))
+        _ = try? await panel.webView.evaluateJavaScript("location.href = '\(to)/page'; 1")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(thief.paths, ["/bounce"], "only the request to another host name, which has no sign-in")
+        XCTAssertNil(thief.requests.first?.cookie)
+        XCTAssertEqual(panel.webView.url.flatMap(BrowserPrivateURL.origin), home.origin)
+    }
+
+    func testNothingLoadsBeforeTheBlockIsIn() {
+        var gate = BrowserLoadGate<String>()
+        var state = BrowserLoadGate<String>.State(operatorOnly: true)
+        XCTAssertNil(gate.admit("page", in: state))
+        XCTAssertEqual(gate.heldFor, .operatorOnlyBlock)
+        XCTAssertNil(gate.resume(in: state))
+        state.operatorOnlyBlockReady = true
+        XCTAssertEqual(gate.resume(in: state), "page")
+    }
+
+    func testAnOriginIsWrittenAsThePageWritesIt() {
+        for (address, origin) in ["http://127.0.0.1:80/?t=1": "http://127.0.0.1", "https://A.test:443/": "https://a.test",
+                                  "https://a.test:80/": "https://a.test:80", "http://[::1]:5151/x": "http://[::1]:5151"] {
+            XCTAssertEqual(URL(string: address).flatMap(BrowserPrivateURL.origin), origin)
+        }
+    }
+
+    // A crash, or a session that was not restored, leaves a store that still holds a sign-in.
+    func testAStoreNoPanelUsesIsRemoved() async throws {
+        let (stray, live) = (UUID(), identity())
+        autoreleasepool { _ = WKWebsiteDataStore(forIdentifier: stray) }
+        _ = live.dataStore
+        defer { live.discardStore() }
+        let recorded = { Set(UserDefaults.standard.stringArray(forKey: OperatorOnlyBrowser.recordKey) ?? []) }
+        XCTAssertTrue(recorded().contains(live.storeIdentifier.uuidString))
+        UserDefaults.standard.set(Array(recorded().union([stray.uuidString])), forKey: OperatorOnlyBrowser.recordKey)
+        for _ in 0..<100 where recorded().contains(stray.uuidString) {
+            OperatorOnlyBrowser.removeStrayStores()
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertFalse(recorded().contains(stray.uuidString))
+        XCTAssertTrue(recorded().contains(live.storeIdentifier.uuidString))
+    }
+
     func testTheOwnerSurvivesASessionSnapshot() throws {
         var snapshot = SessionBrowserPanelSnapshot(urlString: "http://127.0.0.1:5151/", profileID: nil, shouldRenderWebView: true,
                                                    pageZoom: 1, developerToolsVisible: false, backHistoryURLStrings: nil, forwardHistoryURLStrings: nil)
@@ -169,7 +244,16 @@ final class OperatorOnlyBrowserTests: XCTestCase {
         private let listener: NWListener
         private let lock = NSLock()
         private var asked: [(path: String, cookie: String?)] = []
-        var pages: [(path: String, cookie: String?)] { lock.lock(); defer { lock.unlock() }; return asked.filter { $0.path.hasPrefix("/?") } }
+        private var html = "<title>page</title>hello"
+        private var location: String?
+        private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
+        var requests: [(path: String, cookie: String?)] { locked { asked } }
+        var pages: [(path: String, cookie: String?)] { requests.filter { $0.path.hasPrefix("/?") } }
+        var paths: Set<String> { Set(requests.map(\.path)).subtracting(["/favicon.ico"]) }
+        var body: String { get { locked { html } } set { locked { html = newValue } } }
+        /// Where `/bounce` redirects to.
+        var bounce: String? { get { locked { location } } set { locked { location = newValue } } }
+        func forget() { locked { asked = [] } }
         var origin: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
 
         init() throws {
@@ -188,8 +272,10 @@ final class OperatorOnlyBrowserTests: XCTestCase {
                         self.asked.append((lines[0].split(separator: " ").dropFirst().first.map(String.init) ?? "", cookie))
                         self.lock.unlock()
                     }
-                    let body = "<title>page</title>hello"
-                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: sid=home; HttpOnly; SameSite=Strict; Path=/; Max-Age=600\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                    let path = lines[0].split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                    let body = path.hasPrefix("/?") ? self?.body ?? "" : ""
+                    let status = path == "/bounce" ? "302 Found\r\nLocation: \(self?.bounce ?? "/")" : "200 OK"
+                    let head = "HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nSet-Cookie: sid=home; HttpOnly; SameSite=Strict; Path=/; Max-Age=600\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
                     connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
                 }
             }

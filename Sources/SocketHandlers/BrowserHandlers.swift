@@ -1453,7 +1453,7 @@ extension TerminalController {
                 return .err(code: "invalid_params", message: String(localized: "browser.privateURL.invalid",
                     defaultValue: "--url-stdin needs one http or https URL on standard input"), data: nil)
             }
-            guard allowInsecureHTTP || !browserShouldBlockInsecureHTTPURL(address.url) else {
+            guard !browserShouldBlockInsecureHTTPURL(address.url) else {
                 return .err(code: "insecure_http_blocked", message: String(localized: "browser.privateURL.insecure",
                     defaultValue: "c11 does not send a private address over plain HTTP to another machine"), data: nil)
             }
@@ -1473,6 +1473,7 @@ extension TerminalController {
                 return .ok(operatorOnlyPayload(open.panel, workspace: open.workspace, manager: open.manager))
             }
             if v2Bool(params, "if_open") == true { return .ok(["opened": "none"]) }
+            OperatorOnlyBrowser.removeStrayStores()
             operatorOnly = OperatorOnlyBrowser(owner: owner, origin: address.origin)
         }
         let url = privateURL == nil ? v2String(params, "url").flatMap { URL(string: $0) } : nil

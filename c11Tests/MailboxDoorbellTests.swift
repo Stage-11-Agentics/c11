@@ -1625,10 +1625,14 @@ final class MailboxNativeDoorbellTests: XCTestCase {
     func testInlineDeliveryFrameNamesItsEnvelopes() {
         let broker = MailboxNativeDoorbell(), reg = inlineRegistration()
         let sent = expectation(description: "inline frame")
+        let asked = Int64(Date().timeIntervalSince1970 * 1000)
         broker.register(reg, write: { frame in
             if frame["type"] as? String == "deliver" {
                 XCTAssertEqual(frame["inline"] as? Bool, true)
                 XCTAssertEqual(frame["ids"] as? [String], ["01M6HZ7FRRAB13BQZTPFRJXV76"])
+                let sentAt = (frame["sent_at_ms"] as? NSNumber)?.int64Value ?? 0
+                XCTAssertGreaterThanOrEqual(sentAt, asked, "a consumer that reads this late has to see it")
+                XCTAssertLessThanOrEqual(sentAt, Int64(Date().timeIntervalSince1970 * 1000))
                 sent.fulfill()
             }
             return true

@@ -76,7 +76,7 @@ class Terminal {
 let runs = 0
 async function boot({ cols = 80, env = {}, controller = {}, terminal = true, before = () => {} } = {}) {
   const log = path.join(temp, `calls-${++runs}.log`)
-  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES']) delete process.env[key]
+  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY']) delete process.env[key]
   Object.assign(process.env, {
     C11_AGENT_HOOK_CLI: cli, C11_SOCKET_PATH: '/fake.sock', FAKE_C11_LOG: log, C11_AGENT_INTERACTIVE_PID: '1',
     C11_PANEL_ID: 'PANEL', C11_TAB_ID: 'PANEL', C11_WORKSPACE_ID: 'WORKSPACE', DSH_HOME: path.join(temp, `home-${runs}`), ...env,
@@ -366,6 +366,16 @@ const tests = {
       assert.deepEqual(closes(dsh), how === 'orderly' ? [['close-panel', '--panel', 'WEB']] : [], how)
       if (how === 'crash') dsh.stop()
     }
+  },
+
+  async 'on another machine /web opens nothing and says so'() {
+    const dsh = await boot({ cols: 200, env: { C11_DSH_RELAY: '1' } })
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.type('/web\r')
+    await until('the line', () => dsh.term.text.includes('can be opened only there'))
+    await sleep(100)
+    assert.deepEqual(dsh.web(), [])
+    dsh.stop()
   },
 
   async '/web says why it could not open, without the token'() {

@@ -365,6 +365,10 @@ function makeWebPanel({ c11, say, guard }) {
   const web = state.web
   // `onlyIfOpen`: this server's address for a panel that is already there; it never opens one.
   const show = guard(({ onlyIfOpen = false, attempt = 0 } = {}) => {
+    if (process.env.C11_DSH_RELAY === '1') { // c11 forwards no port from another machine
+      if (!onlyIfOpen) say('c11: this dsh runs on another machine, and its web page can be opened only there\n')
+      return
+    }
     if (!state.signInUrl || !state.sessionId) {
       if (!onlyIfOpen) say(`c11: ${state.signInUrl ? 'the session is not ready' : 'the web page has no address'} yet; try /web again in a moment\n`)
       return

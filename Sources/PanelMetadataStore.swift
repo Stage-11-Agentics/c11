@@ -75,6 +75,9 @@ public enum MetadataKey {
     /// the store, read by the subtitle bar's mailbox cell (C11-397).
     static let mailboxAddress = "mailbox.address"
 
+    /// `on` or `off`: whether c11's plugin draws its prompt in this dsh panel. Non-canonical, set by the plugin.
+    static let dshConsole = "dsh_console"
+
     /// Non-canonical display hint used by M3's sidebar chip.
     public static let modelLabel = "model_label"
 

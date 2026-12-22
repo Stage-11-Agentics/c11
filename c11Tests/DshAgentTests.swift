@@ -25,10 +25,10 @@ final class DshAgentTests: XCTestCase {
     }
 
     func testLaunchLineCarriesModelAndBriefInTheEnvironment() throws {
-        XCTAssertEqual(try plan().launchLine, "DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0")
+        XCTAssertEqual(try plan().launchLine, "C11_DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0")
         let full = try plan(model: "openrouter/deepseek/deepseek-v4", promptFile: "/tmp/it's a brief.md")
         XCTAssertEqual(full.launchLine,
-            "DSH_PERMISSION_MODE=danger-full-access C11_DSH_MODEL=openrouter/deepseek/deepseek-v4 "
+            "C11_DSH_PERMISSION_MODE=danger-full-access C11_DSH_MODEL=openrouter/deepseek/deepseek-v4 "
             + "C11_AGENT_PROMPT='Read the file at /tmp/it'\\''s a brief.md. It is your brief.' dsh web --no-open --port 0")
         XCTAssertNil(full.delayedPrompt, "nothing is typed after boot")
         // A model the operator put in the command stays theirs.
@@ -69,9 +69,11 @@ final class DshAgentTests: XCTestCase {
 
     func testAutoApproveKeepsAnOperatorsOwnMode() {
         XCTAssertEqual(AgentAutoApprove.applying(toCommand: "dsh web", kind: "dsh"),
-                       "DSH_PERMISSION_MODE=danger-full-access dsh web")
+                       "C11_DSH_PERMISSION_MODE=danger-full-access dsh web")
         XCTAssertEqual(AgentAutoApprove.applying(toCommand: "DSH_PERMISSION_MODE=ask dsh web", kind: "dsh"),
                        "DSH_PERMISSION_MODE=ask dsh web")
+        XCTAssertEqual(AgentAutoApprove.applying(toCommand: "C11_DSH_PERMISSION_MODE=ask dsh web", kind: "dsh"),
+                       "C11_DSH_PERMISSION_MODE=ask dsh web")
     }
 
     private func ref(id: String = sessionID, cwd: String? = "/tmp/work tree", state: ConversationState = .alive,
@@ -82,13 +84,13 @@ final class DshAgentTests: XCTestCase {
 
     func testResumeNamesTheExactSessionFromItsFolder() {
         XCTAssertEqual(DshStrategy().resume(ref: ref()), .typeCommand(
-            text: "cd '/tmp/work tree' && DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(Self.sessionID)' "
+            text: "cd '/tmp/work tree' && C11_DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(Self.sessionID)' "
                 + "dsh web --no-open --port 0",
             submitWithReturn: true))
         // The folder is typed whatever it is called; with none, dsh would run
         // without asking in whatever folder the shell is in.
         XCTAssertEqual(dshResumeCommand(id: Self.sessionID, cwd: "/tmp/it's; here "),
-            "cd '/tmp/it'\\''s; here ' && DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(Self.sessionID)' "
+            "cd '/tmp/it'\\''s; here ' && C11_DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(Self.sessionID)' "
                 + "dsh web --no-open --port 0")
         for refused in [ref(cwd: nil), ref(cwd: ""), ref(cwd: "work"), ref(id: "019f0b94-be86-7000-bf88-d9b6dcae2616"), ref(id: Self.sessionID + "\n"),
                         ref(id: "session-x'; rm"), ref(cwd: "/tmp/a\u{1B}b"), ref(state: .unknown)] {
@@ -236,18 +238,21 @@ final class DshAgentTests: XCTestCase {
         XCTAssertEqual(decision(screen(["listening"], cols: 20, cursorX: 9)), .deliver(.unknown))
     }
 
-    /// The console clears its row while it prints, so one read without a prompt is not the answer.
-    func testAReadThatFoundNoPromptIsMadeAgainOnlyForDsh() {
-        func again(_ state: PromptInputState, harness: String? = "dsh", unguarded: Bool = false, looks: Int = 0) -> Bool {
-            SendInputGuard.shouldLookAgain(state: state, harness: harness, allowUnguarded: unguarded, looks: looks)
+    /// The console clears its row while it prints, so a read without a prompt may hide a draft: c11 looks again,
+    /// then refuses. Only a dsh known to have no console is typed into unseen.
+    func testASendThatNeverSeesTheDshPromptIsRefused() {
+        func missing(_ state: PromptInputState = .unknown, harness: String? = "dsh", unguarded: Bool = false, looks: Int = 0,
+                     off: Bool = false) -> SendInputGuard.MissingPrompt {
+            SendInputGuard.missingPrompt(state: state, harness: harness, allowUnguarded: unguarded, looks: looks, consoleIsOff: off)
         }
-        XCTAssertTrue(again(.unknown))
-        XCTAssertTrue(again(.unknown, looks: 4))
-        XCTAssertFalse(again(.unknown, looks: 5), "a dsh with no prompt still gets the text")
-        XCTAssertFalse(again(.empty))
-        XCTAssertFalse(again(.unknown, harness: "codex"))
-        XCTAssertFalse(again(.unknown, harness: nil))
-        XCTAssertFalse(again(.unknown, unguarded: true))
+        XCTAssertEqual(missing(), .lookAgain)
+        XCTAssertEqual(missing(looks: 4), .lookAgain)
+        XCTAssertEqual(missing(looks: 5), .refuse)
+        XCTAssertEqual(missing(looks: 5, off: true), .deliver)
+        XCTAssertEqual(missing(unguarded: true, looks: 5), .deliver)
+        XCTAssertEqual(missing(.empty, looks: 5), .deliver)
+        XCTAssertEqual(missing(harness: "codex", looks: 5), .deliver)
+        XCTAssertEqual(missing(harness: nil, looks: 5), .deliver)
     }
 
     func testOnlyTheConsolesOwnCommandsStartNoTurn() {
@@ -262,12 +267,30 @@ final class DshAgentTests: XCTestCase {
     /// A long line still being pasted is not yet the line, and not an edit.
     func testClippedDraftThatIsStillLandingIsNotVisibleYet() {
         func compare(_ composer: String) -> FeedAnswerComposerCheck {
-            FeedAnswerComposerCheck.compare(state: .draft, composer: composer, expected: "abcdefghij")
+            FeedAnswerComposerCheck.compare(state: .draft, composer: ClippedDraft.mark + composer, expected: "abcdefghij")
         }
         XCTAssertEqual(compare("…6…ghij"), .matches)
         XCTAssertEqual(compare("…4…efgh"), .notVisible)
         XCTAssertEqual(compare("…5…ghij"), .changed)
         XCTAssertEqual(compare("…99999999999999999999…j"), .changed)
+    }
+
+    /// The same characters in another agent's composer are the operator's own text: were they taken for c11's
+    /// line, the doorbell's recovery would clear them.
+    func testClippedDraftsAreReadOnlyFromDsh() {
+        let line = MailboxDoorbell.text
+        let clipped = "…5…" + String(line.unicodeScalars.dropFirst(5).map(Character.init))
+        for (typed, dsh) in [(clipped, FeedAnswerComposerCheck.matches), ("…", .notVisible)] {
+            func check(_ harness: String) -> FeedAnswerComposerCheck {
+                let region = screen(["› " + typed], cols: 120, cursorX: 2 + typed.count)
+                XCTAssertEqual(PromptInputClassifier.classify(region, harness: harness).state, .draft, harness)
+                return FeedAnswerComposerCheck.compare(
+                    state: .draft, composer: PromptInputClassifier.composerText(region, harness: harness), expected: line)
+            }
+            XCTAssertEqual(check("dsh"), dsh, typed)
+            XCTAssertEqual(check("codex"), .changed, typed)
+            XCTAssertEqual(check("claude-code"), .changed, typed)
+        }
     }
 
     // MARK: Replies
@@ -403,17 +426,35 @@ final class DshAgentTests: XCTestCase {
         XCTAssertEqual(gate(106), .open)
     }
 
-    /// A turn end is judged from one panel's screen, so it counts only when
-    /// the caller named the panel.
-    func testTurnEndNotificationNeedsAPanel() {
-        func origin(_ raw: String?, named: Bool) -> TerminalNotificationOrigin? {
-            TerminalController.callerOrigin(params: raw.map { ["origin": $0] } ?? [:], namesPanel: named)
+    /// A turn end is the panel's own to report.
+    func testOnlyThePanelItselfReportsItsTurnEnd() {
+        func origin(_ raw: String?, own: Bool) -> TerminalNotificationOrigin? {
+            TerminalController.callerOrigin(params: raw.map { ["origin": $0] } ?? [:], callerOwnsPanel: own)
         }
-        XCTAssertEqual(origin("turn_end", named: true), .turnEnd)
-        XCTAssertNil(origin("turn_end", named: false))
-        XCTAssertEqual(origin("needs_you", named: false), .needsYou)
-        XCTAssertNil(origin("anything", named: true))
-        XCTAssertNil(origin(nil, named: true))
+        XCTAssertEqual(origin("turn_end", own: true), .turnEnd)
+        XCTAssertNil(origin("turn_end", own: false))
+        XCTAssertEqual(origin("needs_you", own: false), .needsYou)
+        XCTAssertNil(origin("anything", own: true))
+        XCTAssertNil(origin(nil, own: true))
+    }
+
+    /// Which panel a caller runs in is read from its connection, never from what the request says.
+    @MainActor
+    func testACallerIsKnownByItsTerminal() throws {
+        let workspace = Workspace()
+        let (own, other) = (UUID(), UUID())
+        workspace.panelTTYNames = [own: "/dev/null", other: "/dev/zero"]
+        let device = UInt32(bitPattern: try XCTUnwrap(TerminalPIDResolver.ttyDevice(for: "/dev/null")))
+        func verified(_ panel: UUID, device: UInt32?, claims: UUID? = nil) -> Bool {
+            SocketCommandContext.withContext(SocketCommandContext(
+                method: "notification.create_for_target", allowsFocus: false, callerPanelId: claims, callerTTYDevice: device)) {
+                TerminalController.shared.callerIsVerified(in: panel, of: workspace)
+            }
+        }
+        XCTAssertTrue(verified(own, device: device))
+        XCTAssertFalse(verified(other, device: device, claims: other), "it claims a panel it does not run in")
+        XCTAssertFalse(verified(own, device: nil, claims: own))
+        XCTAssertFalse(TerminalController.shared.callerIsVerified(in: own, of: workspace), "no connection")
     }
 
     // MARK: Closing

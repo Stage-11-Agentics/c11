@@ -104,11 +104,15 @@ const state = (globalThis[Symbol.for('com.stage11.c11.dsh')] ??= {
   waiting: [], waits: new Map(), turn: null, signInUrl: null, announced: false, terminalWatched: false,
 })
 
+const SESSION_ID = /^session-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
 function readLaunch() {
   if (state.launch) return state.launch
   const env = process.env
+  const session = env.C11_DSH_SESSION || null
+  const valid = session === null || SESSION_ID.test(session)
   state.launch = {
-    session: env.C11_DSH_SESSION || null, newSession: env.C11_DSH_NEW_SESSION || null, model: env.C11_DSH_MODEL || null, prompt: env.C11_AGENT_PROMPT || null,
+    session: valid ? session : null, notASession: valid ? null : session, newSession: env.C11_DSH_NEW_SESSION || null, model: env.C11_DSH_MODEL || null, prompt: env.C11_AGENT_PROMPT || null,
   }
   // Read once, then removed: a dsh the agent starts from its own shell must not inherit them.
   delete env.C11_DSH_SESSION
@@ -429,7 +433,10 @@ function start(ctx) {
   // A profile whose own terminal UI already reads the keyboard keeps it.
   const free = process.stdin.isTTY && process.stdout.isTTY && !process.stdin.isRaw
     && process.stdin.listenerCount('data') === 0 && process.stdin.listenerCount('readable') === 0
-  if (free && process.env.C11_DSH_CONSOLE_DISABLED !== '1') {
+  const drawn = free && process.env.C11_DSH_CONSOLE_DISABLED !== '1'
+  // `c11 send` types into a dsh whose prompt it cannot see only when it knows there is none.
+  c11.run(['set-metadata', '--panel', c11.panel, '--key', 'dsh_console', '--value', drawn ? 'on' : 'off', '--type', 'string'])
+  if (drawn) {
     screen = makeConsole({ onSubmit, onInterrupt, guard })
     cleanup.push(() => screen.close())
   }
@@ -623,6 +630,8 @@ function start(ctx) {
     return result.agent
   }
   const bind = async () => {
+    if (launch.notASession) say(`✗ dsh: ${oneLine(launch.notASession, 80)} is not a session id; starting a new session\n`)
+    launch.notASession = null
     const wanted = state.sessionId ?? launch.session
     let agent = null
     if (wanted) {

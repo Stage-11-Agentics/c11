@@ -308,7 +308,7 @@ final class AgentFactoryCommandHistoryTests: XCTestCase {
             "github-copilot": "copilot --allow-all --autopilot",
             "pi": "pi",
             "omp": "omp --auto-approve",
-            "dsh": "DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0",
+            "dsh": "C11_DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0",
             "custom": "",
         ]
         for m in registry.all {
@@ -367,15 +367,18 @@ final class AgentFactoryCommandHistoryTests: XCTestCase {
     /// the upgrade a no-op that reads like coverage), and none points at a
     /// different executable than the one the kind launches today.
     func testHistoryRowsStayHonest() {
+        // Leading assignments (dsh takes its mode that way) name no program.
+        func executable(_ command: String) -> String? {
+            command.split(separator: " ").first { !$0.contains("=") }.map(String.init)
+        }
         for (kind, history) in AgentFactoryCommandHistory.byKind {
             guard let current = registry.manifest(forKind: kind)?.factoryCommand else { continue }
-            let currentExe = current.split(separator: " ").first.map(String.init)
             XCTAssertFalse(history.isEmpty, "empty history row for \(kind) — drop the key instead")
             XCTAssertEqual(Set(history).count, history.count, "duplicate history rows for \(kind)")
             for stale in history {
                 XCTAssertNotEqual(stale, current, "\(kind) history row duplicates the current command")
                 XCTAssertEqual(
-                    stale.split(separator: " ").first.map(String.init), currentExe,
+                    executable(stale), executable(current),
                     "\(kind) history row '\(stale)' launches a different binary than '\(current)'")
             }
         }

@@ -46,11 +46,15 @@ enum SendInputGuard {
         }
     }
 
-    /// Whether a read that found no prompt is worth making again before typing: only for dsh, whose console
-    /// redraws its prompt row below every printed line. A dsh with its console off has no prompt at all, so
-    /// after five reads the send goes ahead as it does for any terminal c11 cannot read.
-    static func shouldLookAgain(state: PromptInputState, harness: String?, allowUnguarded: Bool, looks: Int) -> Bool {
-        harness == "dsh" && state == .unknown && !allowUnguarded && looks < 5
+    enum MissingPrompt: Equatable { case deliver, lookAgain, refuse }
+
+    /// What a send does when the screen shows no prompt. For dsh alone that is no answer: its console clears the
+    /// prompt row while it prints, and the operator may have a draft in it. So look again, and after five reads
+    /// refuse. A dsh known to run without the console has no prompt to wait for.
+    static func missingPrompt(state: PromptInputState, harness: String?, allowUnguarded: Bool, looks: Int,
+                              consoleIsOff: @autoclosure () -> Bool) -> MissingPrompt {
+        guard harness == "dsh", state == .unknown, !allowUnguarded, !consoleIsOff() else { return .deliver }
+        return looks < 5 ? .lookAgain : .refuse
     }
 
     /// Keeps the write behind the same decision seam exercised by unit tests.

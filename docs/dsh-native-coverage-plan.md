@@ -2,7 +2,7 @@
 
 Status: approved. T0, the spike, is done; T1 is built with this document (section 3 is what it built), and T2 and T3 follow it.
 
-Read against c11 main `ede3fd20258` and dsh `v0.3.0-rc.4` (`9e7a0955`). dsh facts come from reading its source. The ones the design rests on were then run against a real dsh with a throwaway plugin: first on a real install, then in a sandbox guest with a tagged c11 build. Section 7 lists what both runs proved and what they changed. What is still unproven is listed at the end of the T0 result in section 7. A fresh-context review checked 22 of the claims against both trees; its corrections are folded in.
+Read against c11 main `ede3fd20258` and dsh 0.3.0-rc.4 (source at `9e7a0955`). dsh facts come from reading its source. The ones the design rests on were then run against a real dsh with a throwaway plugin: first on a real install, then in a sandbox guest with a tagged c11 build. Section 7 lists what both runs proved and what they changed. What is still unproven is listed at the end of the T0 result in section 7. A fresh-context review checked 22 of the claims against both trees; its corrections are folded in.
 
 ## 1. Recommendation
 

@@ -1275,7 +1275,7 @@ recorded as unattributed and cannot change a panel. Child evidence cannot finish
 its parent. No focused-panel or cwd fallback exists.
 
 Registered adapters fix their source and confidence: `claude_hook` and
-`codex_notify` use `hook`; `opencode_plugin` and `pi_plugin` use `plugin`;
+`codex_notify` use `hook`; `opencode_plugin`, `pi_plugin` and `dsh_plugin` use `plugin`;
 `codex_transcript` and `grok_transcript` use `transcript`. `c11` is reserved for
 specific control observations. A caller cannot set a confidence integer.
 

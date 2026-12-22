@@ -533,13 +533,8 @@ extension CMUXCLI {
             fallback = ResumeCommand(
                 text: "grok --always-approve --resume \(shellQuote(input.id))"
             )
-        } else if input.kind == "dsh", idValid {
-            var command = "DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION=\(shellQuote(input.id))"
-                + " dsh web --no-open --port 0"
-            if let cwd = input.cwd, !cwd.isEmpty, isValidClaudeSessionProjectDir(cwd) {
-                command = "cd '\(cwd)' && \(command)"
-            }
-            fallback = ResumeCommand(text: command)
+        } else if input.kind == "dsh" {
+            fallback = dshResumeCommand(id: input.id, cwd: input.cwd).map { ResumeCommand(text: $0) }
         } else {
             fallback = nil
         }

@@ -535,6 +535,7 @@ enum AgentLaunchPlanError: Error, Equatable {
     case systemPromptUnsupported(String)
     case invalidEffort(value: String, allowed: [String])
     case promptFileRequired
+    case ambiguousProgram(String)
 
     var code: String {
         switch self {
@@ -545,6 +546,7 @@ enum AgentLaunchPlanError: Error, Equatable {
         case .systemPromptUnsupported: return "system_prompt_unsupported"
         case .invalidEffort: return "invalid_effort"
         case .promptFileRequired: return "prompt_file_required"
+        case .ambiguousProgram: return "ambiguous_launch_command"
         }
     }
 
@@ -563,9 +565,17 @@ enum AgentLaunchPlanError: Error, Equatable {
             return "agent '\(kind)' declares no system-prompt-flag syntax; --system-prompt-mode is not supported for it"
         case .promptFileRequired:
             return "a non-empty launch prompt must be staged before command composition"
+        case .ambiguousProgram(let kind):
+            return Self.ambiguousProgramMessage(kind: kind)
         case .invalidEffort(let value, let allowed):
             return "invalid effort '\(value)' — allowed: \(allowed.joined(separator: ", "))"
         }
+    }
+}
+
+extension AgentLaunchPlanError {
+    static func ambiguousProgramMessage(kind: String) -> String {
+        "agent '\(kind)' takes its model and prompt in front of its program, and its launch command does not run \(kind) exactly once (change it in Settings → Agents & Automation)"
     }
 }
 
@@ -644,6 +654,7 @@ enum AgentLaunchPlanner {
         guard !baseCommand.isEmpty else {
             return .failure(.emptyCommand(kind))
         }
+        guard template.accepts(baseCommand) else { return .failure(.ambiguousProgram(kind)) }
 
         var warnings: [String] = []
         var line = baseCommand

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Every agent kind sends c11 mail to every other, in a running sandbox guest.
-Usage: check-mail-matrix.py RUN_ID [--kinds claude,codex,grok,pi-live,opencode-live] [--out DIR]
+Usage: check-mail-matrix.py RUN_ID [--kinds claude,codex,grok,pi-live,opencode-live,dsh] [--out DIR]
 Stage the kinds first (sandbox-up.sh --agents ..., with C11_SANDBOX_OPENROUTER_KEY in the
 environment for the -live kinds). Each agent runs one shell command that sends one envelope
 to each peer from its own tool process, so the sender is that harness's own panel. Passes
@@ -96,8 +96,10 @@ for kind, rows in json.loads(sys.argv[2]).items():
         raise AssertionError('Timed out: ' + label)
 
     for kind in kinds:
+        # dsh's model is scripted: it runs what follows MOCK:RUN.
+        ask = 'MOCK:RUN' if kind == 'dsh' else 'Run exactly this one shell command, then reply MATRIX_SENT:'
         c11('send', '--workspace', targets[kind]['workspace'], '--panel', targets[kind]['tab'],
-            'Run exactly this one shell command, then reply MATRIX_SENT: sh %s/send-%s.sh' % (root, kind))
+            '%s sh %s/send-%s.sh' % (ask, root, kind))
 
     def sent():
         rows = json.loads(guest('''from pathlib import Path
@@ -147,7 +149,7 @@ print(json.dumps(out))''', root))
     # a ring (a Stop drain, or a recv already running).
     # Claude's inbox route is opt-in (C11_CLAUDE_NATIVE_MAIL=1); sandbox seats use the typed default.
     expected = {'claude': 'typed', 'grok': 'grok_leader', 'pi-live': 'pi_extension',
-                'opencode-live': 'opencode_plugin', 'omp-live': 'omp_extension', 'codex': 'typed'}
+                'opencode-live': 'opencode_plugin', 'omp-live': 'omp_extension', 'codex': 'typed', 'dsh': 'typed'}
     wrong = {k: v['route'] for k, v in rows.items() if v['route'] not in (None, expected.get(k[1]))}
     assert not wrong, 'unexpected delivery routes: %s' % wrong
     print('%-15s %-15s %-10s %-17s %s' % ('from', 'to', 'delivery', 'route', 'read'))

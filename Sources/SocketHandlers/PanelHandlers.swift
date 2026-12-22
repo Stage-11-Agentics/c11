@@ -1340,6 +1340,7 @@ extension TerminalController {
 
             let decision = SendInputGuard.perform(
                 state: observation.classification.state,
+                promptRowShown: observation.classification.promptRowShown,
                 allowUnguarded: allowUnguarded,
                 targetAvailable: targetIsCurrent
             ) {
@@ -1453,7 +1454,8 @@ extension TerminalController {
         guard let region = capturePromptInputRegion(surface: native, harness: harness) else { return false }
         let observation = PromptInputObservation.activeScreen(region, harness: harness)
         if case .deliver(let status) = SendInputGuard.decide(
-            state: observation.classification.state, allowUnguarded: allowUnguarded) {
+            state: observation.classification.state, promptRowShown: observation.classification.promptRowShown,
+            allowUnguarded: allowUnguarded) {
             result.setGuardStatus(status.rawValue)
             // C11H-298: the screen just read is the baseline the Return is judged against.
             var baseline = sendConfirmationFacts(panelID: resolved.panelId, record: terminal.hcLiveRecord)
@@ -1586,7 +1588,7 @@ extension TerminalController {
                 let expectation = SendSubmitConfirmation.expectation(wantsReturn: delivery.wantsReturn,
                     bodyIsEmpty: delivery.body.isEmpty, screen: false, isAgent: isAgent,
                     unguarded: allowUnguarded, baseline: baseline,
-                    localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body))
+                    localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body, harness: harness))
                 result.setConfirmation(expectation, baseline: baseline, harness: nil, agentOwned: isAgent)
                 let outcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn, source: .socket,
                     screenGuard: nil, waitSeconds: waitSeconds)
@@ -1598,10 +1600,12 @@ extension TerminalController {
         // C11-713: busy while a doorbell line is out and unsettled, before this send takes a place in line
         // (the check before any byte asks again).
         guard !MailboxDoorbellRing.isOpen(resolved.panelId) else { result.set(.refused(.queueFull)); return }
+        let localCommand = SendSubmitConfirmation.isLocalCommand(delivery.body,
+            harness: resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId))
         let screenGuard: HCInputGuard = { [self] receipt in
             hcSocketGuardAllows(receipt, terminal: terminal, allowUnguarded: allowUnguarded,
                                 wantsReturn: delivery.wantsReturn, bodyIsEmpty: delivery.body.isEmpty,
-                                localCommand: SendSubmitConfirmation.isLocalCommand(delivery.body),
+                                localCommand: localCommand,
                                 resolved: resolved, result: result)
         }
         var outcome: HCInputOutcome = await terminal.submitHCInput(delivery.body, submit: delivery.wantsReturn,

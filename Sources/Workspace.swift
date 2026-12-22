@@ -12752,9 +12752,9 @@ final class Workspace: Identifiable, ObservableObject {
     /// resize; Ghostty then reports an idle shell, whose terminal closes
     /// without asking.
     func liveAgentDrawsShellPrompt(panelId: UUID) -> Bool {
-        guard let terminal = panels[panelId] as? TerminalPanel, terminal.surface.hasLiveProcess() else { return false }
-        return Self.agentDrawsShellPrompt(
-            kind: surfaceActivityTerminalKind(panelId: panelId),
+        guard surfaceActivityTerminalKind(panelId: panelId) == "dsh",
+              let terminal = panels[panelId] as? TerminalPanel, terminal.surface.hasLiveProcess() else { return false }
+        return Self.agentHoldsShellPrompt(
             ownsTerminal: mailboxAgentOwnsTerminal(surfaceId: panelId),
             shellActivityState: panelShellActivityStates[panelId]
         )
@@ -12763,12 +12763,16 @@ final class Workspace: Identifiable, ObservableObject {
     /// The kernel's word that the agent is in the foreground settles it. Without
     /// it (no turn report has named the process yet), only the shell's own
     /// report of a prompt says the agent is gone.
-    nonisolated static func agentDrawsShellPrompt(
-        kind: String?,
+    nonisolated static func agentHoldsShellPrompt(
         ownsTerminal: Bool,
         shellActivityState: PanelShellActivityState?
     ) -> Bool {
-        kind == "dsh" && (ownsTerminal || shellActivityState != .promptIdle)
+        ownsTerminal || shellActivityState != .promptIdle
+    }
+
+    /// Whether a close Ghostty itself asks for (its close keybind) is confirmed first.
+    func ghosttyCloseNeedsConfirm(panelId: UUID, ghosttyNeedsConfirm: Bool) -> Bool {
+        ghosttyNeedsConfirm || liveAgentDrawsShellPrompt(panelId: panelId)
     }
 
     func updatePanelGitBranch(panelId: UUID, branch: String, isDirty: Bool) {

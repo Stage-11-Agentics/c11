@@ -28,14 +28,8 @@ struct DshStrategy: ConversationStrategy {
         }
         guard isValidDshSessionId(ref.id) else { return .skip(reason: "invalid id grammar") }
         if let refusal = conversationResumeCwdRefusal(ref.cwd) { return refusal }
-        var command = LaunchEnvironmentPrefix.inserting(
-            "C11_DSH_SESSION=\(conversationShellQuote(ref.id))",
-            into: withAutoApprove("dsh web --no-open --port 0")
-        )
-        // dsh takes its working folder from where it starts.
-        if let cwd = ref.cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !cwd.isEmpty, isValidClaudeSessionProjectDir(cwd) {
-            command = "cd \(conversationShellQuote(cwd)) && \(command)"
+        guard let command = dshResumeCommand(id: ref.id, cwd: ref.cwd) else {
+            return .skip(reason: "no usable cwd")
         }
         return .typeCommand(text: command, submitWithReturn: true)
     }

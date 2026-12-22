@@ -32,6 +32,9 @@ struct PromptInputClassification: Equatable, Sendable {
     let state: PromptInputState
     let draftLength: Int?
     var dialogKind: String? = nil
+    /// An `unknown` read of a panel whose cursor row is an agent's prompt all
+    /// the same. Only dsh sets it: its `›` is there only while its console is.
+    var promptRowShown = false
 
     static let unknown = Self(state: .unknown, draftLength: nil)
 
@@ -330,7 +333,10 @@ enum PromptInputClassifier {
         case .pi:
             return piComposer(lines, cursorIndex: cursorIndex) ?? unknown
         case .dsh:
-            return dshComposer(region, bytes: bytes) ?? unknown
+            return dshComposer(region, bytes: bytes) ?? Analysis(
+                classification: .init(state: .unknown, draftLength: nil,
+                                      promptRowShown: dshRowShown(region.rows[cursorIndex], region: region, bytes: bytes)),
+                composerText: nil)
         case .grok:
             if let unfocused = grokUnfocusedComposer(
                 lines,
@@ -376,6 +382,12 @@ enum PromptInputClassifier {
                 return unknown
             }
         }
+    }
+
+    /// `›` in the row's first column. Bounds were checked by `makeLines`.
+    private static func dshRowShown(_ row: PromptRegionRow, region: PromptRegionSnapshot, bytes: [UInt8]) -> Bool {
+        guard let first = region.cells[row.cellRange].first else { return false }
+        return Array(bytes[first.textOffset..<(first.textOffset + first.textLength)]) == Array("›".utf8)
     }
 
     /// The one-row prompt c11's bundled dsh plugin draws (`Resources/bin/dsh-c11.mjs`):

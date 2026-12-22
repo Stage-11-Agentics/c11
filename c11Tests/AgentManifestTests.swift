@@ -195,7 +195,7 @@ final class AgentAutoApproveCoverageTests: XCTestCase {
             kind: kind,
             id: id,
             placeholder: false,
-            cwd: nil,
+            cwd: kind == "dsh" ? "/tmp/work" : nil,  // dsh is never resumed without its folder
             capturedAt: Date(),
             capturedVia: .hook,
             state: .alive

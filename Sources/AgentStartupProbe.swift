@@ -160,6 +160,7 @@ enum AgentStartupProbe {
             return ["kimi", "kimi-cli"].contains(basename(entry))
                 || entry.hasSuffix("/kimi_cli/__main__.py")
         }
+        if kind == "dsh" { return executable == "node" && AgentDetector.isDshServer(arguments: process.arguments) }
         guard isJavaScript, !entry.hasPrefix("-") else { return false }
         switch kind {
         case "claude-code":
@@ -170,9 +171,6 @@ enum AgentStartupProbe {
             return entry.hasSuffix("/@earendil-works/pi/dist/cli.js")
         case "omp":
             return entry.hasSuffix("/@oh-my-pi/pi-coding-agent/dist/cli.js")
-        case "dsh":
-            // The package's entry file, or the installer's `dsh` symlink to it.
-            return entry.hasSuffix("/@deepseek-ai/dsh/lib/bin.js") || basename(entry) == "dsh"
         default:
             // Codex's JS entrypoint is a launcher; wait for its native child.
             // Unknown interpreter forms conservatively remain pending.

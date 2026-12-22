@@ -37,17 +37,30 @@ final class DshAgentTests: XCTestCase {
         XCTAssertFalse(pinned.warnings.isEmpty)
     }
 
-    /// Shell text in front of the program must stay in front of it, quoted
-    /// separators included.
-    func testAssignmentsLandInFrontOfTheLastProgram() {
-        for (command, expected) in [
-            ("dsh web", "X=1 dsh web"),
-            ("A='1 2' dsh web", "A='1 2' X=1 dsh web"),
-            ("cd '/a && b; c' && A=1 dsh web", "cd '/a && b; c' && A=1 X=1 dsh web"),
-            ("export M='it'\\''s; here'; dsh web", "export M='it'\\''s; here'; X=1 dsh web"),
-            ("nice dsh --flag=1", "X=1 nice dsh --flag=1"),
+    /// The value reaches dsh wherever dsh stands in the line (`^` below), and a
+    /// line with no one place for it has none.
+    func testAssignmentsLandInFrontOfDsh() {
+        for marked in [
+            "^dsh web", "A='1 2' ^dsh web", "cd '/a && b; c' && A=1 ^dsh web", "export M='it'\\''s; here'; ^dsh web",
+            "^dsh web || true", "^dsh web; true", "^dsh web;", "^dsh web & ", "^dsh web 2>&1 | tee /tmp/dsh",
+            "^dsh web # first; then dsh", "# don't; stop\n^dsh web", "A=$(x; y) ^dsh web", "A=\"$(x \")\"; dsh)\" ^dsh web",
+            "A=`x; dsh` ^dsh web", "(cd /src/dsh && ^dsh web)", "if true; then ^dsh web; fi", "cd /src/dsh; ^/opt/bin/dsh web",
+            "command -v dsh && ^dsh web", "cd /x; ^nice -n 5 dsh web", "cd /x; ^npx @deepseek-ai/dsh@0.3 web", "^my-dsh --flag=1",
         ] {
-            XCTAssertEqual(LaunchEnvironmentPrefix.inserting("X=1", into: command), expected)
+            let command = marked.replacingOccurrences(of: "^", with: "")
+            XCTAssertEqual(LaunchEnvironmentPrefix.inserting("X=1", into: command, program: "dsh"),
+                           marked.replacingOccurrences(of: "^", with: "X=1 "))
+        }
+        for command in ["dsh web; dsh web", "cd /src/dsh && ./start", "echo dsh; true", ""] {
+            XCTAssertNil(LaunchEnvironmentPrefix.inserting("X=1", into: command, program: "dsh"), command)
+        }
+    }
+
+    func testALaunchThatCannotCarryItsBriefIsRefused() throws {
+        XCTAssertEqual(try plan(command: "dsh web || true", promptFile: "/b.md").launchLine,
+                       "C11_AGENT_PROMPT='Read the file at /b.md. It is your brief.' dsh web || true")
+        XCTAssertThrowsError(try plan(command: "cd /src && ./start", promptFile: "/b.md")) {
+            XCTAssertEqual($0 as? AgentLaunchPlanError, .ambiguousProgram("dsh"))
         }
         let tab = DefaultAgentLaunchComposition.plan(agent: .dsh, bareCommand: "dsh web", cwd: "/w", promptFilePath: "/b.md")
         XCTAssertEqual(tab.launchLine, "cd '/w' && C11_AGENT_PROMPT='Read the file at /b.md. It is your brief.' dsh web")
@@ -72,7 +85,12 @@ final class DshAgentTests: XCTestCase {
             text: "cd '/tmp/work tree' && DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(Self.sessionID)' "
                 + "dsh web --no-open --port 0",
             submitWithReturn: true))
-        for refused in [ref(id: "019f0b94-be86-7000-bf88-d9b6dcae2616"), ref(id: Self.sessionID + "\n"),
+        // The folder is typed whatever it is called; with none, dsh would run
+        // without asking in whatever folder the shell is in.
+        XCTAssertEqual(dshResumeCommand(id: Self.sessionID, cwd: "/tmp/it's; here "),
+            "cd '/tmp/it'\\''s; here ' && DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(Self.sessionID)' "
+                + "dsh web --no-open --port 0")
+        for refused in [ref(cwd: nil), ref(cwd: ""), ref(cwd: "work"), ref(id: "019f0b94-be86-7000-bf88-d9b6dcae2616"), ref(id: Self.sessionID + "\n"),
                         ref(id: "session-x'; rm"), ref(cwd: "/tmp/a\u{1B}b"), ref(state: .unknown)] {
             guard case .skip = DshStrategy().resume(ref: refused) else {
                 XCTFail("typed a resume for \(refused.id) in \(refused.cwd ?? "nil")"); continue
@@ -95,9 +113,19 @@ final class DshAgentTests: XCTestCase {
     /// `dsh` is also a distributed shell: only the harness's node process counts.
     func testOnlyTheNodeHarnessIsDetected() {
         let package = "/opt/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"
-        XCTAssertEqual(AgentDetector.classify(comm: "node", args: "node \(package) web --no-open"), "dsh")
-        XCTAssertEqual(AgentDetector.classify(comm: "node", args: "node /opt/homebrew/bin/dsh web --port 0"), "dsh")
-        XCTAssertNotEqual(AgentDetector.classify(comm: "dsh", args: "dsh -a uptime"), "dsh")
+        for args in ["\(package) web --no-open", "/opt/homebrew/bin/dsh web --port 0", "/opt/homebrew/bin/dsh --profile web",
+                     "/opt/homebrew/bin/dsh --profile=web", "--import /x/guard.mjs --no-warnings \(package) web",
+                     "/src/claude-code/codex/bin/dsh web"] {
+            XCTAssertEqual(AgentDetector.classify(comm: "node", args: "node " + args), "dsh", args)
+        }
+        XCTAssertEqual(AgentDetector.classify(comm: "/Users/x/claude/", args: "/Users/x/claude/bin/node \(package) web"), "dsh")
+        for args in ["/opt/bin/npm install -g @deepseek-ai/dsh", "build.js /src/dsh web", "\(package) headless", "\(package) plugin web",
+                     "/opt/homebrew/bin/dsh", "/opt/homebrew/bin/dsh --profile acp web", "-e 1 /opt/homebrew/bin/dsh web",
+                     "/src/@deepseek-ai/dsh/build.js web"] {
+            XCTAssertEqual(AgentDetector.classify(comm: "node", args: "node " + args), "unknown", args)
+        }
+        XCTAssertEqual(AgentDetector.classify(comm: "dsh", args: "dsh web"), "unknown", "the distributed shell")
+        XCTAssertEqual(AgentDetector.classify(comm: "node", args: "node /opt/bin/codex /src/dsh web"), "codex")
 
         func started(_ executable: String, _ arguments: [String]) -> Bool {
             let process = AgentStartupProbe.ProcessSnapshot(pid: 42, processGroup: 42, executablePath: executable,
@@ -107,6 +135,8 @@ final class DshAgentTests: XCTestCase {
         }
         XCTAssertTrue(started("/opt/homebrew/bin/node", ["node", package, "web"]))
         XCTAssertTrue(started("/opt/homebrew/bin/node", ["node", "/opt/homebrew/bin/dsh", "web"]))
+        XCTAssertTrue(started("/opt/homebrew/bin/node", ["node", "--import", "/x/guard.mjs", package, "web"]))
+        XCTAssertFalse(started("/opt/homebrew/bin/node", ["node", package, "headless"]))
         XCTAssertFalse(started("/usr/local/bin/dsh", ["dsh", "web"]))
         XCTAssertFalse(started("/opt/homebrew/bin/node", ["node", "/srv/app.js", "/opt/homebrew/bin/dsh"]))
     }
@@ -186,6 +216,35 @@ final class DshAgentTests: XCTestCase {
         XCTAssertEqual(state(screen(["$ "], cols: 20, cursorX: 2)), .unknown, "a shell prompt")
     }
 
+    /// A prompt that is there and cannot be read may hold a draft, so nothing is
+    /// typed into it. With the console off there is no such row.
+    func testASendIsRefusedAtAPromptThatCannotBeRead() {
+        func decision(_ region: PromptRegionSnapshot, harness: String = "dsh", unguarded: Bool = false) -> SendInputGuardDecision {
+            let read = PromptInputClassifier.classify(region, harness: harness)
+            var typed = false
+            let decision = SendInputGuard.perform(state: read.state, promptRowShown: read.promptRowShown,
+                                                  allowUnguarded: unguarded) { typed = true }
+            if case .deliver = decision { XCTAssertTrue(typed) } else { XCTAssertFalse(typed) }
+            return decision
+        }
+        let unread = screen(["› half", "output"], cols: 20, cursorX: 6)
+        XCTAssertEqual(decision(unread), .refuse(reason: "unknown_prompt"))
+        XCTAssertEqual(decision(screen(["› x"], cols: 20, cursorX: 3, wrapped: true)), .refuse(reason: "unknown_prompt"))
+        XCTAssertEqual(decision(unread, unguarded: true), .deliver(.overridden))
+        XCTAssertEqual(decision(screen(["› "], cols: 20, cursorX: 2)), .deliver(.checked))
+        XCTAssertEqual(decision(screen(["› 1", "listening on 4000", ""], cols: 20, cursorX: 0, cursorRow: 2)), .deliver(.unknown))
+        XCTAssertEqual(decision(screen(["listening"], cols: 20, cursorX: 9)), .deliver(.unknown))
+    }
+
+    func testOnlyTheConsolesOwnCommandsStartNoTurn() {
+        for line in ["/cancel", " /url\n"] { XCTAssertTrue(SendSubmitConfirmation.isLocalCommand(line, harness: "dsh"), line) }
+        for line in ["/clear", "/url now", "!ls", "!", "go"] {
+            XCTAssertFalse(SendSubmitConfirmation.isLocalCommand(line, harness: "dsh"), line)
+        }
+        XCTAssertTrue(SendSubmitConfirmation.isLocalCommand("/clear", harness: "codex"))
+        XCTAssertFalse(SendSubmitConfirmation.isLocalCommand("/tmp/url is a file", harness: "codex"))
+    }
+
     /// A long line still being pasted is not yet the line, and not an edit.
     func testClippedDraftThatIsStillLandingIsNotVisibleYet() {
         func compare(_ composer: String) -> FeedAnswerComposerCheck {
@@ -256,6 +315,62 @@ final class DshAgentTests: XCTestCase {
         }
     }
 
+    /// A dsh that dies with a question open leaves the wait to the one that
+    /// reopens the session, whether or not anything reported the end.
+    func testAWaitEndsWithTheDshThatAsked() throws {
+        var sequence: Int64 = 0
+        var state: JournalSnapshot?
+        func send(_ kind: String, _ native: String, _ extra: [String: Any] = [:]) throws {
+            sequence += 1
+            state = JournalTestData.fold(state, try report(kind, native, extra), seq: sequence).snapshot
+        }
+        func ask(_ id: String) throws { try send("agent.question.requested", "question.asked", ["request_id": id]) }
+        func settle(_ id: String, _ how: String = "resumed") throws {
+            try send("agent.attention.resolved", "question.replied", ["request_id": id, "resolution": how])
+        }
+        func created() throws { try send("agent.session.started", "session.created") }
+        func started() throws { try send("agent.turn.started", "turn.started") }
+
+        // Killed with nothing to report it: the plugin also sends session.created
+        // when it is reloaded mid-question, so only a new turn ends the wait.
+        try created(); try started(); try ask("r1")
+        try created()
+        XCTAssertEqual(state?.phase, .blocked)
+        XCTAssertEqual(state?.requestID, "r1")
+        try started()
+        XCTAssertEqual(state?.phase, .working)
+        XCTAssertNil(state?.requestID)
+        try settle("r1", "unknown")
+        XCTAssertEqual(state?.phase, .working, "a late answer to the old question")
+
+        // Reported: the row is offline until the session is opened again.
+        try ask("r2")
+        try send("agent.session.ended", "session.ended")
+        XCTAssertEqual(state?.connection, .disconnected)
+        XCTAssertNotNil(state?.sessionEndedAtMs)
+        try created()
+        XCTAssertEqual(state?.connection, .live)
+        XCTAssertEqual(state?.confirmation, .confirmed)
+        XCTAssertEqual(state?.phase, .unknown)
+        XCTAssertNil(state?.requestID)
+        XCTAssertNil(state?.sessionEndedAtMs)
+        try started()
+        XCTAssertEqual(state?.phase, .working)
+
+        // Two requests open at once, settled in either order; the plugin asks
+        // again for the one that is left.
+        for (first, second) in [("r3", "r4"), ("r4", "r3")] {
+            for how in ["resumed", "unknown"] {
+                try ask("r3"); try ask("r4")
+                try settle(first, how); try ask(second)
+                XCTAssertEqual(state?.phase, .blocked)
+                XCTAssertEqual(state?.requestID, second)
+                try settle(second)
+                XCTAssertEqual(state?.phase, .working)
+            }
+        }
+    }
+
     /// The journal and `agent-hook` both report each edge. The second word on
     /// one edge neither opens another idle period nor leaves the panel working.
     func testBothReportsOfOneEdgeCountOnce() {
@@ -289,15 +404,35 @@ final class DshAgentTests: XCTestCase {
 
     // MARK: Closing
 
-    /// Ghostty takes dsh's prompt row for an idle shell, so c11 asks on its own evidence.
-    func testLiveDshAsksBeforeClosing() {
-        func asks(_ kind: String?, owns: Bool, _ shell: Workspace.PanelShellActivityState?) -> Bool {
-            Workspace.agentDrawsShellPrompt(kind: kind, ownsTerminal: owns, shellActivityState: shell)
+    /// Ghostty takes dsh's prompt row for an idle shell, so c11 asks on its own
+    /// evidence, on c11's close and on Ghostty's.
+    @MainActor
+    func testLiveDshAsksBeforeClosing() throws {
+        let workspace = Workspace()
+        let panel = try XCTUnwrap(workspace.focusedPanelId)
+        let surface = try XCTUnwrap(workspace.terminalPanel(for: panel)).surface
+        surface.useExecShellForTesting()
+        surface.hasLiveProcessOverrideForTesting = true
+        func declare(_ kind: String) throws {
+            _ = try PanelMetadataStore.shared.setMetadata(workspaceId: workspace.id, surfaceId: panel,
+                partial: ["terminal_type": kind], mode: .merge, source: .explicit)
         }
-        XCTAssertTrue(asks("dsh", owns: true, .promptIdle), "the kernel outranks a stale shell report")
-        XCTAssertTrue(asks("dsh", owns: false, nil), "started with no shell integration, nothing reported yet")
-        XCTAssertFalse(asks("dsh", owns: false, .promptIdle), "dsh ended; the shell is back")
-        XCTAssertFalse(asks("shell", owns: false, nil))
-        XCTAssertFalse(asks("codex", owns: true, .promptIdle), "other agents keep Ghostty's answer")
+        func asks() -> [Bool] {
+            [workspace.panelNeedsConfirmClose(panelId: panel, fallbackNeedsConfirmClose: false),
+             workspace.ghosttyCloseNeedsConfirm(panelId: panel, ghosttyNeedsConfirm: false)]
+        }
+        try declare("codex")
+        XCTAssertEqual(asks(), [false, false], "other agents keep Ghostty's answer")
+        XCTAssertTrue(workspace.ghosttyCloseNeedsConfirm(panelId: panel, ghosttyNeedsConfirm: true))
+        try declare("dsh")
+        XCTAssertEqual(asks(), [true, true])
+        workspace.updatePanelShellActivityState(panelId: panel, state: .promptIdle)
+        XCTAssertEqual(asks(), [false, false], "dsh ended; the shell is back")
+        workspace.updatePanelShellActivityState(panelId: panel, state: .unknown)
+        surface.hasLiveProcessOverrideForTesting = false
+        XCTAssertEqual(asks(), [false, false], "nothing runs there")
+
+        XCTAssertTrue(Workspace.agentHoldsShellPrompt(ownsTerminal: true, shellActivityState: .promptIdle),
+                      "the kernel outranks a stale shell report")
     }
 }

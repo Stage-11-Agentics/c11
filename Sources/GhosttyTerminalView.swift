@@ -1330,7 +1330,7 @@ class GhosttyApp {
                    let manager = app.workspaceManagerFor(workspaceId: callbackWorkspaceId) ?? app.workspaceManager,
                    let workspace = manager.workspaces.first(where: { $0.id == callbackWorkspaceId }),
                    workspace.panels[callbackSurfaceId] != nil {
-                    if needsConfirmClose || workspace.liveAgentDrawsShellPrompt(panelId: callbackSurfaceId) {
+                    if workspace.ghosttyCloseNeedsConfirm(panelId: callbackSurfaceId, ghosttyNeedsConfirm: needsConfirmClose) {
                         manager.closeRuntimeSurfaceWithConfirmation(
                             workspaceId: callbackWorkspaceId,
                             surfaceId: callbackSurfaceId
@@ -3797,6 +3797,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
     private var lastFocusState: Bool?
 #if DEBUG
     private var needsConfirmCloseOverrideForTesting: Bool?
+    var hasLiveProcessOverrideForTesting: Bool?
 
     /// Test-only accessor that concatenates `pendingTextQueue` into a single
     /// string. Used by the Phase 1 snapshot round-trip acceptance fixture
@@ -5243,6 +5244,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
     /// Process liveness does not inspect prompt state or acquire the renderer lock.
     /// Cold and closed terminals deliberately cannot supply replayable scrollback.
     func hasLiveProcess() -> Bool {
+#if DEBUG
+        if let hasLiveProcessOverrideForTesting { return hasLiveProcessOverrideForTesting }
+#endif
         guard portalLifecycleState == .live, let surface else { return false }
         return !ghostty_surface_process_exited(surface)
     }

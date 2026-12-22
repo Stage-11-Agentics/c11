@@ -5548,6 +5548,53 @@
         }
       }
     },
+    "agentLaunch.ambiguousProgram": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not started: its launch command must run the agent exactly once, so c11 knows where the model and prompt go. Change it under Edit Launch Agents."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "起動しませんでした。モデルとプロンプトの渡し先を c11 が判断できるように、起動コマンドではエージェントを 1 回だけ実行する必要があります。「エージェント起動設定を編集」で変更してください。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не запущено: команда запуску має запускати агента рівно один раз, щоб c11 знав, куди передати модель і промпт. Змініть її в «Редагувати агентів запуску»."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시작하지 않았습니다. c11이 모델과 프롬프트를 전달할 위치를 알 수 있도록 실행 명령은 에이전트를 정확히 한 번만 실행해야 합니다. '에이전트 실행 설정 편집'에서 변경하세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未启动：启动命令必须恰好运行该智能体一次，c11 才知道把模型和提示词传到哪里。请在“编辑智能体启动项”中修改。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未啟動：啟動指令必須剛好執行該代理程式一次，c11 才知道要把模型和提示傳到哪裡。請在「編輯代理程式啟動設定」中修改。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не запущено: команда запуска должна запускать агента ровно один раз, чтобы c11 знал, куда передать модель и промпт. Измените её в разделе «Редактировать настройки запуска агентов»."
+          }
+        }
+      }
+    },
     "agentLaunch.promptStagingFailed": {
       "extractionState": "manual",
       "localizations": {

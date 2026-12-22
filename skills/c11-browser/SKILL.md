@@ -49,7 +49,7 @@ Notes:
 
 ## A page only the operator may use
 
-`c11 browser open --operator-only --url-stdin` opens a page for the operator that no agent can read or drive: every browser command that reads or acts on it, yours included, answers `operator_only`; listings and `url` still show its bare address and title, and the panel can still be moved, renamed or closed. Use it when the page holds the operator's own controls or its address holds a sign-in token. The URL goes in on standard input, never as an argument, and c11 shows, saves and logs it without its query.
+`c11 browser open --operator-only --url-stdin` opens a page only the operator uses: every browser command that reads or acts on it, yours included, answers `operator_only`; listings and `url` still show its bare address and title, and the panel can still be moved, renamed or closed. Use it when the page holds the operator's own controls or its address holds a sign-in token. The URL goes in on standard input, never as an argument, and c11 shows, saves and logs it without its query.
 
 ```bash
 printf '%s' "$SIGN_IN_URL" | c11 --json browser open --operator-only --url-stdin

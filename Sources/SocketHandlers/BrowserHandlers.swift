@@ -1473,8 +1473,9 @@ extension TerminalController {
                 return .ok(operatorOnlyPayload(open.panel, workspace: open.workspace, manager: open.manager))
             }
             if v2Bool(params, "if_open") == true { return .ok(["opened": "none"]) }
-            OperatorOnlyBrowser.removeStrayStores()
-            operatorOnly = OperatorOnlyBrowser(owner: owner, origin: address.origin)
+            let identity = OperatorOnlyBrowser(owner: owner, origin: address.origin)
+            OperatorOnlyBrowser.removeStrayStores(opening: identity)
+            operatorOnly = identity
         }
         let url = privateURL == nil ? v2String(params, "url").flatMap { URL(string: $0) } : nil
         let respectExternalOpenRules = v2Bool(params, "respect_external_open_rules") ?? false

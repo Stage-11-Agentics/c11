@@ -50,15 +50,21 @@ struct OperatorOnlyBrowser: Codable, Hashable, Sendable {
     @MainActor private static func remove(_ identifier: UUID) {
         guard !stores.keys.contains(where: { $0.storeIdentifier == identifier }) else { return }
         WKWebsiteDataStore.remove(forIdentifier: identifier) { error in
-            guard error == nil else { return } // still in use; the next open tries again
-            DispatchQueue.main.async { MainActor.assumeIsolated { record { $0.remove(identifier.uuidString) } } }
+            guard error == nil else { return } // still in use; a later open tries again
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard !stores.keys.contains(where: { $0.storeIdentifier == identifier }) else { return }
+                    record { $0.remove(identifier.uuidString) }
+                }
+            }
         }
     }
 
-    /// Removes the stores no panel uses. Run when a page is opened, by when a
-    /// launch has restored its panels.
-    @MainActor static func removeStrayStores() {
-        (UserDefaults.standard.stringArray(forKey: recordKey) ?? []).compactMap(UUID.init).forEach(remove)
+    /// Removes the stores no panel uses, but not that of the page about to
+    /// open. Run when a page is opened, by when a launch has restored its panels.
+    @MainActor static func removeStrayStores(opening next: OperatorOnlyBrowser) {
+        (UserDefaults.standard.stringArray(forKey: recordKey) ?? []).compactMap(UUID.init)
+            .filter { $0 != next.storeIdentifier }.forEach(remove)
     }
 
     /// The panel is closed, or signs in to another server now.
@@ -122,8 +128,10 @@ final class OperatorOnlyBrowsers: @unchecked Sendable {
 
     @MainActor static func close(_ panel: UUID) {
         guard let place = AppDelegate.shared?.workspaceContainingPanel(panelId: panel) else { return }
-        // Closing a workspace's last panel would leave a new shell in its place.
-        if place.workspace.panels.count == 1, place.workspaceManager.workspaces.count > 1 {
+        // Closing a workspace's last panel leaves a new shell in its place. Close the workspace
+        // instead, unless that would move the operator to another one or drop one they pinned.
+        if place.workspace.panels.count == 1, place.workspaceManager.workspaces.count > 1,
+           place.workspaceManager.selectedWorkspaceId != place.workspace.id, !place.workspace.isPinned {
             place.workspaceManager.closeWorkspace(place.workspace)
         } else {
             _ = place.workspace.closePanel(panel, force: true)

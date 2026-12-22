@@ -148,6 +148,14 @@ final class OperatorOnlyBrowserTests: XCTestCase {
         }
         XCTAssertEqual(home.requests.first { $0.path == "/own.png" }?.cookie, "sid=home", "its own server is not blocked")
         XCTAssertTrue(home.paths.contains("/own-socket"))
+        // What the operator types or downloads from another server gets a panel of its own.
+        var elsewhere: [URL] = []
+        panel.newPanelOpenedForTesting = { url, _ in elsewhere.append(url) }
+        let other = try XCTUnwrap(URL(string: "\(to)/typed"))
+        panel.navigate(to: other, recordTypedNavigation: true)
+        XCTAssertTrue(panel.opensDownloadElsewhere(other))
+        XCTAssertFalse(panel.opensDownloadElsewhere(try XCTUnwrap(URL(string: "\(home.origin)/file"))))
+        XCTAssertEqual(elsewhere, [other, other])
         _ = try? await panel.webView.evaluateJavaScript("location.href = '\(to)/page'; 1")
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(thief.paths, ["/bounce"], "only the request to another host name, which has no sign-in")
@@ -174,18 +182,20 @@ final class OperatorOnlyBrowserTests: XCTestCase {
 
     // A crash, or a session that was not restored, leaves a store that still holds a sign-in.
     func testAStoreNoPanelUsesIsRemoved() async throws {
-        let (stray, live) = (UUID(), identity())
+        let (stray, live, next) = (UUID(), identity(), identity())
         autoreleasepool { _ = WKWebsiteDataStore(forIdentifier: stray) }
         _ = live.dataStore
         defer { live.discardStore() }
         let recorded = { Set(UserDefaults.standard.stringArray(forKey: OperatorOnlyBrowser.recordKey) ?? []) }
         XCTAssertTrue(recorded().contains(live.storeIdentifier.uuidString))
-        UserDefaults.standard.set(Array(recorded().union([stray.uuidString])), forKey: OperatorOnlyBrowser.recordKey)
+        UserDefaults.standard.set(Array(recorded().union([stray, next.storeIdentifier].map(\.uuidString))), forKey: OperatorOnlyBrowser.recordKey)
         for _ in 0..<100 where recorded().contains(stray.uuidString) {
-            OperatorOnlyBrowser.removeStrayStores()
+            OperatorOnlyBrowser.removeStrayStores(opening: next)
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         XCTAssertFalse(recorded().contains(stray.uuidString))
+        XCTAssertTrue(recorded().contains(next.storeIdentifier.uuidString), "the page about to open keeps its own")
+        next.discardStore()
         XCTAssertTrue(recorded().contains(live.storeIdentifier.uuidString))
     }
 

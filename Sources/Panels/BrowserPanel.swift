@@ -3459,6 +3459,7 @@ final class BrowserPanel: Panel, ObservableObject {
         uiDelegate?.dialogGate = dialogGate
         webView.navigationDelegate = navigationDelegate
         webView.contextMenuDownloadDelegate = downloadDelegate
+        webView.opensDownloadElsewhere = { [weak self] in self?.opensDownloadElsewhere($0) ?? false }
         webView.uiDelegate = uiDelegate
         setupObservers(for: webView)
         // C11-25: refresh the cached WebContent pid for the metrics sampler
@@ -3677,8 +3678,7 @@ final class BrowserPanel: Panel, ObservableObject {
             self?.openLinkInNewPanel(url: url)
         }
         navDelegate.leavesOperatorOnlyServer = { [weak self] url in
-            guard let origin = self?.operatorOnly?.origin, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
-            return BrowserPrivateURL.origin(of: url) != origin
+            self?.leavesOperatorOnlyServer(url) ?? false
         }
         navDelegate.shouldBlockInsecureHTTPNavigation = { [weak self] url in
             self?.shouldBlockInsecureHTTPNavigation(to: url) ?? false
@@ -3967,7 +3967,12 @@ final class BrowserPanel: Panel, ObservableObject {
         guard let operatorOnly, operatorOnlyBlockWebViewID != webViewInstanceID else { return }
         let targetID = webViewInstanceID
         OperatorOnlyHostBlock.install(origin: operatorOnly.origin, into: webView.configuration.userContentController) { [weak self] ok in
-            guard ok, let self, self.webViewInstanceID == targetID else { return }
+            guard let self, self.webViewInstanceID == targetID else { return }
+            guard ok else {
+                self.showPageGuardNotice(String(localized: "browser.operatorOnly.blockFailed",
+                    defaultValue: "c11 could not keep this page's sign-in to its own server, so it did not load the page. Open it again to retry."), self.webView)
+                return
+            }
             self.operatorOnlyBlockWebViewID = targetID
             self.resumeHeldNavigationIfNeeded()
         }
@@ -5038,6 +5043,11 @@ final class BrowserPanel: Panel, ObservableObject {
             (webView as? CmuxWebView)?.panelLinkActivation?.showNotice(.activation)
             return record(disposition: .internalLinkRefused)
         }
+        // C11-754: another address the operator types here gets a panel of its own.
+        if leavesOperatorOnlyServer(url) {
+            openLinkInNewPanel(url: url, fromOperatorMenu: true)
+            return record(disposition: .proceeded)
+        }
         // C11H-228: a viewer's own loads (a show, a restore) never hand a
         // URL to another app; only the page-side gate, behind an operator
         // click, can.
@@ -5100,6 +5110,12 @@ final class BrowserPanel: Panel, ObservableObject {
     /// The address of `url` as this panel shows, saves and logs it.
     private func shownURL(for url: URL?) -> URL? {
         withholdingSecret(Self.remoteProxyDisplayURL(for: url))
+    }
+
+    /// C11-754: whether this is an operator-only page and `url` is on another server.
+    func leavesOperatorOnlyServer(_ url: URL) -> Bool {
+        guard let operatorOnly, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        return BrowserPrivateURL.origin(of: url) != operatorOnly.origin
     }
 
     /// C11-754: loads an address that holds a secret, with values for the
@@ -5826,6 +5842,14 @@ extension BrowserPanel {
     /// Panel; a page's own links reach the app-link gate before this.
     /// `takesFocus` nil means: only when the operator chose it from the menu
     /// or this panel's page holds keyboard focus now (C11-725).
+    /// C11-754: WebKit applies no content rule to a context-menu download, which would carry an
+    /// operator-only page's sign-in to another port. Such a link opens in an ordinary panel instead.
+    func opensDownloadElsewhere(_ url: URL) -> Bool {
+        guard leavesOperatorOnlyServer(url) else { return false }
+        openLinkInNewPanel(url: url, fromOperatorMenu: true)
+        return true
+    }
+
     func openLinkInNewPanel(url: URL, bypassInsecureHTTPHostOnce: String? = nil, fromOperatorMenu: Bool = false,
                             takesFocus: Bool? = nil) {
 #if DEBUG

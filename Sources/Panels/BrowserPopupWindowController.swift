@@ -230,6 +230,7 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         webView.uiDelegate = uiDel
         webView.navigationDelegate = navDel
         webView.contextMenuDownloadDelegate = dlDel
+        webView.opensDownloadElsewhere = { [weak openerPanel] in openerPanel?.opensDownloadElsewhere($0) ?? false }
 
         // Context menu "Open Link in New Tab" → open in opener's workspace,
         // not as a nested popup. Falls back to system browser if opener is gone.

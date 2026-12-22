@@ -132963,6 +132963,53 @@
         }
       }
     },
+    "browser.operatorOnly.blockFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not keep this page's sign-in to its own server, so it did not load the page. Open it again to retry."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はこのページのサインイン情報の送信先をそのサーバーだけに制限できなかったため、ページを読み込みませんでした。もう一度開いて再試行してください。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося обмежити передавання даних входу цієї сторінки лише її власним сервером, тому сторінку не завантажено. Відкрийте її ще раз, щоб повторити спробу."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11이 이 페이지의 로그인 정보를 해당 서버에만 전송되도록 제한하지 못해 페이지를 불러오지 않았습니다. 다시 시도하려면 다시 여세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法将此页面的登录信息限定为只发送给它自己的服务器，因此未加载该页面。请重新打开以重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法將此頁面的登入資訊限定為只傳送給它自己的伺服器，因此未載入該頁面。請重新開啟以重試。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось ограничить передачу данных входа этой страницы только её собственным сервером, поэтому страница не загружена. Откройте её снова, чтобы повторить попытку."
+          }
+        }
+      }
+    },
     "browser.operatorOnly.needsStdin": {
       "extractionState": "manual",
       "localizations": {

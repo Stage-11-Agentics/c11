@@ -198,9 +198,9 @@ class Lifecycle:
 
 # ---------------------------------------------------------------- the checks, in the order they run
 
-@check("the staged dsh starts at all, and is the release under test")
+@check("the staged dsh starts at all, and is the release under test", 60)
 def version():
-    out = subprocess.run(["/usr/local/bin/dsh", "--version"], capture_output=True, text=True, timeout=60)
+    out = subprocess.run(["/usr/local/bin/dsh", "--version"], capture_output=True, text=True, timeout=50)
     said = (out.stdout + out.stderr).strip()
     expect("dsh --version answers", out.returncode == 0 and said, said[-300:])
     expect("it is the release under test", os.environ.get("DSH_EXPECTED", "") in said, said[:80])
@@ -242,16 +242,48 @@ def send():
     expect("nothing was sent", "must-not-arrive" not in screen(panel))
 
 
-@check("mail waits for a half-typed line, then wakes the agent, which reads it")
-def mail():
-    panel, name = dsh_panel("mail"), f"dsh-{time.time_ns()}"
+def mailed(panel, body):
+    """Sends `body` to the panel from another one; returns a function giving that mail's rings: (route, native failure)."""
+    name = f"dsh-{time.time_ns()}"
     c("set-metadata", "--panel", panel, "--key", "mailbox.address", "--value", name, "--type", "string")
+
+    def rows():
+        found = []
+        for log in glob.glob(HOME + "/Library/Application Support/c11*/**/_dispatch.log", recursive=True):
+            with open(log, errors="replace") as f:
+                found += [json.loads(line) for line in f if '"event":"doorbell' in line.replace(" ", "")]
+        return found
+
+    before = len(rows())
+    shell(f"c11 mailbox send --to {name} --body '{body}'")
+    return lambda: [(r.get("route"), r.get("native_failure") or r.get("reason")) for r in rows()[before:]]
+
+
+@check("mail reaches an idle agent as a message of its own, once, and a half-typed line stays")
+def native_mail():
+    panel = dsh_panel("native")
     c("send", "--panel", panel, "--no-submit", "half a draft")
-    shell(f"c11 mailbox send --to {name} --body 'MAIL-BODY-42'")
+    rings = mailed(panel, "MAIL-BODY-41")
+    wait("the mail", lambda: "MAIL-BODY-41" in screen(panel, 200), 30)
+    time.sleep(4)
+    expect("it came over the native route, once", rings() and [r[0] for r in rings()] == ["dsh_plugin"], rings())
+    expect("the draft is still there", last_line(panel) == "› half a draft", last_line(panel))
+
+
+@check("with native mail off, mail waits for a half-typed line, then wakes the agent, which reads it")
+def typed_mail():
+    panel = shell(f"cd {WORK} && C11_DSH_NATIVE_MAIL_DISABLED=1 DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0")
+    ready(panel, 40)
+    c("send", "--panel", panel, "MOCK:SAY ready")
+    replied(panel, "ready")
+    ready(panel)
+    c("send", "--panel", panel, "--no-submit", "half a draft")
+    rings = mailed(panel, "MAIL-BODY-42")
     time.sleep(4)
     expect("the draft is left alone", last_line(panel) == "› half a draft" and "MAIL-BODY-42" not in screen(panel))
     c("send-key", "--panel", panel, "ctrl+u")
-    wait("the mail", lambda: "MAIL-BODY-42" in screen(panel), 45)
+    wait("the mail", lambda: "MAIL-BODY-42" in screen(panel, 200), 45)
+    expect("nothing went over the native route", "dsh_plugin" not in [r[0] for r in rings()], rings())
 
 
 @check("dsh outlives a c11 quit, and takes a prompt in the reopened app", 150)

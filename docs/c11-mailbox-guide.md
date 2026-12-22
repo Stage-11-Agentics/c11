@@ -360,8 +360,8 @@ The initial success returns
 `subscription_id`; subsequent JSONL frames are `{type:"deliver", delivery_id,
 text}` from c11 and `{type:"accepted"|"rejected", delivery_id}` from the consumer.
 Only positive in-harness acceptance may produce `accepted`. Pi uses
-`route:"pi_extension"`, omp `route:"omp_extension"`, Claude `route:"claude_inbox"`
-and OpenCode `route:"opencode_plugin"`, all with `can_queue:false` (idle-only); `codex_queue` remains reserved. Authentication follows the existing socket
+`route:"pi_extension"`, omp `route:"omp_extension"`, Claude `route:"claude_inbox"`,
+OpenCode `route:"opencode_plugin"` and dsh `route:"dsh_plugin"`, all with `can_queue:false` (idle-only); `codex_queue` remains reserved. Authentication follows the existing socket
 policy, and IO runs off the main thread. Established idle streams do not poll.
 Claude may also send `claude_session_id`, its provider session UUID, distinct
 from the listener's `session_id`. After the offline journal drain, the server
@@ -377,7 +377,7 @@ with both `retryable` and `pre_dispatch` set, which retry. A new
 harness session can try again after other refusals. Unexpected connection loss
 still retries with bounded backoff.
 
-`_dispatch.log` names `route:"pi_extension"`, `route:"omp_extension"`, `route:"claude_inbox"`, `route:"opencode_plugin"` or `route:"typed"` on each ring.
+`_dispatch.log` names `route:"pi_extension"`, `route:"omp_extension"`, `route:"claude_inbox"`, `route:"opencode_plugin"`, `route:"dsh_plugin"` or `route:"typed"` on each ring.
 After a native failure, the typed entry also names `native_route` and
 `native_failure` (`native_timeout`, `native_rejected`, `native_disconnected`,
 `native_replaced`, `native_unavailable` or `native_write_failed`; the Claude
@@ -403,6 +403,32 @@ the OpenRouter key, from `C11_SANDBOX_OPENROUTER_KEY` in the caller's environmen
 written in the guest as a mode 600 `auth.json`; set it again for `verify-clean`).
 `scripts/check-live-native-mail.py <run-id> --kind pi` then runs one real-model
 smoke of the native route with an unsent draft in the composer.
+
+### dsh native delivery
+
+The plugin that the bundled `dsh` wrapper loads (`dsh-c11.mjs`) registers
+`route:"dsh_plugin", can_queue:false` once its session is bound. At idle the
+invitation goes in as a queued prompt, so a draft in the panel's prompt is not
+touched. The plugin answers `accepted` only when the session claims that prompt
+(dsh's `agent/inbox/claimed` event, matched by the prompt's own request id).
+
+- **Busy** (a running turn, a wait, a line being sent, or anything already in
+  the session's queue): refused before anything is queued.
+- **Read too late** (dsh was too busy to look, or opening the session took too
+  long): refused before anything is queued. c11 stamps each frame with
+  `sent_at_ms`, and the 1.5 seconds count from there.
+- **Not claimed within 1.5 seconds:** the plugin removes the prompt from the
+  session's queue and then refuses, inside c11's two-second bound. A prompt dsh
+  admits only later is removed when it arrives.
+- **The plugin stops or restarts** (dsh reloads it when a settings file
+  changes): it takes back an unclaimed prompt and closes the stream; the new
+  instance registers again. Coverage is kept, since the process is the same.
+
+After a refusal or a lost stream the typed doorbell takes over with its usual
+checks. When the outcome is unknown the answer is no, so the agent may see the
+invitation twice; the mail itself is claimed once, by `recv --ack`.
+`C11_DSH_NATIVE_MAIL_DISABLED=1` keeps dsh on the typed route. A dsh on another
+machine always uses it, because the stream does not cross the relay.
 
 ### omp native delivery
 

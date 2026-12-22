@@ -700,7 +700,7 @@ extension CLIResolutionTestCase {
         ["get-metadata", "--panel", "panel:1", "--key=title"], ["clear-metadata", "--panel", "panel:1", "--key=title"],
         ["clear-workspace-metadata", "--key=description"], ["config", "stats", "--window=7d"], ["config", "stats", "--by=harness"],
         ["skill", "status", "--tool=claude"],
-        ["usage", "--since=1d", "--state-root=/nonexistent-c11-334", "--claude-root=/nonexistent-c11-334", "--codex-root=/nonexistent-c11-334"],
+        ["usage", "--since=1d", "--state-root=/nonexistent-c11-334", "--claude-root=/nonexistent-c11-334", "--codex-root=/nonexistent-c11-334", "--dsh-root=/nonexistent-c11-334"],
         ["conversation", "claim", "--panel", "panel:1", "--kind", "claude-code", "--id", "abc"],
         ["conversation", "tombstone", "--tab", "panel:1", "--kind", "claude-code", "--id", "abc"],
         ["feed", "--tab", "panel:1", "open"], ["browser", "panel:1", "scrollintoview", "--selector", "#x"],
@@ -1611,9 +1611,9 @@ extension CLIResolutionSnapshotTests {
 
         for command in [
             ["usage", "--journal", state.appendingPathComponent("journal.sqlite3").path,
-             "--state-root", state.path, "--claude-root", claude.path, "--codex-root", codex.path,
+             "--state-root", state.path, "--claude-root", claude.path, "--codex-root", codex.path, "--dsh-root", state.path + "/no-dsh",
              "--since", "all", "--utc", "--json"],
-            ["report", "--state-root", state.path, "--claude-root", claude.path, "--codex-root", codex.path,
+            ["report", "--state-root", state.path, "--claude-root", claude.path, "--codex-root", codex.path, "--dsh-root", state.path + "/no-dsh",
              "--instance", "test-instance", "--by", "panel", "--format", "json"],
         ] {
             guard let result = runCLI(command) else { return }
@@ -2071,7 +2071,7 @@ extension CLIResolutionSnapshotTests {
             "CFFIXED_USER_HOME": home.path,
             "C11_ACTIVITY_HISTORY_DIRECTORY": "",
         ]
-        let reportArgs = ["--format", "json", "--claude-root", empty.path, "--codex-root", empty.path]
+        let reportArgs = ["--format", "json", "--claude-root", empty.path, "--codex-root", empty.path, "--dsh-root", empty.path + "/no-dsh"]
 
         guard let report = runCLI(["report"] + reportArgs, environmentOverrides: env) else { return }
         XCTAssertEqual(report.status, 0, report.stderr)

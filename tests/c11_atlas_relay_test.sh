@@ -23,14 +23,14 @@ printf '#!/bin/sh\necho foreign c11\n' > "$home/brew/bin/c11"; chmod 755 "$home/
 printf 'export PATH="$HOME/brew/bin:$PATH"\nexport C11_TEST_ENV=1\n' > "$home/.zshenv"
 printf 'export PATH="$HOME/brew/bin:$PATH"\n' > "$home/.zprofile"
 printf 'export PATH="$HOME/brew/bin:$PATH"\nC11_TEST_RC=1\n' > "$home/.zshrc"
-before="$(cd "$home" && find . -type f | sort | xargs shasum)"
+before="$(cd "$home" && find . -type f -print0 | sort -z | xargs -0 shasum)"
 
 run() { HOME="$home" /bin/sh "$script" "$@"; }
 check "refuses the default session" "! run install --session default --cli '$tmp/fake-cli' 2>/dev/null"
 check "refuses a path-like session" "! run install --session 'c11-../x' --cli '$tmp/fake-cli' 2>/dev/null"
 check "installs" "run install --session c11-t --cli '$tmp/fake-cli' >/dev/null"
 root="$home/.local/share/c11/relay/c11-t"
-after="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/c11-t/*' | sort | xargs shasum)"
+after="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/c11-t/*' -print0 | sort -z | xargs -0 shasum)"
 check "writes nothing outside the relay folder" "[ \"\$before\" = \"\$after\" ]"
 check "manifest names the session, paths and CLI hash" \
   "python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m[\"relay_protocol\"]==2 and m[\"session\"]==\"c11-t\" and m[\"bin\"]==sys.argv[2]+\"/bin\" and len(m[\"cli_sha256\"])==64' '$root/manifest.json' '$root'"
@@ -96,7 +96,7 @@ check "codex: no panel id, nothing appended" "[ ! -s '$events' ]"
 make_app() { # <dir> <cli>: a throwaway c11.app around <cli>
   mkdir -p "$1/Contents/Resources/bin" "$1/Contents/Resources/skills"
   cp "$2" "$1/Contents/Resources/bin/c11"
-  for f in claude c11-agent-note.sh c11-agent-note.txt; do cp "$here/Resources/bin/$f" "$1/Contents/Resources/bin/$f"; done
+  for f in claude c11-agent-note.sh c11-agent-note.txt dsh dsh-c11.patch.yml dsh-c11.mjs; do cp "$here/Resources/bin/$f" "$1/Contents/Resources/bin/$f"; done
   cp -R "$here/skills/c11" "$1/Contents/Resources/skills/c11"
   /usr/bin/plutil -create xml1 "$1/Contents/Info.plist"
   /usr/bin/plutil -insert C11Version -string 9.9.9-h1 "$1/Contents/Info.plist"
@@ -136,7 +136,7 @@ claude_env=(env -i HOME="$home" PATH="$root/bin:$home/brew/bin:/usr/bin:/bin" TM
             C11_WORKSPACE_ID=7A1B2C3D-AAAA-4BBB-8CCC-DDDDEEEEFFFF HC_TERMINAL_ID=t3
             C11_SOCKET_PATH="$root/no-socket" CMUX_SOCKET_PATH="$root/no-socket" C11_RELAY_BIN="$root/bin")
 tty_claude() { rm -f "$claude_args"; script -q /dev/null "${claude_env[@]}" "$@" claude "${claude_args_in[@]}" >/dev/null 2>&1 </dev/null || true; }
-home_before="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)"
+home_before="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)"
 claude_args_in=(--model x); tty_claude
 check "claude: a relay launch reaches the real claude once with c11's session, hooks and note, then its own args" \
   "python3 -I - '$claude_args' '$root/bin' <<'PY'
@@ -161,7 +161,7 @@ for event in ('PreToolUse', 'PostToolUse'):
     assert hooks[event][0]['matcher'] == 'AskUserQuestion|ExitPlanMode', hooks[event]
 PY"
 check "claude: launching writes nothing in HOME outside the relay folder" \
-  "[ \"\$(cd '$home' && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)\" = \"\$home_before\" ]"
+  "[ \"\$(cd '$home' && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)\" = \"\$home_before\" ]"
 claude_args_in=(mcp list); tty_claude
 check "claude: a subcommand passes through unchanged" "[ \"\$(sed -n '2,3p' '$claude_args')\" = \"\$(printf '%s\n' mcp list)\" ]"
 claude_args_in=(--model x); tty_claude C11_CLAUDE_WRAPPER_REENTRY=1
@@ -268,12 +268,44 @@ check "claude: with an operator shim, that reinstall keeps the shim and says its
 /bin/rm -f "$kit_bin/claude" "$root/bin/claude"
 run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null
 
+# dsh: bin/dsh runs the kit's wrapper, which runs the next dsh on PATH with c11's plugin.
+dsh_args="$tmp/dsh-args"
+printf '#!/bin/sh\n# @deepseek-ai/dsh\n{ echo CALL; for a in "$@"; do printf "%%s\\n" "$a"; done; echo "relay=$C11_DSH_RELAY"; } >> "$C11_TEST_ARGS"\n' > "$home/brew/bin/dsh"
+chmod 755 "$home/brew/bin/dsh"
+tty_dsh() { /bin/rm -f "$dsh_args"; script -q /dev/null "${claude_env[@]}" C11_TEST_ARGS="$dsh_args" CMUX_SURFACE_ID=0D3E2A5C-1111-4222-8333-944455556666 dsh "$@" >/dev/null 2>&1 </dev/null || true; }
+tty_dsh web --port 3080
+check "dsh: a relay launch reaches the real dsh once, with c11's plugin from the kit" \
+  "[ \"\$(grep -c '^CALL\$' '$dsh_args')\" = 1 ] && [ \"\$(sed -n '2,3p' '$dsh_args' | tr '\n' ' ')\" = 'web --patch ' ] && grep -q '^relay=1\$' '$dsh_args'"
+tty_dsh --version
+check "dsh: anything but the web profile passes through unchanged" "[ \"\$(sed -n 2p '$dsh_args')\" = --version ] && grep -q '^relay=\$' '$dsh_args'"
+check "dsh: a standalone-CLI reinstall keeps it, and the manifest owns it" \
+  "run install --session c11-t --cli '$tmp/standalone/c11' >/dev/null 2>&1 && [ -x '$root/bin/dsh' ] && [ -x '$kit_bin/dsh' ] &&
+   python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))[\"files\"]; k=\"c11-relay.app/Contents/Resources/bin/\"; assert {\"bin/dsh\",k+\"dsh\",k+\"dsh-c11.mjs\",k+\"dsh-c11.patch.yml\"} <= set(f), f' '$root/manifest.json'"
+printf '# edited\n' >> "$kit_bin/dsh-c11.mjs"
+check "dsh: with one of its three files no longer c11's, a standalone reinstall takes bin/dsh away" \
+  "run install --session c11-t --cli '$tmp/standalone/c11' >/dev/null 2>&1 && [ ! -e '$root/bin/dsh' ] && [ ! -e '$kit_bin/dsh' ]"
+/bin/rm -f "$kit_bin/dsh-c11.mjs"
+# An installer from before dsh drops the kit's three files and leaves bin/dsh, unnamed in its manifest.
+entry="$tmp/dsh-entry"
+run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null; cp -p "$root/bin/dsh" "$entry"
+/bin/rm -f "$app/Resources/bin/dsh" "$kit_bin/dsh"
+run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null
+check "dsh: (that state) no kit wrapper, and no bin/dsh in the manifest" "[ ! -e '$kit_bin/dsh' ] && ! grep -q '\"bin/dsh\"' '$root/manifest.json'"
+cp -p "$entry" "$root/bin/dsh"
+/bin/rm -f "$dsh_args"; "${claude_env[@]}" C11_TEST_ARGS="$dsh_args" "$root/bin/dsh" web --port 1 >/dev/null 2>&1 || true
+check "dsh: left behind by an older installer, bin/dsh still runs the real dsh, once" \
+  "[ \"\$(grep -c '^CALL\$' '$dsh_args')\" = 1 ] && [ \"\$(sed -n '2,4p' '$dsh_args' | tr '\n' ' ')\" = 'web --port 1 ' ]"
+cp "$here/Resources/bin/dsh" "$app/Resources/bin/dsh"
+check "dsh: and the next install takes it back" \
+  "run install --session c11-t --cli '$app/Resources/bin/c11' >/dev/null 2>&1 && [ -x '$kit_bin/dsh' ] && grep -q '\"bin/dsh\"' '$root/manifest.json'"
+run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null
+
 stamp="$(stat -f %m "$kit_bin/c11")"; sleep 1
 check "reinstall with the same CLI keeps the binary" "run install --session c11-t --cli '$app/Resources/bin/c11' >/dev/null && [ \"\$(stat -f %m '$kit_bin/c11')\" = '$stamp' ]"
 check "uninstall removes only the relay folder" "run uninstall --session c11-t >/dev/null && [ ! -e '$root' ] && [ -f '$home/.zprofile' ]"
 
 # C11H-78: --shards N installs S-s1 .. S-sN, each with its own manifest and socket, and nothing else.
-before2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)"
+before2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)"
 check "refuses --shards 0 and 9" "! run install --session c11-t --shards 0 --cli '$tmp/fake-cli' 2>/dev/null && ! run install --session c11-t --shards 9 --cli '$tmp/fake-cli' 2>/dev/null"
 check "a refused --shards wrote nothing" "[ ! -e '$home/.local/share/c11/relay' ] || [ -z \"\$(ls -A '$home/.local/share/c11/relay')\" ]"
 check "installs three shard sessions" "run install --session c11-t --shards 3 --cli '$tmp/fake-cli' >/dev/null"
@@ -283,7 +315,16 @@ check "each manifest names its own shard session" \
 check "each shim reaches its own shard socket" "'$home/.local/share/c11/relay/c11-t-s2/bin/c11' x | grep -q 'socket=$home/.local/share/c11/run/c11-t-s2.sock session=c11-t-s2 '"
 check "uninstalling one shard leaves the others" "run uninstall --session c11-t-s2 >/dev/null && [ ! -e '$home/.local/share/c11/relay/c11-t-s2' ] && [ -f '$home/.local/share/c11/relay/c11-t-s1/manifest.json' ] && [ -f '$home/.local/share/c11/relay/c11-t-s3/manifest.json' ]"
 check "uninstall --shards removes the rest" "run uninstall --session c11-t --shards 3 >/dev/null && [ -z \"\$(ls -A '$home/.local/share/c11/relay')\" ]"
-after2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)"
+# The kit has dsh here, so the second install meets a bin/dsh in every shard.
+rdir="$home/.local/share/c11/relay"
+run install --session c11-t --shards 3 --cli "$app/Resources/bin/c11" >/dev/null
+printf '// a newer c11\n' >> "$app/Resources/bin/dsh-c11.mjs"
+check "shards with dsh: a reinstall updates those same three, and makes no other" \
+  "run install --session c11-t --shards 3 --cli '$app/Resources/bin/c11' >/dev/null && [ \"\$(ls '$rdir' | tr '\n' ' ')\" = 'c11-t-s1 c11-t-s2 c11-t-s3 ' ] &&
+   for n in 1 2 3; do cmp -s '$app/Resources/bin/dsh-c11.mjs' '$rdir/c11-t-s'\$n/c11-relay.app/Contents/Resources/bin/dsh-c11.mjs && grep -q \"^# Session c11-t-s\$n\\.\" '$rdir/c11-t-s'\$n/bin/dsh || exit 1; done"
+cp "$here/Resources/bin/dsh-c11.mjs" "$app/Resources/bin/dsh-c11.mjs"
+check "shards with dsh: uninstall removes all three" "run uninstall --session c11-t --shards 3 >/dev/null && [ -z \"\$(ls -A '$rdir')\" ]"
+after2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)"
 check "shards wrote nothing outside the relay folder" "[ \"\$before2\" = \"\$after2\" ]"
 
 # Glass finding 2: the installer changes only files it wrote. A hand-made bin/claude survives

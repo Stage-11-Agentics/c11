@@ -69,4 +69,4 @@ A `release/*` head may reuse a successful main `c11/pr-swift` or `CI main (macOS
 
 ## Other lanes
 
-Neither gates a merge, and each has its own page: the host-app lane (`docs/c11-host-tests-lane.md`) and the build-host perf lane (`docs/c11-perf-lane.md`).
+None gates a merge, and each has its own page: the host-app lane (`docs/c11-host-tests-lane.md`), the DeepSeek Harness lane (`docs/c11-dsh-lane.md`) and the build-host perf lane (`docs/c11-perf-lane.md`).

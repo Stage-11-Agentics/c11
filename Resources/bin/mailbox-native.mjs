@@ -92,6 +92,7 @@ export function subscribeNativeMailbox({ socketPath, panelID, agentPID, sessionI
         const line = buffered.slice(0, end); buffered = buffered.slice(end + 1);
         let frame;
         try { frame = JSON.parse(line); } catch { current.destroy(); return; }
+        if (!frame || typeof frame !== 'object') { current.destroy(); return; }
         if (!registered) {
           // Session restore's not_ready is transient. Other explicit refusals
           // require a new session/configuration instead of a reconnect loop.
@@ -112,7 +113,7 @@ export function subscribeNativeMailbox({ socketPath, panelID, agentPID, sessionI
         // invoking a void API. Rejections must precede any possible side effect.
         Promise.resolve().then(() => {
           if (stopped || current !== socket || current.destroyed) throw new Error('session_closed');
-          return deliver(frame.text, frame.attempt_id);
+          return deliver(frame.text, frame.attempt_id, frame.sent_at_ms);
         }).then(
           result => {
             const delivery = pendingDeliveries.get(frame.delivery_id);

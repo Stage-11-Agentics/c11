@@ -152,6 +152,7 @@ jobs:
           set -euo pipefail
           node tests/test_opencode_plugin_lifecycle.mjs
           node tests/test_dsh_plugin.mjs
+          node tests/test_dsh_usage.mjs
           node --test tests/test_mailbox_native.mjs
           bun tests/test_pi_omp_prompt_cache_extensions.mjs
           bun tests/test_omp_native_mail.mjs

@@ -32,7 +32,7 @@ sha256 1cdcb7e426a863528a41ae8f9f6b65470b8395ddd48937229b01299ddc1085f0  .../ope
 credentials=none
 ```
 
-**Which agents run in a guest.** Claude Code runs on the injected Bravo token. OpenCode runs with no credential at all, against the synthetic local provider c11's OpenCode proofs use (`scripts/stage-opencode-mail-proof.sh`); it never receives the Bravo token, which is a Claude Code OAuth token. omp is not in the image: its no-credential mode needs a bundle built on the host plus Bun, which `scripts/sandbox-agent.sh <run> stage omp` still stages into these guests. dsh is not in the image either: `stage dsh` brings its own Node, because dsh needs `^24.22.3 || >=26.13.1`, and a scripted model with no credential. Codex rows do not run in guests. They run on the laptop through the Lead.
+**Which agents run in a guest.** Claude Code runs on the injected Bravo token. OpenCode runs with no credential at all, against the synthetic local provider c11's OpenCode proofs use (`scripts/stage-opencode-mail-proof.sh`); it never receives the Bravo token, which is a Claude Code OAuth token. omp is not in the image: its no-credential mode needs a bundle built on the host plus Bun, which `scripts/sandbox-agent.sh <run> stage omp` still stages into these guests. dsh is not in the image either: `stage dsh` brings its own Node, because dsh needs `^24.22.3 || >=26.13.1`, and a scripted model with no credential; `stage dsh-live` is the same dsh on a real one (below). Codex rows do not run in guests. They run on the laptop through the Lead.
 
 ## How a guest is leased from it
 
@@ -42,6 +42,26 @@ credentials=none
 - `C11_SANDBOX_IMAGE` / `C11_SANDBOX_IMAGE_B` name the clone source for each slot. Unset, a slot clones its golden, as before. The run records the source in `runs/<id>/image` and in the meta file as `IMAGE=`. A named image must exist and be stopped, like the goldens. `refuse_protected` refuses to operate on it.
 
 Integration step, done once both images exist (not part of this change): `<run-folder>/bin/guest-up` exports `C11_SANDBOX_IMAGE=c11h-sandbox-golden C11_SANDBOX_IMAGE_B=c11h-sandbox-golden-b`. Until then, guests clone c11's goldens as before. `--allow-second` works as before: when slot A is in use, slot B clones `c11h-sandbox-golden-b`. `sandbox-agent.sh`'s disk checks read the run's image, not the slot's golden. `tests/test_sandbox_image_select.py` covers selection with a stand-in tart (`C11_SANDBOX_TART_BIN`, a test seam).
+
+## DeepSeek Harness on a real model (`dsh-live`)
+
+`stage dsh` is the default: a scripted model, no key, and a dsh process that can reach only its own guest. `dsh-live` runs the same dsh on DeepSeek weights served by Fireworks, Baseten or Together through OpenRouter, never by DeepSeek's own API.
+
+```bash
+scripts/sandbox-up.sh <run> <app>                      # --agents does not take dsh-live
+C11_SANDBOX_OPENROUTER_KEY=… scripts/sandbox-agent.sh <run> stage dsh-live
+scripts/sandbox-agent.sh <run> launch dsh-live <brief>
+scripts/sandbox-agent.sh <run> wipe                    # sandbox-down does this too
+C11_SANDBOX_OPENROUTER_KEY=… scripts/sandbox-agent.sh <run> verify-clean   # after sandbox-down
+```
+
+- **Credential.** One OpenRouter key, the one `pi-live`, `omp-live` and `opencode-live` take. It needs only chat completions; give it a small credit limit. Put it in the variable from a file or a vault, not by typing it into a command. It travels on SSH stdin and lands in one mode 600 file, dsh's own credential store (`~/.c11-sandbox-secrets/dsh-credentials.yaml`), which dsh reads for each request. It is in no argument, log, host file or process environment, so `env` in dsh's shell tool can't print it. The agent runs as the same user, so a tool that opened that path could still read it.
+- **Settings.** `scripts/fixtures/dsh-live-llm.patch.yml` adds a provider row of dsh's own OpenAI-compatible adapter (`@deepseek-ai/dsh-llm-pi-ai/provider`) and makes `deepseek/deepseek-v4.1-flash` the default model.
+- **The pin.** That adapter refuses OpenRouter's routing object in its settings, so `scripts/fixtures/dsh-live-guard.mjs` puts it on each request as it leaves: `only` Fireworks, Baseten and Together, no fallbacks, no data collection, zero retention. A request it can't pin (another model, a `:variant` id, a fallback list, any other path) is not sent.
+- **The guard.** The dsh process can connect to its own machine and to `openrouter.ai:443`, the second only through that pinned request. Anything else fails at once and is listed in `~/c11-sandbox/agents/dsh/refused.log`. It covers dsh's own process.
+- **The guest's filter.** `scripts/fixtures/dsh-live-net.sh` covers whatever that process starts, such as a shell command or a workflow's own Node: a packet filter in the guest lets its user open connections only to the guest itself and to `openrouter.ai:443`. dsh does not start without it. Two limits remain: such a program can reach OpenRouter past the provider pin, and the guest's user can use `sudo`, so the filter stops a program that wanders, not one that sets out to undo it.
+
+`C11_SANDBOX_DSH_VERSION` (with `C11_SANDBOX_DSH_BEFORE`, a date for dsh's own dependencies) stages another dsh for either kind. The pins, and the only code that touches dsh on the host, are in `scripts/fixtures/dsh-stage.sh`: it downloads and unpacks, and never runs dsh or a package script. `python3 tests/test_sandbox_dsh_live.py` covers all of this on stand-ins.
 
 ## How a proof gets Claude
 

@@ -1,0 +1,15 @@
+# Sandbox guest only, kind dsh-live: DeepSeek weights through OpenRouter, made the default model of any
+# profile. dsh-live-guard.mjs pins the hosts that serve them. The key is read from its own mode 600
+# file, so it is in no environment and no setting.
+- insert:
+    - id: c11-sandbox-live-llm
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: openrouter
+        apiKeyEnv: OPENROUTER_API_KEY
+        models:
+          - id: deepseek/deepseek-v4.1-flash
+- id: credentials
+  config: { path: /Users/admin/.c11-sandbox-secrets/dsh-credentials.yaml }
+- id: agent-default-model
+  config: { provider: openrouter, model: deepseek/deepseek-v4.1-flash }

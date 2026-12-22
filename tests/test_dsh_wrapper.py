@@ -65,9 +65,15 @@ class DshWrapper(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.tmp = Path(folder.name).resolve()
         self.number = itertools.count()
-        self.bundle, self.real, self.home = (self.tmp / n for n in ("bundle", "real", "home"))
-        for path in (self.bundle, self.real, self.home):
+        self.bundle, self.real, self.home, tools = (self.tmp / n for n in ("bundle", "real", "home", "tools"))
+        for path in (self.bundle, self.real, self.home, tools):
             path.mkdir()
+        # A real dsh would open a browser and call a model, so none may be in reach: the interpreter
+        # comes through a folder of its own, not through the folder it is installed in.
+        (tools / "python3").symlink_to(sys.executable)
+        self.system = f"{tools}:/usr/bin:/bin"
+        self.path = f"{self.bundle}:{self.real}:{self.system}"
+        self.assertIsNone(shutil.which("dsh", path=self.system), "a real dsh is in reach of this test")
         for name in ("dsh", "dsh-c11.patch.yml", "dsh-c11.mjs", "c11-agent-note.sh", "c11-agent-note.txt"):
             shutil.copy2(BIN / name, self.bundle / name)
         executable(self.bundle / "c11", '#!/bin/sh\necho "$@" >> "$C11_LOG"\ncase "$*" in *--stdin*) echo "pid=$C11_AGENT_INTERACTIVE_PID $(cat)" >> "$C11_LOG";; esac\nexit "${C11_EXIT:-0}"\n')
@@ -82,7 +88,7 @@ class DshWrapper(unittest.TestCase):
         """Runs `dsh argv` with all three streams on a terminal; returns what the real dsh saw."""
         log = self.tmp / f"real-{next(self.number)}.json"
         environment = {
-            "PATH": f"{self.bundle}:{self.real}:{os.path.dirname(sys.executable)}:/usr/bin:/bin", "HOME": str(self.home),
+            "PATH": self.path, "HOME": str(self.home),
             "REAL_LOG": str(log), "C11_LOG": str(self.tmp / "c11.log"), "CMUX_SURFACE_ID": PANEL,
             "CMUX_SOCKET_PATH": str(self.tmp / "s"), **env,
         }
@@ -219,7 +225,7 @@ class DshWrapper(unittest.TestCase):
     def test_a_second_c11_on_the_path_is_skipped(self) -> None:
         other = self.tmp / "other"
         shutil.copytree(self.bundle, other)
-        path = f"{self.bundle}:{other}:{self.real}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"
+        path = f"{self.bundle}:{other}:{self.real}:{self.system}"
         self.assertEqual(self.launch("web", PATH=path)["argv"][1], "--patch")
         self.assertEqual(self.launch("web", PATH=path, C11_DSH_HOOKS_DISABLED="1")["argv"], ["web"])
 
@@ -244,7 +250,7 @@ class DshWrapper(unittest.TestCase):
     def test_a_background_start_never_takes_the_keyboard(self) -> None:
         log = self.tmp / "job.json"
         env = {
-            "PATH": f"{self.bundle}:{self.real}:{os.path.dirname(sys.executable)}:/usr/bin:/bin", "HOME": str(self.home),
+            "PATH": self.path, "HOME": str(self.home),
             "REAL_LOG": str(log), "C11_LOG": str(self.tmp / "c11.log"), "CMUX_SURFACE_ID": PANEL, "CMUX_SOCKET_PATH": str(self.tmp / "s"),
         }
         for foreground in (True, False):

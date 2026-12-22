@@ -71,6 +71,8 @@ def run(wrapper: str, argv: list[str], *, tty_stdout: bool, in_c11: bool = True)
         sock_path = str(tmp / "c11.sock")
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.bind(sock_path)
+        # The operator's own agent must never be in reach of this test.
+        assert shutil.which(wrapper, path="/usr/bin:/bin") is None, f"a real {wrapper} is in reach"
         env = {
             "PATH": f"{wrapper_dir}:{real_dir}:/usr/bin:/bin",
             "HOME": str(tmp),

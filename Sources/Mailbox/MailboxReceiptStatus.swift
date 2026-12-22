@@ -417,7 +417,7 @@ enum MailboxReceiptStatus {
         case "doorbell_skipped":
             switch reason {
             case "draft", "dialog", "unknown_prompt", "stranded", "headless_status", "composer_unread",
-                 "input_paused", "turn_unknown":
+                 "input_paused", "turn_unknown", "stranded_unrecovered":
                 set(.held)
             case "unavailable":
                 // An unreadable or busy prompt read; retried like a hold.

@@ -37992,6 +37992,18 @@
         "ru": {"stringUnit": {"state": "translated", "value": "удержано: ввод панели приостановлен после прерванной записи; как только пауза снимется, c11 проверит снова"}}
       }
     },
+    "mailbox.hold.trace.strandedUnrecovered": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "held: c11 pressed Return on its doorbell line and the agent never took it, so c11 has stopped trying; press Return in the panel or clear its composer"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "保留: c11 がドアベルの行で Return を押したが、エージェントが受け取らなかったため、c11 は再試行を停止した。パネルで Return を押すか、入力欄を消去してください"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "утримано: c11 натискав Return на своєму рядку дверного дзвінка, але агент його так і не прийняв, тому c11 припинив спроби; натисніть Return у панелі або очистіть її поле введення"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "보류: c11이 초인종 줄에서 Return을 눌렀지만 에이전트가 끝내 가져가지 않아 c11이 시도를 중단함. 패널에서 Return을 누르거나 입력창을 비우세요"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: c11 已对其门铃行按下 Return，但智能体始终没有接收，因此 c11 已停止尝试；请在面板中按 Return 或清空其输入框"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: c11 已對其門鈴行按下 Return，但智慧體始終沒有接收，因此 c11 已停止嘗試；請在面板中按 Return 或清空其輸入框"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "удержано: c11 нажимал Return на своей строке дверного звонка, но агент так её и не принял, поэтому c11 прекратил попытки; нажмите Return в панели или очистите её поле ввода"}}
+      }
+    },
     "mailbox.relay.via": {
       "extractionState": "manual",
       "localizations": {

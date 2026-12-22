@@ -486,8 +486,10 @@ extension TerminalController {
             ), located.workspace.panels[panelID] is TerminalPanel else {
                 return .err(code: "not_found", message: "Terminal panel not found", data: nil)
             }
-            MailboxDoorbellDebugRefusal.shared.arm(panelID: panelID)
-            return .ok(["armed": true, "panel_id": panelID.uuidString])
+            // C11-748: `"check": "line_not_shown"` forces the no of a line the check never saw.
+            let unseen = (params["check"] as? String) == "line_not_shown"
+            MailboxDoorbellDebugRefusal.shared.arm(panelID: panelID, unseen: unseen)
+            return .ok(["armed": true, "panel_id": panelID.uuidString, "check": MailboxDoorbellDebugRefusal.shared.reason])
         }
     }
 #endif

@@ -151,6 +151,45 @@ final class MailboxReceiptStatusTests: XCTestCase {
                      "a cleared line is not a hold")
     }
 
+    /// C11-748: once c11 has pressed Return on its own doorbell line and the agent never took it, it stops, and
+    /// the hold says so by name in `mailbox status`, in the trace and in fleet's `mailbox_unread.reason`.
+    func testAStrandedLineC11GaveUpOnIsHeldByName() throws {
+        let zone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = Date()
+        let sent = now.addingTimeInterval(-90)
+        let id = newId(sent)
+        let cut = MailboxDispatchLog.Event.handler(id: id, recipient: "lead", handler: "stdin",
+            outcome: .doorbellSkipped, bytes: nil, elapsedMs: nil, reason: "stranded", recipientPanel: recipient,
+            why: "no_turn_start")
+        let gaveUp = MailboxDispatchLog.Event.doorbellRecheck(id: id, recipient: "lead", reason: "stranded_unrecovered",
+            nextMs: 60_000, recipientPanel: recipient)
+        try writeLog(dispatched(id, at: sent) + [line(stdin(id, .doorbell, "started"), sent), line(cut, sent),
+            line(stdin(id, .doorbellSkipped, "stranded_unrecovered"), sent), line(gaveUp, sent)])
+        try deliverFile(id, to: recipient, read: false)
+        let report = try status(id)
+        XCTAssertEqual(report.recipients.first?.delivery, .held)
+        XCTAssertEqual(report.recipients.first?.deliveryReason, "stranded_unrecovered")
+        let sentence = "held: c11 pressed Return on its doorbell line and the agent never took it, so c11 has stopped trying; press Return in the panel or clear its composer"
+        let text = report.humanText(now: now, timeZone: zone)
+        XCTAssertTrue(text.contains("delivered  no, " + sentence), text)
+        let json = try XCTUnwrap((report.jsonObject(timeZone: zone, now: now)["recipients"] as? [[String: Any]])?.first)
+        XCTAssertEqual(json["wait_reason"] as? String, "stranded_unrecovered")
+        XCTAssertEqual(json["wait_reason_text"] as? String, sentence)
+        XCTAssertNil(json["delivery_detail"] as? String, "the why belongs to the Return that was not taken")
+        // The skip row alone names it too, before any re-look row.
+        try writeLog(dispatched(id, at: sent) + [line(stdin(id, .doorbell, "started"), sent), line(cut, sent),
+            line(stdin(id, .doorbellSkipped, "stranded_unrecovered"), sent)])
+        XCTAssertEqual(try status(id).recipients.first?.delivery, .held)
+        XCTAssertEqual(try status(id).recipients.first?.waitReason, "stranded_unrecovered")
+        // The trace prints the sentence under the row.
+        XCTAssertEqual(MailboxHoldNotice.sentence(outcome: "doorbell_recheck", reason: "stranded_unrecovered"), sentence)
+        // `fleet --json` names it the same way.
+        let field = try XCTUnwrap(FleetSnapshot.unreadField(count: 1, oldestAt: sent, now: now,
+            formatter: ISO8601DateFormatter(), waitCode: "stranded_unrecovered") as? [String: Any])
+        XCTAssertEqual(field["reason"] as? String, "stranded_unrecovered")
+        XCTAssertEqual(field["reason_text"] as? String, sentence)
+    }
+
     /// C11H-304: a panel with no screen is held under a name that says why (its agent has not reported idle, or
     /// its composer cannot be read), not as a prompt c11 cannot read; a later delivery clears the detail.
     func testAHeadlessHoldIsNamedAndADeliveryClearsIt() throws {

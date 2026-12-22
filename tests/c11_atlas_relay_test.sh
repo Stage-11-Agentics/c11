@@ -23,14 +23,14 @@ printf '#!/bin/sh\necho foreign c11\n' > "$home/brew/bin/c11"; chmod 755 "$home/
 printf 'export PATH="$HOME/brew/bin:$PATH"\nexport C11_TEST_ENV=1\n' > "$home/.zshenv"
 printf 'export PATH="$HOME/brew/bin:$PATH"\n' > "$home/.zprofile"
 printf 'export PATH="$HOME/brew/bin:$PATH"\nC11_TEST_RC=1\n' > "$home/.zshrc"
-before="$(cd "$home" && find . -type f | sort | xargs shasum)"
+before="$(cd "$home" && find . -type f -print0 | sort -z | xargs -0 shasum)"
 
 run() { HOME="$home" /bin/sh "$script" "$@"; }
 check "refuses the default session" "! run install --session default --cli '$tmp/fake-cli' 2>/dev/null"
 check "refuses a path-like session" "! run install --session 'c11-../x' --cli '$tmp/fake-cli' 2>/dev/null"
 check "installs" "run install --session c11-t --cli '$tmp/fake-cli' >/dev/null"
 root="$home/.local/share/c11/relay/c11-t"
-after="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/c11-t/*' | sort | xargs shasum)"
+after="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/c11-t/*' -print0 | sort -z | xargs -0 shasum)"
 check "writes nothing outside the relay folder" "[ \"\$before\" = \"\$after\" ]"
 check "manifest names the session, paths and CLI hash" \
   "python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m[\"relay_protocol\"]==2 and m[\"session\"]==\"c11-t\" and m[\"bin\"]==sys.argv[2]+\"/bin\" and len(m[\"cli_sha256\"])==64' '$root/manifest.json' '$root'"
@@ -136,7 +136,7 @@ claude_env=(env -i HOME="$home" PATH="$root/bin:$home/brew/bin:/usr/bin:/bin" TM
             C11_WORKSPACE_ID=7A1B2C3D-AAAA-4BBB-8CCC-DDDDEEEEFFFF HC_TERMINAL_ID=t3
             C11_SOCKET_PATH="$root/no-socket" CMUX_SOCKET_PATH="$root/no-socket" C11_RELAY_BIN="$root/bin")
 tty_claude() { rm -f "$claude_args"; script -q /dev/null "${claude_env[@]}" "$@" claude "${claude_args_in[@]}" >/dev/null 2>&1 </dev/null || true; }
-home_before="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)"
+home_before="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)"
 claude_args_in=(--model x); tty_claude
 check "claude: a relay launch reaches the real claude once with c11's session, hooks and note, then its own args" \
   "python3 -I - '$claude_args' '$root/bin' <<'PY'
@@ -161,7 +161,7 @@ for event in ('PreToolUse', 'PostToolUse'):
     assert hooks[event][0]['matcher'] == 'AskUserQuestion|ExitPlanMode', hooks[event]
 PY"
 check "claude: launching writes nothing in HOME outside the relay folder" \
-  "[ \"\$(cd '$home' && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)\" = \"\$home_before\" ]"
+  "[ \"\$(cd '$home' && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)\" = \"\$home_before\" ]"
 claude_args_in=(mcp list); tty_claude
 check "claude: a subcommand passes through unchanged" "[ \"\$(sed -n '2,3p' '$claude_args')\" = \"\$(printf '%s\n' mcp list)\" ]"
 claude_args_in=(--model x); tty_claude C11_CLAUDE_WRAPPER_REENTRY=1
@@ -292,7 +292,7 @@ check "reinstall with the same CLI keeps the binary" "run install --session c11-
 check "uninstall removes only the relay folder" "run uninstall --session c11-t >/dev/null && [ ! -e '$root' ] && [ -f '$home/.zprofile' ]"
 
 # C11H-78: --shards N installs S-s1 .. S-sN, each with its own manifest and socket, and nothing else.
-before2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)"
+before2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)"
 check "refuses --shards 0 and 9" "! run install --session c11-t --shards 0 --cli '$tmp/fake-cli' 2>/dev/null && ! run install --session c11-t --shards 9 --cli '$tmp/fake-cli' 2>/dev/null"
 check "a refused --shards wrote nothing" "[ ! -e '$home/.local/share/c11/relay' ] || [ -z \"\$(ls -A '$home/.local/share/c11/relay')\" ]"
 check "installs three shard sessions" "run install --session c11-t --shards 3 --cli '$tmp/fake-cli' >/dev/null"
@@ -302,7 +302,7 @@ check "each manifest names its own shard session" \
 check "each shim reaches its own shard socket" "'$home/.local/share/c11/relay/c11-t-s2/bin/c11' x | grep -q 'socket=$home/.local/share/c11/run/c11-t-s2.sock session=c11-t-s2 '"
 check "uninstalling one shard leaves the others" "run uninstall --session c11-t-s2 >/dev/null && [ ! -e '$home/.local/share/c11/relay/c11-t-s2' ] && [ -f '$home/.local/share/c11/relay/c11-t-s1/manifest.json' ] && [ -f '$home/.local/share/c11/relay/c11-t-s3/manifest.json' ]"
 check "uninstall --shards removes the rest" "run uninstall --session c11-t --shards 3 >/dev/null && [ -z \"\$(ls -A '$home/.local/share/c11/relay')\" ]"
-after2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' | sort | xargs shasum)"
+after2="$(cd "$home" && find . -type f -not -path './.local/share/c11/relay/*' -print0 | sort -z | xargs -0 shasum)"
 check "shards wrote nothing outside the relay folder" "[ \"\$before2\" = \"\$after2\" ]"
 
 # Glass finding 2: the installer changes only files it wrote. A hand-made bin/claude survives

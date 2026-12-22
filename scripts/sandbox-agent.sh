@@ -147,7 +147,10 @@ export_cred() {
 secret_scan() {
   /usr/bin/python3 -c '
 import errno, os, stat, sys
-os.nice(15)
+try:
+    os.nice(15)
+except OSError:
+    pass  # already as low as it goes; an exit 1 here would read as a find
 pats = [l.rstrip("\n").encode() for l in sys.stdin if l.strip()]
 if not pats:
     sys.exit("secret_scan: no patterns")

@@ -25,7 +25,7 @@ private final class HCSocketSendResult: @unchecked Sendable {
     private var doorbellOpen = false
     func setDoorbellOpen() { lock.lock(); doorbellOpen = true; lock.unlock() }
     var refusedForDoorbell: Bool { lock.lock(); defer { lock.unlock() }; return doorbellOpen }
-    /// Reads that found no dsh prompt and are to be made again (`SendInputGuard.shouldLookAgain`).
+    /// Reads that found no dsh prompt and are to be made again (`SendInputGuard.missingPrompt`).
     private var lookCount = 0
     var looks: Int { lock.lock(); defer { lock.unlock() }; return lookCount }
     func noteLook() { lock.lock(); lookCount += 1; lock.unlock() }
@@ -1330,12 +1330,17 @@ extension TerminalController {
             )
             let liveSurface = targetIsCurrent ? resolved.terminalPanel.surface.surface : nil
             let observation: PromptInputObservation
+            var promptIsMissing = false
             if !targetIsCurrent {
                 observation = .unavailable
             } else if let liveSurface,
                       case let harness = resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId),
                       let region = capturePromptInputRegion(surface: liveSurface, harness: harness) {
                 observation = .activeScreen(region, harness: harness)
+                // This path reads the screen once.
+                promptIsMissing = SendInputGuard.missingPrompt(
+                    state: observation.classification.state, harness: harness, allowUnguarded: allowUnguarded, looks: .max,
+                    consoleIsOff: dshConsoleIsOff(resolved)) == .refuse
             } else {
                 // A cold live exact tab and a busy/unavailable capture preserve
                 // today's queue/delivery behavior, with the uncertainty exposed.
@@ -1344,7 +1349,7 @@ extension TerminalController {
 
             let decision = SendInputGuard.perform(
                 state: observation.classification.state,
-                promptRowShown: observation.classification.promptRowShown,
+                promptRowShown: observation.classification.promptRowShown || promptIsMissing,
                 allowUnguarded: allowUnguarded,
                 targetAvailable: targetIsCurrent
             ) {
@@ -1441,6 +1446,13 @@ extension TerminalController {
         return .ok(envelope)
     }
 
+    /// Whether c11's dsh plugin said it draws no prompt in this panel. Silence is not "off".
+    @MainActor
+    private func dshConsoleIsOff(_ resolved: PanelSendPhaseAResolved) -> Bool {
+        PanelMetadataStore.shared.getMetadata(workspaceId: resolved.workspaceId, surfaceId: resolved.panelId)
+            .metadata[MetadataKey.dshConsole] as? String == "off"
+    }
+
     @MainActor
     private func hcSocketGuardAllows(_ receipt: HCScreenReceipt, terminal: TerminalSurface,
                                      allowUnguarded: Bool, wantsReturn: Bool, bodyIsEmpty: Bool, localCommand: Bool,
@@ -1457,12 +1469,12 @@ extension TerminalController {
         let harness: String? = resolved.workspace.surfaceActivityTerminalKind(panelId: resolved.panelId)
         guard let region = capturePromptInputRegion(surface: native, harness: harness) else { return false }
         let observation = PromptInputObservation.activeScreen(region, harness: harness)
-        // The dsh console clears its prompt row while it prints, so a read in the middle of that finds no
-        // prompt and cannot see a draft. Look again a few times before typing at a terminal with no prompt.
-        if SendInputGuard.shouldLookAgain(state: observation.classification.state, harness: harness,
-                                          allowUnguarded: allowUnguarded, looks: result.looks) {
-            result.noteLook()
-            return false
+        switch SendInputGuard.missingPrompt(
+            state: observation.classification.state, harness: harness, allowUnguarded: allowUnguarded, looks: result.looks,
+            consoleIsOff: dshConsoleIsOff(resolved)) {
+        case .deliver: break
+        case .lookAgain: result.noteLook(); return false
+        case .refuse: return false
         }
         if case .deliver(let status) = SendInputGuard.decide(
             state: observation.classification.state, promptRowShown: observation.classification.promptRowShown,

@@ -581,6 +581,26 @@ extension TerminalController {
         }
     }
 
+    /// Whether the process behind this request runs in `panel`'s own terminal, by the connection's evidence and
+    /// never by what the request says. On main.
+    func callerIsVerified(in panel: UUID, of workspace: Workspace) -> Bool {
+        guard let context = SocketCommandContext.current else { return false }
+        if context.relayMachine != nil {
+            // Only the authenticated relay executor sets this context field;
+            // its policy replaces every caller alias with the verified panel.
+            return context.callerPanelId == panel
+        }
+        if let key = HCProcessAdmission.shared.panelIdentity(panel)?.key ?? context.hcInventory?.panelBindings[panel] {
+            return MailboxCaptainCaller.verify(
+                panel: panel, key: key, peerPID: context.callerPID,
+                inventory: context.hcInventory, admitted: context.verifiedHCTerminal
+            )
+        }
+        guard let device = context.callerTTYDevice, let tty = workspace.panelTTYNames[panel],
+              let panelDevice = TerminalPIDResolver.ttyDevice(for: tty) else { return false }
+        return UInt32(bitPattern: panelDevice) == device
+    }
+
     /// Exact captain routing needs current topology. Unlike normal name mail,
     /// it never chooses a local-first match or accepts an environment workspace.
     private func v2MailboxResolveCaptain(params: [String: Any]) -> V2CallResult {
@@ -594,23 +614,7 @@ extension TerminalController {
                 defaultValue: "Captain routing requires a verified live calling panel; no envelope was written."), data: nil)
         }
         let callerWorkspace = located.workspace
-        let verified: Bool
-        if context.relayMachine != nil {
-            // Only the authenticated relay executor sets this context field;
-            // its policy replaces every caller alias with the verified panel.
-            verified = true
-        } else if let key = HCProcessAdmission.shared.panelIdentity(claimed)?.key
-            ?? context.hcInventory?.panelBindings[claimed] {
-            verified = MailboxCaptainCaller.verify(
-                panel: claimed, key: key, peerPID: context.callerPID,
-                inventory: context.hcInventory, admitted: context.verifiedHCTerminal
-            )
-        } else if let device = context.callerTTYDevice,
-                  let tty = callerWorkspace.panelTTYNames[claimed],
-                  let panelDevice = TerminalPIDResolver.ttyDevice(for: tty) {
-            verified = UInt32(bitPattern: panelDevice) == device
-        } else { verified = false }
-        guard verified else {
+        guard callerIsVerified(in: claimed, of: callerWorkspace) else {
             return .err(code: "captain_caller_unverified", message: String(localized: "mailbox.captain.callerUnverified",
                 defaultValue: "Captain routing requires a verified live calling panel; no envelope was written."), data: nil)
         }

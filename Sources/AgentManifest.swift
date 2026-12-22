@@ -366,8 +366,10 @@ enum AgentAutoApprove {
         "opencode": "--auto",
         "github-copilot": "--allow-all --autopilot",
         "omp": "--auto-approve",
-        // dsh takes its permission mode from the environment, not a flag.
-        "dsh": "DSH_PERMISSION_MODE=danger-full-access",
+        // dsh takes its permission mode from the environment, not a flag. This
+        // is c11's default: `Resources/bin/dsh` hands it to dsh as
+        // `DSH_PERMISSION_MODE` unless the operator's shell already sets that.
+        "dsh": "C11_DSH_PERMISSION_MODE=danger-full-access",
     ]
 
     /// Kinds whose entry above is an environment assignment, which goes in
@@ -381,9 +383,9 @@ enum AgentAutoApprove {
     static func applying(toCommand command: String, kind: String) -> String {
         guard let flags = byKind[kind], !command.contains(flags) else { return command }
         guard environmentKinds.contains(kind) else { return "\(command) \(flags)" }
-        // A mode the operator set in the command is theirs.
-        let name = flags.prefix(while: { $0 != "=" })
-        guard !command.contains("\(name)=") else { return command }
+        // A mode the operator set in the command is theirs, under dsh's own
+        // name (which c11's name ends with) or c11's.
+        guard !command.contains("DSH_PERMISSION_MODE=") else { return command }
         return LaunchEnvironmentPrefix.inserting(flags, into: command, program: kind) ?? command
     }
 }
@@ -434,6 +436,8 @@ enum AgentFactoryCommandHistory {
         ],
         // Bare through #384, which gave it `--auto-approve`.
         "omp": ["omp"],
+        // Set dsh's own variable, which overrode the operator's exported one.
+        "dsh": ["DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0"],
     ]
 
     /// The current factory command when `command` is a stale shipped default for
@@ -697,7 +701,7 @@ struct AgentRegistry: Sendable {
             displayName: "DeepSeek Harness",
             // The browser app without its browser: `Resources/bin/dsh` draws
             // the session in the panel.
-            factoryCommand: "DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0",
+            factoryCommand: "C11_DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0",
             factoryInitialPrompt: c11OrientPrompt,
             // `dsh` is also the name of an unrelated distributed shell, so the
             // bare process name is no evidence, and a path that mentions the

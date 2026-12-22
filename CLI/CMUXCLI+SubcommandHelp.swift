@@ -1837,7 +1837,8 @@ extension CMUXCLI {
               --needs-you            The agent stopped on the operator: plays the needs-you sound
                                      (without it, the turn-end sound)
               --turn-end             The agent's turn ended: the waiting check reads the panel's
-                                     screen. Needs a target panel; not with --needs-you
+                                     screen. Counts only from inside that panel; not with
+                                     --needs-you
 
             Example:
               c11 notify --title "Build done" --body "All tests passed"

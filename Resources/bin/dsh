@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # c11 dsh wrapper - makes `dsh web` (DeepSeek Harness) an agent c11 can drive and resume.
 #
-# When `dsh web` starts in a c11 terminal (CMUX_SURFACE_ID set + socket live), this wrapper:
+# When `dsh web` starts in a c11 terminal (CMUX_SURFACE_ID set), this wrapper:
 #   1. declares the panel as terminal_type=dsh and wrapper-claims a placeholder conversation,
 #   2. loads the bundled plugin dsh-c11.mjs into that one process by dsh's own --patch flag; the
 #      plugin gives the terminal a line prompt, reports turns, and pushes the exact session id,
@@ -13,6 +13,10 @@
 #      tasks, the web page's workspace list), under c11's runtime folder and named by the session, so
 #      it follows the session through resume. Many such servers can run at once, and dsh runs a
 #      scheduled task once in every server that shares the folder.
+#
+# It loads the plugin even when c11 does not answer, and says so: plain dsh would drop the brief c11
+# put in the environment and print the page's sign-in token. Where the plugin cannot be loaded at all,
+# it says that too, repeats the brief and withholds the token.
 #
 # In a c11 terminal on another machine there is no c11 socket: c11 gives that terminal C11_RELAY_BIN,
 # the folder of the c11 that reaches it through the machine link. The same steps run there, except that
@@ -56,6 +60,12 @@ find_real_dsh() {
 
 REAL_DSH="$(find_real_dsh)" || { echo "Error: dsh not found in PATH" >&2; exit 127; }
 
+# c11's launch lines name the permission mode c11 starts agents in. The operator's own setting wins.
+if [[ -n "${C11_DSH_PERMISSION_MODE:-}" && -z "${DSH_PERMISSION_MODE+set}" ]]; then
+    export DSH_PERMISSION_MODE="$C11_DSH_PERMISSION_MODE"
+fi
+unset C11_DSH_PERMISSION_MODE
+
 [[ -n "${CMUX_SURFACE_ID:-$relay_bin}" && "${C11_DSH_HOOKS_DISABLED:-}" != "1" && -t 0 && -t 1 ]] || exec "$REAL_DSH" "$@"
 
 # Started in the background (`dsh web &`), taking the keyboard would stop the whole server.
@@ -91,17 +101,33 @@ is_deepseek_harness || exec "$REAL_DSH" "${profile_args[@]}" "$@"
 c11_bin="$self_dir/c11"
 [[ -x "$c11_bin" ]] || c11_bin="$(command -v c11 || true)"
 socket="${CMUX_SOCKET_PATH:-}"
+# A busy c11 answers late; one that is gone refuses at once.
 c11_call() {
     if [[ -n "$relay_bin" ]]; then "$c11_bin" "$@" >/dev/null 2>&1; return; fi
-    CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC=0.75 "$c11_bin" --socket "$socket" "$@" >/dev/null 2>&1
+    [[ -n "$c11_bin" && -S "$socket" ]] || return 1
+    CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC=5 "$c11_bin" --socket "$socket" "$@" >/dev/null 2>&1
 }
 unset C11_DSH_RELAY
 if [[ -n "$relay_bin" ]]; then
     c11_bin="$relay_bin/c11"
     export C11_DSH_RELAY=1
-elif [[ -z "$c11_bin" || -z "$socket" || ! -S "$socket" ]] || ! c11_call ping; then
-    exec "$REAL_DSH" "${profile_args[@]}" "$@"
+else
+    c11_call ping || echo "c11: c11 is not answering, so it cannot show what this dsh is doing. The prompt here works."
 fi
+
+run_plain() {
+    echo "c11: the dsh prompt could not be loaded, so this is plain dsh. Its sign-in address is withheld; C11_DSH_HOOKS_DISABLED=1 dsh web prints it."
+    [[ -z "${C11_AGENT_PROMPT:-}" ]] || printf 'c11: this brief was NOT sent: %s\n' "$C11_AGENT_PROMPT"
+    # Both streams, because the address must not appear on either. The filter outlives Ctrl-C, so dsh
+    # can still say goodbye.
+    exec "$REAL_DSH" "${profile_args[@]}" "$@" > >(
+        trap '' INT
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            while [[ "$line" =~ ^(.*[?\&]token=)[A-Za-z0-9_%~.-]+(.*)$ ]]; do line="${BASH_REMATCH[1]}[withheld]${BASH_REMATCH[2]}"; done
+            printf '%s\n' "$line"
+        done
+    ) 2>&1
+}
 
 # c11's runtime folder: `launch/<pid>.<random>` holds this launch's files, `sessions/<session id>` what
 # dsh keeps per server (4). Not the temporary folder: macOS clears that after three days, and dsh
@@ -133,7 +159,7 @@ if [[ -n "${HOME:-}" ]] && (umask 077 && mkdir -p "$runtime/launch" "$runtime/se
 fi
 if [[ -z "$run_dir" ]] || ! cp "$self_dir/dsh-c11.patch.yml" "$self_dir/dsh-c11.mjs" "$run_dir/" 2>/dev/null; then
     [[ -z "$run_dir" ]] || clear_run "$run_dir"
-    exec "$REAL_DSH" "${profile_args[@]}" "$@"
+    run_plain "$@"
 fi
 
 # c11's mail stream, for the plugin. Without it c11 types its mail doorbell.
@@ -177,8 +203,9 @@ if [[ "$own_port" == 1 ]]; then
     if is_session_id "$session"; then
         for _ in {1..12}; do is_live "$(owner_of "$runtime/sessions/$session")" || break; sleep 0.5; done
     fi
-    # A session still open in another dsh cannot be reopened here, and its folder is taken.
-    if [[ -z "$session" ]] || { is_session_id "$session" && is_live "$(owner_of "$runtime/sessions/$session")"; }; then
+    # A session still open in another dsh cannot be reopened here, and its folder is taken. What is not
+    # a session id is not reopened either (the plugin says so).
+    if ! is_session_id "$session" || is_live "$(owner_of "$runtime/sessions/$session")"; then
         session="session-$({ uuidgen || cat /proc/sys/kernel/random/uuid; } 2>/dev/null | tr '[:upper:]' '[:lower:]')"
         is_session_id "$session" && export C11_DSH_NEW_SESSION="$session"
     fi

@@ -165,6 +165,7 @@ else
     "${HOME}/.copilot/skills"
     "${HOME}/.pi/agent/skills"
     "${HOME}/.omp/agent/skills"
+    "${HOME}/.dsh/skills"
   )
 fi
 

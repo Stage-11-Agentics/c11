@@ -1,0 +1,6 @@
+# Sandbox guest only: the scripted keyless model route, made the default model of any profile.
+- insert:
+    - id: c11-sandbox-mock-llm
+      name: './dsh-mock-llm.mjs'
+- id: agent-default-model
+  config: { provider: c11mock, model: fixture }

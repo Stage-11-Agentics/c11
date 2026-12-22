@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Clone the golden Tart image on the sandbox host, boot it headless, and launch a c11 .app inside it.
-# Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,pi-live,omp-live,opencode-live]
+# Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,dsh,pi-live,omp-live,opencode-live]
 #        scripts/sandbox-up.sh <run-id> --app-source <name> [--allow-second] [--agents ...]
 set -euo pipefail
 
@@ -22,7 +22,7 @@ fi
 
 usage() {
   cat <<'EOF'
-Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,pi-live,omp-live,opencode-live]
+Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,dsh,pi-live,omp-live,opencode-live]
        scripts/sandbox-up.sh <run-id> --app-source <name> [--allow-second] [--agents ...]
 
 Clone c11-sandbox-golden on C11_SANDBOX_HOST (from the environment or
@@ -141,7 +141,7 @@ fi
 [[ -n "$run_id" ]] || { usage >&2; exit 1; }
 sandbox_validate_run_id "$run_id"
 if [[ -n "$agents" ]]; then
-  [[ "$agents" =~ ^(claude|codex|grok|pi|omp|pi-live|omp-live|opencode-live)(,(claude|codex|grok|pi|omp|pi-live|omp-live|opencode-live))*$ ]] || sandbox_die "--agents takes a comma-separated list of claude, codex, grok, pi, omp, pi-live, omp-live, opencode-live"
+  [[ "$agents" =~ ^(claude|codex|grok|pi|omp|dsh|pi-live|omp-live|opencode-live)(,(claude|codex|grok|pi|omp|dsh|pi-live|omp-live|opencode-live))*$ ]] || sandbox_die "--agents takes a comma-separated list of claude, codex, grok, pi, omp, dsh, pi-live, omp-live, opencode-live"
 fi
 rel=".c11-sandbox/apps/${run_id}"
 

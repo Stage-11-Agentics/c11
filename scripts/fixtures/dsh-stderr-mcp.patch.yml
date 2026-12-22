@@ -1,0 +1,10 @@
+# Sandbox guest only. Copied to ~/.dsh/cordis.patch.yml, the patch file every dsh profile reads, it
+# connects dsh to an MCP server that keeps writing to its error stream.
+- insert:
+    - id: c11-sandbox-stderr-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: stderr_fixture
+        transport: stdio
+        command: /usr/local/libexec/c11-sandbox/dsh/node/bin/node
+        args: ['/Users/admin/c11-sandbox/agents/dsh/dsh-stderr-mcp.mjs']

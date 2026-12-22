@@ -102,21 +102,23 @@ final class CLISocketPasswordTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(socket.servedAfterLogin, 1, "\(socket.lines)")
     }
 
-    /// The file read is the one step that can wait on a disk. Here it never
-    /// returns: the password path is a FIFO nobody writes to, so opening it
-    /// blocks. The hook must still answer at its deadline, without a login.
-    func testAHookAnswersAtItsDeadlineWhenThePasswordFileReadNeverReturns() throws {
-        let file = passwordFile
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        XCTAssertEqual(mkfifo(file.path, 0o600), 0, "mkfifo: errno \(errno)")
+    /// The file read is the one step that can wait on a disk. A Debug CLI's
+    /// test seam holds it for ten seconds here. The hook must still answer at
+    /// its quarter-second deadline, and send no login: the late read is dropped.
+    func testAHookAnswersAtItsDeadlineWhenThePasswordFileReadStalls() throws {
+        try savePasswordFile("from-the-file")
+        // A CLI without the seam reads the file at once and logs in, which this refuses.
         let socket = try FakeAppSocket(mode: .password(verify: { _ in false }))
         defer { socket.stop() }
 
-        // A hook that waited on the read would be ended by runCLI's watchdog, which throws.
-        let result = try runPermissionHook(socket: socket)
+        let started = Date()
+        let result = try runPermissionHook(
+            socket: socket, environment: ["C11_CLI_TEST_PASSWORD_READ_STALL_MS": "10000"])
+        let elapsed = Date().timeIntervalSince(started)
 
         XCTAssertEqual(result.status, 0, result.stderr)
         XCTAssertEqual(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "{}")
+        XCTAssertLessThan(elapsed, 5, "the hook waited on the password file read")
         XCTAssertFalse(socket.lines.contains { $0.hasPrefix("auth") }, "\(socket.lines)")
         XCTAssertEqual(socket.servedAfterLogin, 0)
     }

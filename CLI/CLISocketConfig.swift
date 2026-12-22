@@ -86,6 +86,15 @@ enum SocketPasswordResolver {
     }
 
     private static func loadFromFile() -> String? {
+        #if DEBUG
+        // Test seam, read only by a Debug CLI: with
+        // `C11_CLI_TEST_PASSWORD_READ_STALL_MS` set, this read takes that
+        // long first, as a disk that does not answer would.
+        if let raw = ProcessInfo.processInfo.environment["C11_CLI_TEST_PASSWORD_READ_STALL_MS"],
+           let milliseconds = Double(raw), milliseconds > 0 {
+            Thread.sleep(forTimeInterval: milliseconds / 1000)
+        }
+        #endif
         guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }

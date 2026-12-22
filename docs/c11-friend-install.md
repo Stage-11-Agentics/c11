@@ -88,7 +88,6 @@ c11 keeps its logs in `~/Library/Logs/c11`. Attach them if you're asked to.
      "$HOME/.config/c11" "$HOME/.c11" "$HOME/.c11-snapshots"
    find "$HOME/.local/state/herdr-core" -maxdepth 1 -name 'c11*' -exec rm -rf {} + 2>/dev/null
    defaults delete com.stage11.c11 2>/dev/null
-   security delete-generic-password -s com.stage11.c11.socket-control >/dev/null 2>&1
    ```
 
    If you installed the `c11` skill, also remove it from your agents' skills folders, for example `~/.claude/skills/c11`.

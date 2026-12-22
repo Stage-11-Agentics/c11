@@ -3,12 +3,6 @@ import Foundation
 import CryptoKit
 import Darwin
 import SQLite3
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
-#if canImport(Security)
-import Security
-#endif
 #if canImport(Sentry)
 import Sentry
 #endif
@@ -53,7 +47,6 @@ extension CMUXCLI {
         guard !client.isRelayed else { return }
         if let socketPassword = SocketPasswordResolver.resolve(
             explicit: explicitPassword,
-            socketPath: socketPath,
             deadline: SocketClient.processDeadline
         ) {
             let authResponse = try client.send(command: "auth \(socketPassword)")

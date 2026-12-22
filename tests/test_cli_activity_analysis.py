@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import re
+import shutil
 import tempfile
 import unittest
 
@@ -32,7 +33,9 @@ class ActivityCLI(unittest.TestCase):
         self.state = self.root / 'state'
         self.claude = self.root / 'claude'
         self.codex = self.root / 'codex'
-        for path in (self.state / 'events', self.claude, self.codex):
+        # Named in every run, so none reads the dsh home of whoever runs this.
+        self.dsh = self.root / 'dsh'
+        for path in (self.state / 'events', self.claude, self.codex, self.dsh):
             path.mkdir(parents=True)
         self.journal = self.root / 'lifecycle.sqlite3'
         with closing(sqlite3.connect(self.journal)) as db, db:
@@ -40,7 +43,7 @@ class ActivityCLI(unittest.TestCase):
         self.zone = 'UTC'
         self.cli = os.environ.get('C11_CLI_BIN', os.environ.get('C11_CLI', 'c11'))
 
-    def run_cli(self, command, *args, ok=True, default_window=False, auto_journal=True):
+    def run_cli(self, command, *args, ok=True, default_window=False, auto_journal=True, env=None):
         # Historical synthetic fixtures request full history explicitly. Tests of
         # the product's default window opt into the actual omitted-option path.
         if command == 'usage' and not default_window and not any(arg == '--since' or arg.startswith('--since=') for arg in args):
@@ -48,8 +51,8 @@ class ActivityCLI(unittest.TestCase):
         journal_args = ['--journal', str(self.journal)] if auto_journal else []
         proc = subprocess.run([self.cli, '--socket', str(self.root / 'absent.sock'), command,
                                '--state-root', str(self.state), '--claude-root', str(self.claude),
-                               '--codex-root', str(self.codex), *journal_args, *args],
-                              capture_output=True, text=True, timeout=20, env={**os.environ, 'TZ': self.zone})
+                               '--codex-root', str(self.codex), '--dsh-root', str(self.dsh), *journal_args, *args],
+                              capture_output=True, text=True, timeout=20, env={**os.environ, 'TZ': self.zone, **(env or {})})
         self.assertEqual(proc.returncode == 0, ok, proc.stderr + proc.stdout)
         return json.loads(proc.stdout) if ok and ('--json' in args or 'json' in args) else proc.stdout
 
@@ -1245,6 +1248,76 @@ class ActivityCLI(unittest.TestCase):
         self.assertEqual(result['totals']['calls'], 1)
         self.assertIn('codex_session_metadata_conflict', result['coverage_gaps'])
 
+    def dsh_log(self, session, rows, **header):
+        # Uncompressed logs, which dsh also writes; tests/test_dsh_usage.mjs covers its zstd frames.
+        folder = self.dsh / '--work--' / session
+        folder.mkdir(parents=True, exist_ok=True)
+        self.write(folder / 'session.v4.jsonl', [{'type': 'session', 'version': 4, 'id': session, 'createdAt': 0,
+            'isSeeded': False, 'delegationDepth': 0, **header}, *rows])
+
+    def dsh_row(self, seq, stamp, **usage):
+        when = datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
+        return {'type': 'assistant/message', 'seq': seq, 'time': int(when * 1000), 'data': {'turn': 0, 'step': seq,
+            'message': {'content': [{'type': 'text', 'text': 'PRIVATE-TEXT'}], 'source': {'provider': 'maker', 'model': 'dsh-model'}},
+            'stream': [], **({'usage': usage} if usage else {})}}
+
+    def node_folder(self, name, body=None):
+        folder = self.root / name
+        folder.mkdir()
+        if body:
+            (folder / 'node').write_text('#!/bin/sh\n' + body)
+            (folder / 'node').chmod(0o755)
+        return folder
+
+    def test_dsh_sessions_count_by_harness_and_join_their_panel(self):
+        self.dsh_log('root', [
+            self.dsh_row(0, '2026-01-02T00:00:00Z', inputTokens=100, outputTokens=10, cacheReadTokens=900, reasoningTokens=4),
+            self.dsh_row(1, '2026-01-02T00:01:00Z'),
+            self.dsh_row(2, '2026-02-02T00:00:00Z', inputTokens=5000, outputTokens=1)])
+        self.dsh_log('child', [self.dsh_row(0, '2026-01-02T00:00:30Z', inputTokens=20, outputTokens=2, cacheWriteTokens=3)],
+                     origin='subagent', parentSession='root', delegationDepth=1)
+        self.write(self.claude / 'session-a.jsonl', [self.claude_row()])
+        self.link('panel-dsh', 'root', 'dsh')
+        window = ('--since', '2026-01-01T00:00:00Z', '--until', '2026-01-03T00:00:00Z', '--json')
+        harness = self.run_cli('usage', '--by', 'harness', *window)
+        rows = {row['key']: row for row in harness['groups']}
+        self.assertEqual(set(rows), {'claude', 'dsh'})
+        self.assertEqual({key: rows['dsh'][key] for key in ('input_tokens', 'cache_read_tokens', 'cache_write_unknown_ttl_tokens',
+            'output_tokens', 'reasoning_output_tokens', 'calls')}, {'input_tokens': 120, 'cache_read_tokens': 900,
+            'cache_write_unknown_ttl_tokens': 3, 'output_tokens': 12, 'reasoning_output_tokens': 4, 'calls': 2})
+        self.assertEqual(harness['analysis_counts']['dsh_message_calls_without_usage'], 1)
+        self.assertIn('dsh_calls_without_usage', harness['coverage_gaps'])
+        panels = {row['key']: row['calls'] for row in self.run_cli('usage', '--by', 'panel', *window)['groups']}
+        self.assertEqual(panels, {'panel-dsh': 2, 'unattributed': 1})
+        self.assertNotIn('PRIVATE-TEXT', self.run_cli('usage', *window[:4]))
+
+    def test_dsh_history_that_cannot_be_read_is_a_named_gap(self):
+        self.dsh_log('root', [self.dsh_row(0, '2026-01-02T00:00:00Z', inputTokens=100, outputTokens=10)])
+        real = shutil.which('node')
+        def dsh_run(*folders, **env):
+            started = datetime.datetime.now()
+            result = self.run_cli('usage', '--by', 'harness', '--json',
+                                  env={'PATH': ':'.join([*map(str, folders), '/usr/bin', '/bin']), **env})
+            return (result['totals']['calls'], [gap for gap in result['coverage_gaps'] if 'dsh' in gap],
+                    (datetime.datetime.now() - started).total_seconds())
+        old = self.node_folder('old-node', 'exit 3\n')
+        broken = self.node_folder('broken-node', 'exit 1\n')
+        self.assertEqual(dsh_run(self.node_folder('no-node'))[:2], (0, ['dsh_node_with_zstd_unavailable']))
+        self.assertEqual(dsh_run(old)[:2], (0, ['dsh_node_with_zstd_unavailable']))
+        self.assertEqual(dsh_run(broken)[:2], (0, ['dsh_reader_failed']))
+        # A version manager's old node first on PATH does not hide a newer one.
+        good = self.node_folder('good-node', f'exec "{real}" "$@"\n')
+        self.assertEqual(dsh_run(old, broken, good)[:2], (1, []))
+        cut = self.node_folder('cut-node', f'"{real}" "$@" | grep -v done\n')
+        self.assertEqual(dsh_run(cut)[:2], (1, ['dsh_reader_incomplete']))
+        # The shim's child keeps the pipe open past the shim itself.
+        hung = self.node_folder('hung-node', '/bin/sleep 8\n')
+        calls, gaps, seconds = dsh_run(hung, C11_DSH_USAGE_TIMEOUT_SECONDS='1')
+        self.assertEqual((calls, gaps), (0, ['dsh_reader_timed_out']))
+        self.assertLess(seconds, 6)
+        self.dsh.rename(self.root / 'moved')
+        self.assertEqual(dsh_run(good)[:2], (0, ['missing_dsh_root']))
+
     @unittest.skipUnless(os.environ.get('C11_ACTIVITY_MEMORY_PROBE') == '1',
                          'large-history RSS probe runs on CI or explicitly admitted build-host job')
     def test_large_pre_window_history_has_bounded_resident_memory(self):
@@ -1258,7 +1331,7 @@ class ActivityCLI(unittest.TestCase):
                 {'input_tokens': 1, 'output_tokens': 1})) + '\n')
         proc = subprocess.run(['/usr/bin/time', '-l', self.cli, 'usage',
             '--state-root', str(self.state), '--claude-root', str(self.claude),
-            '--codex-root', str(self.codex), '--journal', str(self.journal),
+            '--codex-root', str(self.codex), '--dsh-root', str(self.dsh), '--journal', str(self.journal),
             '--since', '2026-01-02T00:00:00Z', '--json'], capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         result = json.loads(proc.stdout)
@@ -1285,7 +1358,7 @@ class ActivityCLI(unittest.TestCase):
         proc = subprocess.run(['/usr/bin/time', '-l', self.cli, 'report',
             '--instance', 'synthetic', '--state-root', str(self.state),
             '--claude-root', str(self.claude), '--codex-root', str(self.codex),
-            '--journal', str(self.journal), '--format', 'json'],
+            '--dsh-root', str(self.dsh), '--journal', str(self.journal), '--format', 'json'],
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         result = json.loads(proc.stdout)

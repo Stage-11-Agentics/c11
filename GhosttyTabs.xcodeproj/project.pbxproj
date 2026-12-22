@@ -681,6 +681,7 @@
 		C1F2E00002A1B2C3D4E5F719 /* omp in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1F2E00001A1B2C3D4E5F719 /* omp */; };
 		C1175300000000000000A002 /* dsh in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A001 /* dsh */; };
 		C1175300000000000000A004 /* dsh-c11.mjs in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A003 /* dsh-c11.mjs */; };
+		C1175500000000000000A004 /* dsh-usage.mjs in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1175500000000000000A003 /* dsh-usage.mjs */; };
 		C1175300000000000000A006 /* dsh-c11.patch.yml in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A005 /* dsh-c11.patch.yml */; };
 		C1175300000000000000A012 /* Dsh.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A011 /* Dsh.swift */; };
 		C1175300000000000000A022 /* DshAgentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A021 /* DshAgentTests.swift */; };
@@ -1088,6 +1089,7 @@
 				C1F2E00002A1B2C3D4E5F719 /* omp in Copy CLI */,
 				C1175300000000000000A002 /* dsh in Copy CLI */,
 				C1175300000000000000A004 /* dsh-c11.mjs in Copy CLI */,
+				C1175500000000000000A004 /* dsh-usage.mjs in Copy CLI */,
 				C1175300000000000000A006 /* dsh-c11.patch.yml in Copy CLI */,
 				C1F3E00002A1B2C3D4E5F719 /* grok in Copy CLI */,
 				C1F4E00002A1B2C3D4E5F719 /* opencode in Copy CLI */,
@@ -1680,6 +1682,7 @@
 		C1F2E00001A1B2C3D4E5F719 /* omp */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = Resources/bin/omp; sourceTree = SOURCE_ROOT; };
 		C1175300000000000000A001 /* dsh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = Resources/bin/dsh; sourceTree = SOURCE_ROOT; };
 		C1175300000000000000A003 /* dsh-c11.mjs */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Resources/bin/dsh-c11.mjs"; sourceTree = SOURCE_ROOT; };
+		C1175500000000000000A003 /* dsh-usage.mjs */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Resources/bin/dsh-usage.mjs"; sourceTree = SOURCE_ROOT; };
 		C1175300000000000000A005 /* dsh-c11.patch.yml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = "Resources/bin/dsh-c11.patch.yml"; sourceTree = SOURCE_ROOT; };
 		C1175300000000000000A011 /* Dsh.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Dsh.swift; path = Conversation/Strategies/Dsh.swift; sourceTree = "<group>"; };
 		C1175300000000000000A021 /* DshAgentTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = DshAgentTests.swift; path = DshAgentTests.swift; sourceTree = "<group>"; };
@@ -2109,6 +2112,7 @@
 				C1F2E00001A1B2C3D4E5F719 /* omp */,
 				C1175300000000000000A001 /* dsh */,
 				C1175300000000000000A003 /* dsh-c11.mjs */,
+				C1175500000000000000A003 /* dsh-usage.mjs */,
 				C1175300000000000000A005 /* dsh-c11.patch.yml */,
 				C1F3E00001A1B2C3D4E5F719 /* grok */,
 				C1F4E00001A1B2C3D4E5F719 /* opencode */,

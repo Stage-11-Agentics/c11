@@ -37,7 +37,7 @@ final class WorkspaceRemoteConnectionTests: XCTestCase {
         func configuration(_ record: URL) -> WorkspaceRemoteConfiguration {
             WorkspaceRemoteConfiguration(
                 destination: "c11-752.invalid", port: nil, identityFile: nil,
-                sshOptions: ["ProxyCommand=/usr/bin/env > '\(record.path).tmp' && /bin/mv '\(record.path).tmp' '\(record.path)'"],
+                sshOptions: ["ProxyCommand=/bin/sh -c \"/usr/bin/env > '\(record.path).tmp' && /bin/mv '\(record.path).tmp' '\(record.path)'\""],
                 localProxyPort: nil, relayPort: nil, relayID: nil, relayToken: nil, localSocketPath: nil, terminalStartupCommand: nil)
         }
         func check(_ record: URL, _ launch: String) throws {

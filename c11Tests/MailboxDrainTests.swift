@@ -91,7 +91,10 @@ final class MailboxDrainTests: XCTestCase {
         }
         XCTAssertTrue(result.claimed.isEmpty)
         let held = MailboxDrain.readURL(inbox: inbox).appendingPathComponent(MailboxLayout.envelopeFilename(id: idA))
-        XCTAssertEqual(failures, [.init(operation: .putBack, path: held.path, code: EACCES)])
+        XCTAssertEqual(failures.map(\.operation), [.putBack])
+        XCTAssertEqual(failures.map(\.code), [EACCES])
+        // Listing a folder under /var names it under /private/var.
+        XCTAssertTrue(failures.first?.path.hasSuffix(held.path) ?? false, "\(failures)")
     }
 
     func testRacingConsumersClaimEachEnvelopeExactlyOnce() throws {
@@ -1441,7 +1444,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
         defer { try? setMode(0o700, inbox) }
         let result = try recvOwn(["--ack"])
         XCTAssertNotEqual(result.status, 0, "recv --ack reported success with the mail still unread")
-        XCTAssertTrue(result.stderr.contains("creating the folder " + MailboxDrain.readURL(inbox: inbox).path), result.stderr)
+        XCTAssertTrue(result.stderr.contains("creating the folder ") && result.stderr.contains(MailboxDrain.readURL(inbox: inbox).path), result.stderr)
         XCTAssertTrue(result.stdout.contains("c11-40 seeded mail"), "recv hid mail it could read")
         XCTAssertTrue(pending(inbox))
     }
@@ -1455,7 +1458,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
         defer { try? setMode(0o700, read) }
         let blocked = try recvOwn(["--ack"])
         XCTAssertNotEqual(blocked.status, 0)
-        XCTAssertTrue(blocked.stderr.contains("moving it into " + read.path), blocked.stderr)
+        XCTAssertTrue(blocked.stderr.contains("moving it into ") && blocked.stderr.contains(read.path), blocked.stderr)
         XCTAssertTrue(blocked.stdout.contains("c11-40 seeded mail"))
         XCTAssertTrue(pending(inbox))
 

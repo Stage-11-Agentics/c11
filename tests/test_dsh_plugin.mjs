@@ -188,11 +188,14 @@ const tests = {
   },
 
   async 'a session that cannot be reopened is said, and its stored id is not replaced'() {
+    store('session-new')
     const dsh = await boot({
       env: { C11_DSH_SESSION: 'session-gone' },
       controller: { resolveAgent: async id => (id === 'session-gone' ? { error: new Error('not found') } : { agent: dsh.agentFor(id) }) },
     })
     await until('the new session', () => dsh.kinds().includes('session.created'))
+    await until('rest', () => dsh.kinds().includes('agent-hook idle'))
+    await sleep(100)
     assert.match(dsh.term.text, /session-gone could not be reopened: not found/)
     assert.ok(!dsh.kinds().includes('conversation push'))
     dsh.stop()
@@ -295,6 +298,7 @@ const tests = {
     const dsh = await boot()
     await until('the session', () => dsh.kinds().includes('agent-hook idle'))
     dsh.event('approval/asked', { id: 'quick', toolName: 'bash' })
+    await sleep(50)
     dsh.event('approval/decided', { id: 'quick', outcome: 'rejected' })
     dsh.event('approval/asked', { id: 'slow', toolName: 'bash' })
     await until('the approval', () => dsh.kinds().includes('notify --needs-you'))

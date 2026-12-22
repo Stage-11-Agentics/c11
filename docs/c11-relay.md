@@ -103,7 +103,7 @@ While c11 is away the CLI writes the show into its own machine's hc document `c1
 - **Through the relay:** turns, waits and the session's end as journal events without a session id (c11 attributes them to the panel's own terminal), the turn-end and needs-you notices, and the model label.
 - **Through the terminal:** the session's state as OSC 7501 (`working`, `blocked`, `idle`, `done`). It opens the mailbox gate for the typed doorbell, as Claude's own reports do.
 - **Not carried:** conversation push (no exact resume from here), prompt cache reports, and the native mail stream.
-- **The web page** listens on that machine's loopback only. c11 forwards no port for `--on`, so nothing here can open it; the panel's first line says so. The wrapper sets `C11_DSH_RELAY=1` for the plugin, which is the one switch for anything that needs the page to be reachable.
+- **The web page** listens on that machine's loopback only. c11 forwards no port for `--on`, so nothing here can open it; the panel's first line says so. c11 shows no sign-in for it either (`/url` prints the bare address), so it takes a browser on that machine that is already signed in; dsh prints its own sign-in address only when it is started with `C11_DSH_HOOKS_DISABLED=1`, as plain dsh. The wrapper sets `C11_DSH_RELAY=1` for the plugin, which is the one switch for anything that needs the page to be reachable.
 
 ## Linux machines and workspace containers (C11H-191)
 

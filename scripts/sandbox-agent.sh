@@ -108,11 +108,15 @@ sandbox_validate_kinds() {
 # zsh for the Tart host: credential export and the secret-free summaries of it.
 # These scripts run as `zsh -s` with the script on stdin, so any child that might
 # read stdin gets </dev/null, or it would swallow the rest of the script.
+# stdin: a script for the Tart host that needs the OpenRouter key. The key goes ahead of it on SSH
+# stdin, straight from this shell: bash keeps a heredoc in a temporary file, so it is never in one.
+sandbox_agent_on_host() {
+  { printf 'openrouter_key=%q\n' "${C11_SANDBOX_OPENROUTER_KEY:-}"; cat; } | sandbox_on_host
+}
+
 sandbox_agent_host_prelude() {
   printf 'seat_sh=%q\n' "$(c11_dev_host C11_SANDBOX_SEAT_SH 2>/dev/null || true)"
   printf 'claude_account=%q\n' "${C11_SANDBOX_CLAUDE_ACCOUNT:-}"
-  # Goes to the Tart host on SSH stdin with the rest of this script, never argv.
-  printf 'openrouter_key=%q\n' "${C11_SANDBOX_OPENROUTER_KEY:-}"
   cat <<'ZSH'
 [[ -n "$seat_sh" ]] || seat_sh="$HOME/src/overwatch/launcher/seat.sh"
 [[ "$seat_sh" != "~/"* ]] || seat_sh="$HOME/${seat_sh#\~/}"
@@ -545,7 +549,10 @@ for k in ${=kinds}; do
     omp) /usr/bin/sudo -n /bin/ln -sfn "$lib/omp-shim" /usr/local/bin/omp ;;
     omp-live) /usr/bin/sudo -n /bin/ln -sfn "$lib/omp-live-shim" /usr/local/bin/omp ;;
     dsh) /usr/bin/sudo -n /bin/ln -sfn "$lib/dsh-shim" /usr/local/bin/dsh ;;
-    dsh-live) /usr/bin/sudo -n /bin/ln -sfn "$lib/dsh-live-shim" /usr/local/bin/dsh ;;
+    dsh-live)
+      /usr/bin/sudo -n /usr/bin/install -m 755 "$HOME/c11-sandbox/agents/dsh/dsh-live-net.sh" "$lib/dsh-live-net"
+      /usr/bin/sudo -n "$lib/dsh-live-net" up || { print -u2 -- "dsh-live: the guest's network filter did not load"; exit 1 }
+      /usr/bin/sudo -n /bin/ln -sfn "$lib/dsh-live-shim" /usr/local/bin/dsh ;;
     opencode-live) /usr/bin/sudo -n /bin/ln -sfn "$lib/opencode-live-shim" /usr/local/bin/opencode ;;
   esac
   v="$(/usr/local/bin/${k%-live} --version </dev/null 2>/dev/null | head -n 1 || true)"
@@ -568,7 +575,7 @@ cmd_stage() {
     dsh_id="$(bash "$SCRIPT_DIR/fixtures/dsh-stage.sh" --id "$dsh_version" "$dsh_before")" || exit 1
   fi
   installer_b64="$(sandbox_agent_guest_installer | base64 | tr -d '\n')"
-  sandbox_on_host <<EOF
+  sandbox_agent_on_host <<EOF
 set -eu
 setopt pipefail
 $(sandbox_host_prelude)
@@ -943,7 +950,7 @@ cmd_verify_clean() {
     --control) control=1 ;;
     *) sandbox_die "verify-clean takes only --control" ;;
   esac
-  sandbox_on_host <<EOF
+  sandbox_agent_on_host <<EOF
 set -eu
 setopt pipefail
 $(sandbox_host_prelude)

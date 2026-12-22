@@ -45,7 +45,7 @@ STAGE_TIMEOUT_S = 900
 GUEST_TIMEOUT_S = 2700         # clone through teardown
 GUEST_WAIT_S = 900             # how long a built run waits for a free guest before deferring
 GUEST_POLL_S = 30
-RUN_TIMEOUT_S = 7500           # stage, slot admission, build, guest wait and guest
+RUN_TIMEOUT_S = 8100           # stage, slot admission, build, guest wait and guest, and 10 minutes over
 RETEST_GREEN_S = 24 * 60 * 60  # a new main tip on an already green dsh waits this long
 RETEST_RED_S = 6 * 60 * 60     # and this long on a red one
 APP = "c11 DEV.app"
@@ -180,9 +180,9 @@ def stage(ht, root: Path, worktree: Path, dsh: str, log_path: Path, live: dict) 
         except subprocess.TimeoutExpired:
             ht.kill_tree(proc.pid)
             proc.wait()
-            raise RuntimeError(f"staging dsh passed {STAGE_TIMEOUT_S}s")
-        finally:
             live.pop("pid", None)
+            raise RuntimeError(f"staging dsh passed {STAGE_TIMEOUT_S}s")
+        live.pop("pid", None)  # a signal leaves it, for run_once to end npm with the run
     said = " ".join(log_path.read_text(errors="replace").split())[-300:]
     if proc.returncode == 3:
         raise DshRefusesNode(said)
@@ -270,6 +270,18 @@ def run_guest(ht, run_id: str, run_dir: Path, products: Path, staged: Path, work
     return ht.read_jsonl(results)
 
 
+def clear_leftovers(ht, root: Path, events: Path) -> None:
+    """Before the disk is looked at: a guest whose run was killed, and old results, may be what fills it."""
+    ht.prune(root)
+    ht.SANDBOX_ROOT.mkdir(parents=True, exist_ok=True)
+    with (ht.SANDBOX_ROOT / "host-tests.run.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # the other lane holds it, and sweeps too
+        ht.sweep_orphans(events)
+
+
 def take_guest_turn(ht, events: Path):
     """(lock, None) once no guest runs and the other lane is idle, else (None, reason) after the wait.
     The lock is the host-app lane's own run lock: while it is held that lane starts nothing, and it
@@ -354,10 +366,10 @@ def run_once(root: Path, state: Path, ref: str, force: bool, dry_run: bool) -> i
         if decision != "run":
             return event(decision, dsh=dsh, tip=tip)
         # Staging and building use the disk and the processor, so they wait for the same room a guest does.
+        clear_leftovers(ht, root, events)
         reason = ht.guest_gate([], None, ht.load_average(), ht.free_gib(vm_folder()))
         if reason:
             return event("deferred", dsh=dsh, tip=tip, reason=reason)
-        ht.prune(root)
         run_dir = root / "results" / run_id
         run_dir.mkdir(parents=True)
         row["run_dir"] = str(run_dir)

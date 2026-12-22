@@ -113,18 +113,31 @@ data = sys.stdin.buffer.read()
 with open(os.environ["FAKE_SSH_LOG"], "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "stdin": data.decode("utf-8", "replace")}) + "\n")
 def here(b):
-    for old, new in ((b"/usr/bin/sudo -n ", b""), (b"/usr/local", guest.encode() + b"/usr/local"), (b"/Users/admin", guest.encode() + b"/home")):
+    for old, new in ((b"/usr/bin/sudo -n ", b""), (b"/usr/local", guest.encode() + b"/usr/local"), (b"/Users/admin", guest.encode() + b"/home"),
+                     (b"/usr/bin/sudo -n ", b""), (b"/sbin/pfctl", guest.encode() + b"/pfctl")):
         b = b.replace(old, new)
     return b
 script = command.endswith("zsh -s")
 env = {"HOME": guest + "/home", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": os.environ["FAKE_TMP"]}
 code = subprocess.run(["/bin/zsh", "-c", here(command.encode()).decode()], input=here(data) if script else data, env=env).returncode
-shim = guest + "/home/c11-sandbox/agents/dsh/dsh-shim.sh"  # arrives packed, so it is moved after it lands
-if os.path.exists(shim):
-    text = open(shim, "rb").read()
-    if guest.encode() not in text:
-        open(shim, "wb").write(here(text))
+for name in ("dsh-shim.sh", "dsh-live-net.sh"):  # these arrive packed, so they are moved after they land
+    packed = guest + "/home/c11-sandbox/agents/dsh/" + name
+    if os.path.exists(packed):
+        text = open(packed, "rb").read()
+        if guest.encode() not in text:
+            open(packed, "wb").write(here(text))
 sys.exit(code)
+'''
+
+# The guest's packet filter: remembers the rules it was given and whether it is on.
+FAKE_PFCTL = r'''#!/bin/sh
+d="$(dirname "$0")"
+case "$*" in
+  *"-f -"*) cat > "$d/pf.rules" ;;
+  *-E*) touch "$d/pf.on" ;;
+  *"-s info"*) [ ! -e "$d/pf.on" ] || echo "Status: Enabled" ;;
+  *"-s rules"*) cat "$d/pf.rules" 2>/dev/null || true ;;
+esac
 '''
 
 # The stand-in Node: npm "installs" a dsh that leaves a mark if anything ever runs it.
@@ -138,6 +151,7 @@ echo "dsh-standin 1.0"
 '''
 FAKE_NPM = r'''#!/bin/sh
 echo "$*" > "$FAKE_NPM_LOG"
+if [ -n "${FAKE_NPM_HANGS:-}" ]; then echo $$ > "$FAKE_NPM_HANGS"; exec sleep 30; fi
 mkdir -p node_modules/@deepseek-ai/dsh/lib node_modules/node-pty/prebuilds/darwin-arm64
 printf '#!/bin/sh\ntouch "%s"\n' "$TRIPWIRE" > node_modules/@deepseek-ai/dsh/lib/bin.js
 chmod 755 node_modules/@deepseek-ai/dsh/lib/bin.js
@@ -193,6 +207,20 @@ class HostStage(Base):
         self.assertEqual(self.stage(str(self.t / "stage"), "0.9.0-rc.1").stdout, out.stdout)
         self.assertFalse((self.t / "npm.log").exists(), "a finished stage is used again")
 
+    def test_a_killed_runs_half_made_stage_is_never_used(self):
+        root = self.t / "stage"
+        half = root / ("0.9.0-" + NODE_NAME) / "dsh/app"
+        half.mkdir(parents=True)
+        (half / "junk").write_text("half")
+        old, fresh = root / ".partial-old", root / ".partial-fresh"
+        for folder in (old, fresh):
+            folder.mkdir()
+        os.utime(old, (0, 0))
+        out = self.stage(str(root), "0.9.0")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertFalse((pathlib.Path(out.stdout.strip()) / "dsh/app/junk").exists())
+        self.assertEqual({p.name for p in root.iterdir()}, {"0.9.0-" + NODE_NAME, ".partial-fresh"})
+
     def test_the_pin_keeps_its_date_and_a_date_can_be_given(self):
         self.assertEqual(self.stage(str(self.t / "stage")).returncode, 0)
         self.assertRegex((self.t / "npm.log").read_text(), r"--before=\d{4}-\d\d-\d\d @deepseek-ai/dsh@")
@@ -219,6 +247,8 @@ class AgentStage(Base):
         tart.write_text('#!/bin/sh\ncase "$1" in\n  list) echo "Source Name Disk Size Accessed State"; cat "$FAKE_VMS" ;;\n  ip) echo 192.0.2.7 ;;\nesac\n')
         for f in (self.home / ".local/bin/ssh", tart):
             f.chmod(0o755)
+        (self.guest / "pfctl").write_text(FAKE_PFCTL)
+        (self.guest / "pfctl").chmod(0o755)
         self.vms = self.t / "vms"
         self.vms.write_text("local c11-sb-t1 50 32 now running\n")
         run = self.home / ".c11-sandbox/runs/t1"
@@ -274,6 +304,14 @@ class AgentStage(Base):
         self.assertRegex(ran, r"argv: --import \S*/dsh-live-guard\.mjs \S*/bin\.js web --patch \S*/dsh-live-llm\.patch\.yml --no-open")
         self.assertNotIn(DUMMY, ran)
         self.assertNotIn("API_KEY", ran)
+
+        # It starts only behind the guest's own filter, which covers what dsh starts as well.
+        rules = (self.guest / "pf.rules").read_text()
+        self.assertRegex(rules, r"pass out quick proto tcp from any to <openrouter> port 443 user \S+\nblock return out quick proto tcp from any to any user \S+ flags S/SA\nblock return out quick proto udp")
+        (self.guest / "pf.on").unlink()
+        off = self.guest_dsh("web", "--no-open")
+        self.assertEqual(off.returncode, 1)
+        self.assertIn("network filter is off", off.stderr)
 
         # verify-clean re-exports the key, searches for it, and fails when it is still somewhere.
         self.vms.write_text("")

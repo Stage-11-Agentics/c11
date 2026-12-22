@@ -434,6 +434,28 @@ exec '$root/$KIT_BIN/claude' "\$@"
 EOF
 }
 
+dsh_entry() { # bin/dsh: the kit's dsh wrapper, or the next dsh on PATH once an older installer took the kit's away
+  cat <<EOF
+#!/bin/sh
+# c11 dsh wrapper: c11 relay dsh entry, written by scripts/c11-atlas-relay.sh.
+# Session $session. Runs c11's dsh wrapper, which in a c11 terminal here gives
+# 'dsh web' c11's prompt; it then runs the next dsh on PATH.
+[ ! -x '$root/$KIT_BIN/dsh' ] || exec '$root/$KIT_BIN/dsh' "\$@"
+set -f; IFS=:
+for dir in \$PATH; do
+  if [ "\$dir" != '$root/bin' ] && [ -f "\$dir/dsh" ] && [ -x "\$dir/dsh" ]; then exec "\$dir/dsh" "\$@"; fi
+done
+echo "dsh: command not found" >&2
+exit 127
+EOF
+}
+
+# An installer from before dsh leaves bin/dsh in place and its manifest does not name it.
+is_our_dsh() { # <root> <owned>
+  is_ours "$1" bin/dsh "$2" && return 0
+  real_path "$1/bin/dsh" && [ -f "$1/bin/dsh" ] && [ ! -L "$1/bin/dsh" ] && [ "$(sha_of "$1/bin/dsh")" = "$(dsh_entry | sha256 | /usr/bin/awk '{print $1}')" ]
+}
+
 preflight_one() { # <session>: die, writing nothing, if an installer path holds a file not ours
   root=$(root_for "$1")
   owned=$(owned_before "$root" "$1")
@@ -445,6 +467,7 @@ preflight_one() { # <session>: die, writing nothing, if an installer path holds 
   for rel in $will; do
     real_path "$root/$rel" || die "$root/$rel exists through a symlink; nothing written"
     if [ -e "$root/$rel" ] || [ -L "$root/$rel" ]; then
+      if [ "$rel" = bin/dsh ] && session=$1 && is_our_dsh "$root" "$owned"; then continue; fi
       is_ours "$root" "$rel" "$owned" || die "$root/$rel exists and this installer did not write it (or it changed since); nothing written"
     fi
   done
@@ -531,15 +554,9 @@ EOF
     [ -e "$root/libexec/claude" ] || note_broken_chain "$root"
   fi
   if kit_has "$plan" dsh; then
-    write_file "$bin/dsh" 755 <<EOF
-#!/bin/sh
-# c11 dsh wrapper: c11 relay dsh entry, written by scripts/c11-atlas-relay.sh.
-# Session $session. Runs c11's dsh wrapper, which in a c11 terminal here gives
-# 'dsh web' c11's prompt; it then runs the next dsh on PATH.
-exec '$root/$KIT_BIN/dsh' "\$@"
-EOF
+    dsh_entry | write_file "$bin/dsh" 755
     extra="$extra bin/dsh"
-  elif is_ours "$root" bin/dsh "$owned"; then
+  elif is_our_dsh "$root" "$owned"; then
     rm -f "$bin/dsh"
   fi
   # Retired paths go only after the shims above no longer name them.
@@ -616,6 +633,8 @@ uninstall_one() { # <session>
     [ -n "$rel" ] && [ "$rel" != manifest.json ] || continue
     if is_ours "$root" "$rel" "$owned"; then rm -f "$root/$rel"; fi
   done
+  session=$1
+  if is_our_dsh "$root" "$owned"; then rm -f "$root/bin/dsh"; fi
   is_ours "$root" manifest.json "$owned" && rm -f "$root/manifest.json"
   find "$root" -depth -type d -empty -exec rmdir {} \; 2>/dev/null || true
   note_left "$root" "$owned"

@@ -120,7 +120,7 @@ To remove it, stop it, then run each of these on its own:
 /bin/rm -f "$HOME/.config/stage11/c11-dsh-lane.env"
 ```
 
-Revoke its board token too. Nothing else on the host belongs to this lane.
+Revoke its board token too. Nothing else on the host belongs to this lane; npm's cache lives in the stage while it is built and goes with it.
 
 ## Tests
 

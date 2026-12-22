@@ -414,6 +414,9 @@ touched. The plugin answers `accepted` only when the session claims that prompt
 
 - **Busy** (a running turn, a wait, a line being sent, or anything already in
   the session's queue): refused before anything is queued.
+- **Read too late** (dsh was too busy to look, or opening the session took too
+  long): refused before anything is queued. c11 stamps each frame with
+  `sent_at_ms`, and the 1.5 seconds count from there.
 - **Not claimed within 1.5 seconds:** the plugin removes the prompt from the
   session's queue and then refuses, inside c11's two-second bound. A prompt dsh
   admits only later is removed when it arrives.

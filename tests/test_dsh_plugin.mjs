@@ -158,7 +158,7 @@ async function mailbox({ env = {}, prompt } = {}) {
     })
   })
   await new Promise(resolve => server.listen(socketPath, resolve))
-  const queue = [], asked = []
+  const queue = [], asked = [], opening = { ms: 0 }
   const inbox = {
     nextStep: [], get nextTurn() { return [...queue] },
     remove(id) { const at = queue.findIndex(message => message.id === id); if (at >= 0) queue.splice(at, 1); return at >= 0 },
@@ -166,13 +166,16 @@ async function mailbox({ env = {}, prompt } = {}) {
   const admit = request => { asked.push(request); queue.push({ id: `m-${request.requestId}`, source: { kind: 'user', rpcId: request.requestId }, text: request.content[0].text }); return { accepted: true } }
   const dsh = await boot({
     env: { C11_SOCKET_PATH: socketPath, C11_AGENT_INTERACTIVE_PID: String(process.pid), ...env },
-    controller: { prompt: request => (prompt ? prompt(request, admit) : admit(request)) },
+    controller: {
+      prompt: request => (prompt ? prompt(request, admit) : admit(request)),
+      resolveAgent: async id => { await sleep(opening.ms); return { agent: dsh.agentFor(id) } },
+    },
     before: () => {},
   })
   dsh.agentFor('session-new').inbox = inbox
   return {
-    dsh, queue, asked, frames, subscribed,
-    ring: id => peers.at(-1).write(JSON.stringify({ type: 'deliver', delivery_id: id, text: DOORBELL }) + '\n'),
+    dsh, queue, asked, opening, frames, subscribed,
+    ring: (id, sentAt = Date.now()) => peers.at(-1).write(JSON.stringify({ type: 'deliver', delivery_id: id, text: DOORBELL, sent_at_ms: sentAt }) + '\n'),
     claim: () => { const message = queue.shift(); dsh.fire('agent/inbox/claimed', { agent: dsh.agentFor('session-new'), message, turn: 1 }); return message },
     end: () => { dsh.stop(); for (const peer of peers) peer.destroy(); server.close() },
   }
@@ -571,6 +574,27 @@ const tests = {
     late.admit()
     await sleep(20)
     assert.deepEqual([mail.frames[1].type, mail.queue.length], ['rejected', 0])
+    mail.end()
+  },
+
+  async 'mail c11 has given up on is never sent to dsh'() {
+    const mail = await mailbox()
+    await until('the subscription', () => mail.subscribed.length === 1)
+    // Read late, as after dsh was too busy to look: c11's two seconds ran out, and it typed instead.
+    mail.ring('stale', Date.now() - 1600)
+    await until('the refusal', () => mail.frames.length === 1)
+    // Opening the session takes the rest of the time.
+    mail.opening.ms = 120
+    mail.ring('slow', Date.now() - 1400)
+    await until('the second refusal', () => mail.frames.length === 2)
+    mail.opening.ms = 0
+    assert.deepEqual([mail.frames.map(({ type }) => type), mail.asked], [['rejected', 'rejected'], []])
+    // The time left is what counts, not a fresh 1.5 s.
+    const at = Date.now()
+    mail.ring('short', at - 1200)
+    await until('the third refusal', () => mail.frames.length === 3)
+    assert.ok(Date.now() - at < 1000, `${Date.now() - at} ms`)
+    assert.deepEqual([mail.asked.length, mail.queue.length], [1, 0])
     mail.end()
   },
 

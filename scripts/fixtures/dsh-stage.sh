@@ -37,7 +37,12 @@ if [[ "$version" == "$DSH_PIN" && -z "$before" ]]; then before="$DSH_PIN_BEFORE"
 
 dir="$root/$name"
 if [[ ! -f "$dir/complete" ]]; then
-  /bin/rm -rf "$dir"
+  # Built beside its place and moved in whole, so nothing a killed run left behind is ever used or
+  # written into. An hour is past any run's time.
+  final="$dir"
+  mkdir -p "$root"
+  /usr/bin/find "$root" -maxdepth 1 -name '.partial-*' -mmin +60 -exec /bin/rm -rf {} +
+  dir="$(/usr/bin/mktemp -d "$root/.partial-XXXXXX")"
   mkdir -p "$dir/dsh/app"
   /usr/bin/curl -fsSL --max-time 600 -o "$dir/node.tgz" "$NODE_DIST/$NODE_VERSION/$NODE.tar.gz" || die "could not download $NODE"
   echo "$NODE_SHA256  $dir/node.tgz" | /usr/bin/shasum -a 256 -c - >/dev/null || die "$NODE has the wrong checksum"
@@ -45,7 +50,7 @@ if [[ ! -f "$dir/complete" ]]; then
   /bin/mv "$dir/dsh/$NODE" "$dir/dsh/node"
   /bin/rm -f "$dir/node.tgz"
   echo '{"name":"c11-dsh-stage","private":true}' > "$dir/dsh/app/package.json"
-  (cd "$dir/dsh/app" && PATH="$dir/dsh/node/bin:$PATH" npm install --ignore-scripts --no-audit --no-fund \
+  (cd "$dir/dsh/app" && PATH="$dir/dsh/node/bin:$PATH" npm_config_cache="$dir/npm-cache" npm install --ignore-scripts --no-audit --no-fund \
     ${before:+"--before=$before"} "@deepseek-ai/dsh@$version" </dev/null >/dev/null) || die "could not install dsh $version"
   # Reads two package.json files and compares versions; loads nothing of dsh's.
   "$dir/dsh/node/bin/node" - "$dir/dsh" <<'JS' || die "dsh $version does not accept $NODE; move the Node pin in scripts/fixtures/dsh-stage.sh" 3
@@ -57,6 +62,13 @@ JS
   for helper in "$dir"/dsh/app/node_modules/node-pty/prebuilds/darwin-*/spawn-helper; do
     if [[ -f "$helper" ]]; then /bin/chmod 755 "$helper"; fi
   done
+  /bin/rm -rf "$dir/npm-cache"
   : > "$dir/complete"
+  /bin/chmod 755 "$dir"
+  [[ -f "$final/complete" ]] || /bin/rm -rf "$final"
+  # rename(2) refuses a folder with something in it: another run's, finished first, stays.
+  if /usr/bin/perl -e 'exit(rename($ARGV[0], $ARGV[1]) ? 0 : 1)' "$dir" "$final"; then dir="$final"
+  elif [[ -f "$final/complete" ]]; then /bin/rm -rf "$dir"; dir="$final"
+  else die "could not move the stage to $final"; fi
 fi
 echo "$dir"

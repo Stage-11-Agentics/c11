@@ -348,15 +348,18 @@ function nativeMail({ ctx, guard, panel, sessionID, idle, open, prompt }) {
     const message = agent && queued(agent).find(({ source }) => source?.rpcId === requestId)
     if (message) agent.inbox.remove(message.id)
   }
-  const deliver = async text => {
+  const deliver = async (text, _attempt, sentAt) => {
     if (current) throw new Error('busy')
+    // Counted from c11's own send: dsh may have been too busy to read this until c11 had given up.
+    const until = Math.min(Date.now(), Number.isFinite(sentAt) ? sentAt : Infinity) + MAIL_CLAIM_MS
     const mine = current = { agent: null, requestId: randomUUID(), claimed: false, settle: () => {} }
     let timer
     try {
       const agent = await open()
       if (stopped || !idle() || agent.status !== 'idle' || queued(agent).length) throw new Error('busy')
+      if (Date.now() >= until) throw new Error('late')
       mine.agent = agent
-      const settled = new Promise(resolve => { mine.settle = resolve; timer = setTimeout(resolve, MAIL_CLAIM_MS) })
+      const settled = new Promise(resolve => { mine.settle = resolve; timer = setTimeout(resolve, until - Date.now()) })
       const admitted = prompt(mine.requestId, text)
       await Promise.race([settled, admitted.then(() => settled)])
       if (mine.claimed) return

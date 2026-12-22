@@ -285,6 +285,18 @@ printf '# edited\n' >> "$kit_bin/dsh-c11.mjs"
 check "dsh: with one of its three files no longer c11's, a standalone reinstall takes bin/dsh away" \
   "run install --session c11-t --cli '$tmp/standalone/c11' >/dev/null 2>&1 && [ ! -e '$root/bin/dsh' ] && [ ! -e '$kit_bin/dsh' ]"
 /bin/rm -f "$kit_bin/dsh-c11.mjs"
+# An installer from before dsh drops the kit's three files and leaves bin/dsh, unnamed in its manifest.
+entry="$tmp/dsh-entry"
+run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null; cp -p "$root/bin/dsh" "$entry"
+/bin/rm -f "$app/Resources/bin/dsh"
+run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null; cp -p "$entry" "$root/bin/dsh"
+/bin/rm -f "$kit_bin/dsh"
+/bin/rm -f "$dsh_args"; "${claude_env[@]}" C11_TEST_ARGS="$dsh_args" "$root/bin/dsh" web --port 1 >/dev/null 2>&1 || true
+check "dsh: left behind by an older installer, bin/dsh still runs the real dsh, once" \
+  "[ \"\$(grep -c '^CALL\$' '$dsh_args')\" = 1 ] && [ \"\$(sed -n '2,4p' '$dsh_args' | tr '\n' ' ')\" = 'web --port 1 ' ]"
+cp "$here/Resources/bin/dsh" "$app/Resources/bin/dsh"
+check "dsh: and the next install takes it back" \
+  "run install --session c11-t --cli '$app/Resources/bin/c11' >/dev/null 2>&1 && [ -x '$kit_bin/dsh' ] && grep -q '\"bin/dsh\"' '$root/manifest.json'"
 run install --session c11-t --cli "$app/Resources/bin/c11" >/dev/null
 
 stamp="$(stat -f %m "$kit_bin/c11")"; sleep 1

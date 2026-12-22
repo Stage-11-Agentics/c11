@@ -277,6 +277,39 @@ class Lane(Base):
         self.assertEqual(self.tart("clone") + self.rows(), [])
         self.assert_no_guest_left()
 
+    def test_a_killed_runs_guest_goes_even_when_the_disk_is_low(self):
+        vm = "c11-ht-dsh-gone"
+        self.vms.write_text(json.dumps({"c11-sandbox-golden": "stopped", vm: "running"}))
+        owned = self.t / "sandbox/host-tests/owned"
+        owned.mkdir(parents=True)
+        (owned / f"{vm}.json").write_text(json.dumps({"vm": vm, "root": str(self.root), "pid": 2 ** 22 + 1, "lane": "gone"}))
+        self.free = [79.0]
+        self.assertEqual(self.run_lane(), 0)
+        self.assertEqual(self.events()[-1]["reason"], "only 79 GiB free")
+        self.assert_no_guest_left()
+
+    def test_a_stop_while_staging_ends_npm_and_leaves_no_stage(self):
+        npm = self.t / "npm.pid"
+        os.environ["FAKE_NPM_HANGS"] = str(npm)
+
+        def when_started():
+            end = time.monotonic() + 15
+            while not (npm.exists() and npm.read_text().strip()) and time.monotonic() < end:
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+        worker = threading.Thread(target=when_started)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.assertEqual(self.run_lane(), 1)
+        self.assertEqual(self.rows()[-1]["state"], "stopped")
+        time.sleep(0.3)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(npm.read_text()), 0)
+        self.assertEqual([p.name for p in (self.root / "stage").glob("*") if (p / "complete").exists()], [])
+        del os.environ["FAKE_NPM_HANGS"]
+        self.assertEqual(self.run_lane(), 0)
+        self.assertEqual(self.rows()[-1]["state"], "success")
+
     def during_the_checks(self, act):
         started = self.t / "checks-started"
         os.environ["FAKE_HANG"] = str(started)

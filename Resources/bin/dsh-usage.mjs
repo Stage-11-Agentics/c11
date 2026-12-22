@@ -205,6 +205,7 @@ async function readCalls(file) {
   const calls = []
   const legacy = file.header.version < 2
   let route = {}, cut, open
+  const summarized = new Set()
   const add = (row, n, u, extra) => calls.push({ q: row.seq, t: time(row.time), n, u, ...extra })
   const attempt = (row, turn, step, u) => add(row, 'attempt', u, { ...route, id: `${turn}/${step}` })
   // Formats 0 and 1: `open` is the attempt whose chunks are arriving.
@@ -268,11 +269,13 @@ async function readCalls(file) {
       case 'compaction/summary':
         // A summary with neither usage nor this mark came from a template, not a model call.
         if (data.usage !== undefined || data.llmStreamCall === true) {
+          summarized.add(data.compactionId)
           add(row, 'compaction', tokens(data.usage), { p: text(data.provider), m: text(data.model), id: data.compactionId })
         }
         break
       case 'compaction/end':
-        if (data.error !== undefined) add(row, 'compaction', undefined, { id: data.compactionId })
+        // The call is already counted when it was the commit after the summary that failed.
+        if (data.error !== undefined && !summarized.has(data.compactionId)) add(row, 'compaction', undefined, { id: data.compactionId })
         break
       case 'session/title-llm-request':
         add(row, 'title', undefined, {})

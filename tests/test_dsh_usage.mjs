@@ -72,6 +72,7 @@ const tests = {
       route('model-a'), attempt(0, usage(7, 2)), attempt(0), message(0, usage(100, 40, { cacheReadTokens: 900, cacheWriteTokens: 5, reasoningTokens: 30 })),
       ['compaction/summary', { compactionId: 'c1', summary: [{ type: 'text', text: SECRET }], provider: 'maker', model: 'model-b', usage: usage(50, 5), llmStreamCall: true }],
       ['compaction/summary', { compactionId: 'c2', summary: [], provider: 'none', model: 'template' }],
+      ['compaction/end', { compactionId: 'c1', error: 'the commit failed' }], ['compaction/end', { compactionId: 'c3', error: 'the call failed' }],
       ['tool/result', { turn: 0, step: 0, message: { content: `"usage" ${SECRET}` } }], message(1),
       ['session/title-llm-request', { system: SECRET }], ['web/deepseek-search-llm-request', { query: SECRET }],
     ])
@@ -83,7 +84,7 @@ const tests = {
       ['s1', 'compaction', 'maker', 'model-b', [50, 5, 0, 0, 0]],
     ])
     assert.equal(got.usage[1].t, rows[3].time)
-    assert.deepEqual(got.unrecorded, ['attempt', 'message', 'title', 'web_search'])
+    assert.deepEqual(got.unrecorded, ['attempt', 'compaction', 'message', 'title', 'web_search'])
     assert.deepEqual(got.gaps, [])
   },
   'reads only the highest generation, by number, in either encoding'() {

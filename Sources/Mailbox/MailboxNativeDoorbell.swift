@@ -485,6 +485,7 @@ final class MailboxNativeDoorbell {
                  inlineText: String? = nil, inlineIDs: [String] = [], diagnostic: ((FailureDiagnostic) -> Void)? = nil,
                  reply: @escaping (Result, @escaping () -> Void) -> Void) -> UUID {
         let requestID = UUID()
+        let sentAt = Date()
         lock.lock()
         guard var listener = listeners[registration.panelID], listener.registration.id == registration.id else {
             lock.unlock(); reply(.failed("native_unavailable"), {}); return requestID
@@ -505,8 +506,10 @@ final class MailboxNativeDoorbell {
                 && current?.pending[requestID]?.failed == false
             lock.unlock()
             guard shouldSend else { return }
+            // The deadline runs from here, so a consumer that read this late can tell and refuse it.
             var frame: [String: Any] = ["type": "deliver", "delivery_id": requestID.uuidString,
-                                        "text": inlineText ?? MailboxDoorbell.text]
+                                        "text": inlineText ?? MailboxDoorbell.text,
+                                        "sent_at_ms": Int64(sentAt.timeIntervalSince1970 * 1000)]
             if inlineText != nil {
                 frame["inline"] = true
                 // A bridge that outlives this process reports these back (C11H-184).

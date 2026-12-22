@@ -18,6 +18,10 @@ if [ "$mode" = live ]; then
     echo "dsh: $key missing; run scripts/sandbox-agent.sh <run-id> stage dsh-live" >&2
     exit 1
   fi
+  if ! /usr/bin/sudo -n /usr/local/libexec/c11-sandbox/dsh-live-net check; then
+    echo "dsh: this guest's network filter is off; run scripts/sandbox-agent.sh <run-id> stage dsh-live" >&2
+    exit 1
+  fi
 else
   patch="$fixtures/dsh-mock-llm.patch.yml"
   guard="$fixtures/dsh-loopback-guard.mjs"

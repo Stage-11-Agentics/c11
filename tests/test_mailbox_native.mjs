@@ -118,6 +118,16 @@ test('hc inventory pending retries birth, then subscribes without consuming mail
   assert.deepEqual(delivered, [doorbellText]);
 });
 
+test('a line that is not an object drops the connection, never the process', { timeout: 5000 }, async t => {
+  const f = await fixture(t, (socket, frame, subscriptions) => {
+    if (frame.method !== 'mailbox.native.subscribe') return;
+    accept(socket);
+    if (subscriptions.length === 1) socket.write('null\n');
+  });
+  f.subscribe('odd');
+  await until(() => f.subscriptions.length === 2);
+});
+
 test('replacement retires the old consumer without a reconnect contest', { timeout: 5000 }, async t => {
   let active;
   let oldDeliveries = 0;

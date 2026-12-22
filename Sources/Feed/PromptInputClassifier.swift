@@ -23,8 +23,8 @@ enum PromptChooserKind: String, Equatable, Sendable {
     /// Claude Code's rate-limit options menu, `What do you want to do?`
     /// under `You've hit your … limit` (C11H-320).
     case usageLimit = "usage_limit"
-    /// Claude Code's question dialog (`AskUserQuestion`), in any of its forms,
-    /// or another numbered Claude dialog c11 has no closer name for (C11-751).
+    /// Claude Code's question dialog (`AskUserQuestion`), in any of its forms
+    /// (C11-751).
     case question
 }
 
@@ -297,12 +297,16 @@ enum PromptInputClassifier {
             return Analysis(classification: .init(state: .dialog, draftLength: nil, dialogKind: kind), composerText: nil)
         }
         // C11-751: Claude Code's question and plan dialogs, before any composer is read: one of their forms
-        // keeps the composer on screen under the dialog.
-        if isClaude(harness) {
+        // keeps the composer on screen under the dialog. A chooser c11 already names keeps its own reader and
+        // its name.
+        if isClaude(harness), supportedChooserKind(lines, cursorY: region.cursorY) == nil {
             let cursorWindow = PromptRegionRows(complete: region.complete, rows: region.rows, cells: region.cells,
                                                 text: region.text, wrapFlags: region.wrapFlags)
-            if let kind = captured.screenBottom.flatMap(claudeOpenDialog) ?? claudeOpenDialog(cursorWindow) {
-                return Analysis(classification: .init(state: .dialog, draftLength: nil, dialogKind: kind.rawValue),
+            let found = [captured.screenBottom.flatMap(claudeOpenDialog), claudeOpenDialog(cursorWindow)].compactMap { $0 }
+            if !found.isEmpty {
+                // Either window may hold the rows that name it.
+                let kind = found.compactMap(\.kind).first
+                return Analysis(classification: .init(state: .dialog, draftLength: nil, dialogKind: kind?.rawValue),
                                 composerText: nil)
             }
         }
@@ -895,6 +899,11 @@ enum PromptInputClassifier {
         return nil
     }
 
+    /// C11-751: what `claudeOpenDialog` found. `kind` is nil for a dialog it cannot name.
+    struct ClaudeOpenDialog: Equatable {
+        let kind: PromptChooserKind?
+    }
+
     /// C11-751: a Claude Code dialog that is open now, read from one window of the screen (the bottom rows, or
     /// the rows around the cursor): the question dialog (`AskUserQuestion`) and the plan approval
     /// (`ExitPlanMode`), as Claude Code 2.1.355 draws them. Two shapes:
@@ -910,14 +919,23 @@ enum PromptInputClassifier {
     ///
     /// A quoted copy higher in the transcript matches neither: the first needs the footer to be the last
     /// printed row, the second needs the hint directly above the live composer's rule. Nil for anything else.
-    /// A permission prompt is named before this is asked (`supervisorDialog`).
-    static func claudeOpenDialog(_ window: PromptRegionRows) -> PromptChooserKind? {
+    /// A permission prompt is named before this is asked (`supervisorDialog`), and so is a chooser c11
+    /// already names (`supportedChooserKind`).
+    ///
+    /// The dialog is named when the window holds the rows that say which it is: the plan approval's
+    /// `Would you like to proceed?` or `Exit plan mode?`, or the question dialog's `Ask` header. Any other
+    /// numbered Claude dialog of the first shape (a picker the operator opened) is a dialog with no name.
+    static func claudeOpenDialog(_ window: PromptRegionRows) -> ClaudeOpenDialog? {
         guard let physical = boundedLines(window) else { return nil }
         let lines = logicalLines(physical, paintFull: window.wrapFlags ? nil : fullRows(window))
         guard let last = lines.indices.last(where: { !isBlank(lines[$0]) }) else { return nil }
-        func kind(above index: Int) -> PromptChooserKind {
-            let text = collapsedLowercased(lines[max(0, index - 14)..<index].map(\.text).joined(separator: " "))
-            return text.contains("would you like to proceed?") || text.contains("exit plan mode?") ? .plan : .question
+        func kind(above index: Int) -> ClaudeOpenDialog {
+            let above = lines[max(0, index - 14)..<index].map { collapsedLowercased($0.text) }
+            let text = above.joined(separator: " ")
+            if text.contains("would you like to proceed?") || text.contains("exit plan mode?") {
+                return ClaudeOpenDialog(kind: .plan)
+            }
+            return ClaudeOpenDialog(kind: above.contains { $0 == "ask" || $0.hasPrefix("ask ") } ? .question : nil)
         }
         func hasOption(above index: Int) -> Bool {
             lines[max(0, index - 14)..<index].contains { isClaudeOptionRow($0) || isNumberedClaudeOption($0) }

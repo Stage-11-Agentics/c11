@@ -313,6 +313,9 @@ struct JournalSnapshot: Codable, Equatable {
     var sessionEndedAtMs: Int64? = nil
     var sessionEndedRootExit: JournalRootExitWitness? = nil
     var usageLimit: JournalUsageLimit? = nil
+    /// C11-751: the turn ids this panel's journal has moved on from, oldest first, bounded
+    /// (`ClaudeSelfStartedTurn.rememberedTurns`). A hook that names one of them is a late one.
+    var pastTurnIDs: [String]? = nil
     var isHistorical: Bool { confirmation == .unconfirmed || connection != .live }
     var paintsAttention: Bool { phase == .blocked || phase == .error || usageLimit != nil }
     func isFresh(at now: Int64) -> Bool { now >= observedAtMs && now - observedAtMs <= 30_000 }

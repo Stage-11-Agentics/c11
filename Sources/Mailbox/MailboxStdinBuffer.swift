@@ -645,19 +645,25 @@ enum MailboxStdinDelivery {
         return snapshot.phase == .working || snapshot.phase == .blocked
     }
 
-    /// C11-751: a live journal that is blocked: the agent has a question, a
-    /// plan review or a permission prompt open and is waiting for the
-    /// operator's answer. Anything typed then lands in that dialog, so the
+    /// C11-751: a live journal that is blocked on a question or a plan
+    /// review: the agent has that dialog open and is waiting for the
+    /// operator's answer. Anything typed then lands in the dialog, so the
     /// mail holds as `dialog` on the journal's word alone, before any screen
     /// is read and whatever the turn clock says. The journal learns of the
     /// dialog from the tool call that opens it (Claude Code's `PreToolUse`
     /// for `AskUserQuestion` and `ExitPlanMode`) and of its end from the
-    /// answer's own hook, the turn's end, or the agent's next turn. A restored
-    /// row, or one an interrupt left unconfirmed, is not live and holds
-    /// nothing here: the screen read then decides.
+    /// answer's own hook, the end of its turn, or the agent's next turn. A row
+    /// that is not live (restored and not confirmed since, or left unconfirmed
+    /// by an interrupt) holds nothing here: the screen read then decides.
+    ///
+    /// A permission prompt is not named here. No hook reports its answer, so
+    /// the journal keeps an approved tool blocked until its turn ends; that
+    /// wait is a turn in progress (`journalTurnOpen`, which holds every write
+    /// the same way), and its prompt is named `dialog` by the screen read
+    /// while it is on screen.
     static func journalAskOpen(_ snapshot: JournalSnapshot?) -> Bool {
-        guard let snapshot, !snapshot.isHistorical else { return false }
-        return snapshot.phase == .blocked
+        guard let snapshot, !snapshot.isHistorical, snapshot.phase == .blocked else { return false }
+        return snapshot.reason == .question || snapshot.reason == .planReview
     }
 
     /// Codex can publish `turn_aborted` and the following `task_started` as

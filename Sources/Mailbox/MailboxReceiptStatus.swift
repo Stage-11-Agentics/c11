@@ -431,7 +431,11 @@ enum MailboxReceiptStatus {
                  "agent_unconfirmed",
                  // Written only by an older c11, which held a panel's mail while the panel's own flag was up.
                  "flagged":
-                if [.notPushed, .pending, .notRung].contains(recipient.delivery) {
+                // C11-751: a dialog that was answered leaves a turn in progress. The closed gate's row then
+                // replaces the `dialog` hold, so status does not go on naming a dialog that is gone.
+                let answeredDialog = reason == "gate_closed" && recipient.delivery == .held
+                    && recipient.deliveryReason == "dialog"
+                if [.notPushed, .pending, .notRung].contains(recipient.delivery) || answeredDialog {
                     set(.pending)
                     wait((row["hold"] as? String) ?? reason, holdSince)
                 }
@@ -443,6 +447,10 @@ enum MailboxReceiptStatus {
             // "waiting for the next idle prompt" it would hide that while the agent sits idle (C11-742). A rescan
             // queues the mail again for an agent that has just arrived, so it starts over.
             if recipient.delivery == .notRung, reason != "inbox_rescan" { break }
+            // C11-751: nor does it hide a hold the skip before it named. A dialog the agent's journal holds
+            // open writes no further row until it closes, so this row would otherwise have the last word and
+            // the mail would read as waiting for an idle prompt for as long as the dialog stays open.
+            if recipient.delivery == .held, reason != "inbox_rescan" { break }
             // A queue row keeps the reason the skip before it named.
             let kept = recipient.delivery == .pending ? recipient.waitReason : nil
             let keptSince = recipient.waitSince

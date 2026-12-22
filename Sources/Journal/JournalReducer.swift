@@ -82,6 +82,7 @@ enum JournalReducer {
             s.reason = nil
             s.terminalBarrier = false
             s.terminalRank = 0
+            s.nativeWatermarks.removeValue(forKey: ClaudeQueuedPrompt.key)
         }
         // C11H-123: when Codex's own signal ended a turn, on the Codex's clock.
         func noteCodexTurnEnd(_ snapshot: inout JournalSnapshot) {
@@ -150,6 +151,7 @@ enum JournalReducer {
                 s.reason = nil
                 s.terminalBarrier = false
                 s.terminalRank = 0
+                s.nativeWatermarks.removeValue(forKey: ClaudeQueuedPrompt.key)
                 if newProcess {
                     // Teardown evidence belongs to the newly verified process
                     // (C11H-271), never to the launch before it.
@@ -180,6 +182,9 @@ enum JournalReducer {
             if s.terminalBarrier, let turn = d.turnID, turn == s.turnID {
                 return unchanged(.duplicateEvidence, "turn_already_terminal")
             }
+            // C11-751: a prompt sent while this turn runs is queued; the mark outlives the turn's end.
+            let queuedPrompt = ClaudeQueuedPrompt.isOne(d, in: s, historical: context.historical)
+            if queuedPrompt { s.nativeWatermarks[ClaudeQueuedPrompt.key] = d.emittedAtMs }
             if s.phase == .blocked {
                 // The existing native submission boundary is positive continuation;
                 // tool/status activity is not. Missing IDs remain explicitly missing.
@@ -201,6 +206,7 @@ enum JournalReducer {
             if s.phase == .working && (d.turnID == nil || d.turnID == s.turnID) {
                 return duplicate("turn_already_working")
             }
+            if !queuedPrompt { s.nativeWatermarks.removeValue(forKey: ClaudeQueuedPrompt.key) }
             s.phase = .working
             s.turnID = d.turnID
             s.turnOutcome = nil
@@ -223,6 +229,8 @@ enum JournalReducer {
             // with nothing to resolve, and the turn blocked until it ended.
             if d.kind == .approvalRequested, d.requestID == nil, d.nativeEvent == "Notification",
                s.phase == .blocked, s.requestID != nil, s.reason == .question || s.reason == .planReview {
+                // The notice is kept: it is what lets the turn's end close a dialog whose answer was lost.
+                s.nativeWatermarks[ClaudeAskNotice.key] = d.emittedAtMs
                 return duplicate("request_already_blocked")
             }
             s.phase = .blocked
@@ -267,8 +275,13 @@ enum JournalReducer {
             }
             // Claude cannot emit Stop while its same-turn permission prompt is pending.
             // An absent/mismatched turn or another adapter is not continuation evidence.
+            // C11-751: a question or plan dialog Claude sent its own Notification for is such a
+            // prompt (`ClaudeAskNotice`). Its answer has its own hook, but when that hook is lost
+            // the turn's end is what shows the dialog is gone. A question or plan with no notice
+            // still holds through a Stop, as before.
             let resolvesClaudeApproval = d.kind == .turnCompleted && d.adapter == .claudeHook
-                && d.source == .hook && d.source.rank >= s.rank && s.reason == .approval
+                && d.source == .hook && d.source.rank >= s.rank
+                && (s.reason == .approval || ClaudeAskNotice.seen(for: s))
                 && d.turnID != nil && d.turnID == s.turnID
             if resolvesClaudeApproval, let limit = s.usageLimit, limit.turnID == s.turnID {
                 // Stop ends the wait, not the failure recorded beside it.
@@ -454,6 +467,8 @@ enum JournalReducer {
         if let nativeTime, let nativeClockKey {
             s.nativeWatermarks[nativeClockKey] = max(s.nativeWatermarks[nativeClockKey] ?? nativeTime, nativeTime)
         }
+        if let left = previous?.turnID, left != s.turnID { ClaudeSelfStartedTurn.remember(left, in: &s) }
+        if s.phase != .blocked { s.nativeWatermarks.removeValue(forKey: ClaudeAskNotice.key) }
         RemoteClaudeTurnAuthority.noteHookEdge(d, in: &s)
         if d.timeQuality != .missing && !comparable { s.timingUncertain = true }
         if now < s.observedAtMs { s.timingUncertain = true; s.health = .degraded }
@@ -482,18 +497,32 @@ enum JournalReducer {
 ///
 /// Claude cannot call a tool, ask a question or end a turn outside a turn. So
 /// a live hook from the panel's own agent that reports one of those under a
-/// prompt id the journal does not hold, emitted after the newest live event
-/// the journal has, is that turn. A hook of an earlier turn that is delivered
-/// late was emitted before it and stays stale. A subagent's hooks carry no
-/// turn id (`ClaudeHookMapping`), so one that outlives its turn starts
-/// nothing.
+/// prompt id the journal has never held, emitted after the newest live event
+/// the journal has, is that turn.
+///
+/// A hook of an earlier turn that is delivered late must start nothing. Its
+/// emitted time cannot be trusted for that: it is stamped when the hook's own
+/// process runs, and `PreToolUse` hooks run without Claude waiting for them.
+/// So the journal keeps the turn ids it has moved on from (`pastTurnIDs`),
+/// and a hook that names one of them stays stale whatever its time says. A
+/// subagent's hooks carry no turn id (`ClaudeHookMapping`), so one that
+/// outlives its turn starts nothing either.
 enum ClaudeSelfStartedTurn {
     /// The projection reason for tool activity that started such a turn.
     static let reason = "turn_self_started"
+    /// How many left turn ids a snapshot keeps.
+    static let rememberedTurns = 16
+
+    static func remember(_ turn: String, in snapshot: inout JournalSnapshot) {
+        var past = (snapshot.pastTurnIDs ?? []).filter { $0 != turn }
+        past.append(turn)
+        snapshot.pastTurnIDs = Array(past.suffix(rememberedTurns))
+    }
 
     static func starts(_ draft: JournalDraft, after snapshot: JournalSnapshot, historical: Bool) -> Bool {
         guard !historical, !draft.isChild, draft.source == .hook, draft.adapter == .claudeHook,
-              draft.agentKind == "claude-code", draft.turnID != nil,
+              draft.agentKind == "claude-code", let turn = draft.turnID,
+              !(snapshot.pastTurnIDs ?? []).contains(turn),
               draft.emittedAtMs > snapshot.lastLiveEmittedAtMs else { return false }
         switch draft.kind {
         case .questionRequested, .planReviewRequested, .approvalRequested, .turnCompleted:
@@ -503,6 +532,49 @@ enum ClaudeSelfStartedTurn {
         default:
             return false
         }
+    }
+}
+
+/// C11-751: Claude's own Notification for a question or plan dialog the journal already holds.
+///
+/// It arrives about six seconds after the dialog's `PreToolUse` and names no request. It used to replace the
+/// question with a nameless approval, which had two effects: the answer's hook (matched by request id) then
+/// resolved nothing, so the panel read as waiting for the rest of the turn; and the turn's end, which closes
+/// an approval, closed the dialog instead. The question is now kept, so its answer resolves it. The notice is
+/// remembered so that the second effect stays: a same-turn `Stop` still closes a dialog Claude sent this
+/// notice for, which is what ends the wait when the answer's hook is lost. A question or plan with no notice
+/// (a session started with permissions bypassed sends none) holds through a `Stop`, as it always has.
+enum ClaudeAskNotice {
+    static let key = "claude-ask-notice"
+
+    static func seen(for snapshot: JournalSnapshot) -> Bool {
+        (snapshot.reason == .question || snapshot.reason == .planReview) && snapshot.nativeWatermarks[key] != nil
+    }
+}
+
+/// C11-751: a prompt Claude Code queued behind the turn it was running.
+///
+/// Its `UserPromptSubmit` fires at once, under the running turn's prompt id, so the journal sees a second
+/// turn start for a turn it already holds. What Claude does with the prompt it cannot see: the prompt is
+/// handed to the running turn at its next tool call, or it starts a turn of its own right after this one
+/// ends, with no hook until that turn's first tool call or question (`ClaudeSelfStartedTurn`). So the end
+/// of a turn that had a prompt queued in it does not show the agent at its prompt. The mark records when
+/// the prompt was queued; the mailbox reads it at the turn's end (`JournalMailboxBoundary.queuedPromptAt`)
+/// and holds that prompt as a submit no turn has answered yet, instead of ringing into what may be the
+/// first second of the next turn. The agent's next turn start ends the mark.
+enum ClaudeQueuedPrompt {
+    static let key = "claude-queued-prompt"
+
+    static func isOne(_ draft: JournalDraft, in snapshot: JournalSnapshot, historical: Bool) -> Bool {
+        !historical && !draft.isChild && draft.kind == .turnStarted && draft.source == .hook
+            && draft.adapter == .claudeHook && draft.agentKind == "claude-code"
+            && draft.nativeEvent == "UserPromptSubmit" && draft.turnID != nil && draft.turnID == snapshot.turnID
+            && [.working, .blocked].contains(snapshot.phase)
+    }
+
+    /// When the prompt still marked on this snapshot was queued.
+    static func queuedAt(_ snapshot: JournalSnapshot?) -> Date? {
+        snapshot?.nativeWatermarks[key].map { Date(timeIntervalSince1970: Double($0) / 1000) }
     }
 }
 

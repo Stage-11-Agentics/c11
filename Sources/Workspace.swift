@@ -8711,6 +8711,11 @@ final class Workspace: Identifiable, ObservableObject {
                 mailboxWaitByPanel[surfaceId] = hold
             } else if reason == MailboxIdleScreen.hold {
                 mailboxWaitByPanel[surfaceId] = .init(code: reason, since: mailboxTurnUnknownClock[surfaceId]?.began ?? Date())
+            } else if reason == MailboxDoorbell.dialogHold, let journal = mailboxJournalSnapshot(surfaceId),
+                      MailboxStdinDelivery.journalAskOpen(journal) {
+                // C11-751: a dialog the journal holds open has been open since the journal says.
+                mailboxWaitByPanel[surfaceId] = .init(code: reason,
+                    since: Date(timeIntervalSince1970: Double(journal.sinceMs) / 1000))
             } else {
                 mailboxWaitByPanel[surfaceId] = .init(code: reason, since: nil)
             }
@@ -10462,7 +10467,8 @@ final class Workspace: Identifiable, ObservableObject {
                     surfaceId: surfaceId, epoch: epoch, busyExhausted: false, strandedDoorbell: false)
                 self.logMailboxDoorbellRelook(attempted, plan: plan, surfaceId: surfaceId)
                 self.scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
-            case .refused(.guardRefused) where freshRing && (lastNo.why == MailboxIdleScreen.hold || lastNo.why == "turn_working"):
+            case .refused(.guardRefused) where freshRing && (lastNo.why == MailboxIdleScreen.hold
+                || lastNo.why == "turn_working" || lastNo.why == MailboxDoorbell.dialogHold):
                 // C11-712: between the decision and the write the agent started working, or its screen stopped
                 // showing it idle with its turn still unknown. Zero bytes. The attempt gives back its idle
                 // period and its place under the cap, as a look that held would have. No turn edge may ever
@@ -10476,9 +10482,11 @@ final class Workspace: Identifiable, ObservableObject {
                     }
                     ledger.draftWatch = ledger.seriesBeforeRing
                 }
-                if lastNo.why == MailboxIdleScreen.hold {
-                    self.logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: MailboxIdleScreen.hold)
-                    let plan = self.mailboxDoorbellPlan(decision: .skip(reason: MailboxIdleScreen.hold),
+                // C11-751: a dialog the journal learned of between the decision and the write holds the same
+                // way, under its own name.
+                if let held = lastNo.why, held == MailboxIdleScreen.hold || held == MailboxDoorbell.dialogHold {
+                    self.logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: held)
+                    let plan = self.mailboxDoorbellPlan(decision: .skip(reason: held),
                         surfaceId: surfaceId, epoch: epoch, busyExhausted: false, strandedDoorbell: false)
                     self.logMailboxDoorbellRelook(attempted, plan: plan, surfaceId: surfaceId)
                     self.scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
@@ -11082,6 +11090,16 @@ final class Workspace: Identifiable, ObservableObject {
         // there (`remoteTurnEndConfirmed` decides).
         let remoteStart = remotePanel && boundary.working
         let source: AgentLifecycleSource = boundary.headless && !remoteCodex && !remoteStart ? .headless : .reported
+        // C11-751: the end of a turn that had a prompt queued in it is not an idle edge. Claude may already be
+        // in that prompt's own turn, which sends no hook until its first tool call. The prompt counts as a
+        // submit no turn has answered: the gate stays closed for the decay window from when it was queued,
+        // then the mail rings only on a screen that shows the agent idle. A turn the journal then learns of
+        // holds the mail in the usual way, and its end rings it.
+        if source == .reported, !boundary.working, let queuedAt = boundary.queuedPromptAt, panels[panelID] != nil {
+            mailboxStdinState.buffer.noteSubmit(surfaceId: panelID, at: queuedAt)
+            ringMailboxDoorbellIfStillBuffered(surfaceId: panelID)
+            return true
+        }
         noteMailboxAgentLifecycle(
             surfaceId: panelID,
             source: source,

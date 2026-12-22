@@ -280,6 +280,38 @@ final class MailboxReceiptStatusTests: XCTestCase {
                       text)
     }
 
+    /// C11-751: mail held under an open dialog, then the dialog is answered and the turn goes on. Status
+    /// stops naming the dialog and names the turn in progress, as fleet does.
+    func testAnAnsweredDialogLeavesATurnInProgress() throws {
+        let t = Date().addingTimeInterval(-600)
+        let id = newId(t)
+        let answered = MailboxDispatchLog.Event.handler(id: id, recipient: "lead", handler: "stdin", outcome: .doorbellSkipped,
+            bytes: nil, elapsedMs: nil, reason: "gate_closed", recipientPanel: recipient,
+            hold: "journal_turn", holdSince: t.addingTimeInterval(120))
+        // The rows an arrival under an open dialog writes: the skip, its first re-look, then the queue row.
+        // No further row follows while the dialog stays open.
+        let relook = MailboxDispatchLog.Event.doorbellRecheck(id: id, recipient: "lead", reason: "dialog",
+            nextMs: 5000, recipientPanel: recipient, hold: nil, holdSince: nil)
+        let arrival = [line(stdin(id, .doorbellSkipped, "dialog"), t), line(relook, t), line(stdin(id, .buffered, nil), t)]
+        try writeLog(dispatched(id, at: t) + arrival)
+        try deliverFile(id, to: recipient, read: false)
+        var row = try XCTUnwrap(try status(id).recipients.first)
+        XCTAssertEqual(row.delivery, .held, "the queue row does not hide the dialog")
+        XCTAssertEqual(row.waitReason, "dialog")
+        XCTAssertTrue(try status(id).humanText(now: Date(), timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+            .contains("held"))
+
+        try writeLog(dispatched(id, at: t) + arrival + [line(answered, t.addingTimeInterval(120))])
+        row = try XCTUnwrap(try status(id).recipients.first)
+        XCTAssertEqual(row.delivery, .pending)
+        XCTAssertEqual(row.waitReason, "journal_turn")
+        // Any other hold keeps its name over a later closed gate, as before.
+        try writeLog(dispatched(id, at: t) + [line(stdin(id, .doorbellSkipped, "draft"), t), line(answered, t.addingTimeInterval(120))])
+        row = try XCTUnwrap(try status(id).recipients.first)
+        XCTAssertEqual(row.delivery, .held)
+        XCTAssertEqual(row.waitReason, "draft")
+    }
+
     /// The journal turn closed and the doorbell looked again: that is the
     /// reason until the look's own rows say more; a ring clears it.
     func testATurnCloseRecheckThenARingClearsTheWait() throws {

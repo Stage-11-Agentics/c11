@@ -4701,12 +4701,32 @@ final class ClaudeDialogScreenTests: XCTestCase {
             let region = try XCTUnwrap(screen.promptRegion(harness: "claude-code"))
             return PromptInputClassifier.classify(region, harness: "claude-code").dialogKind
         }
-        for name in ["question-first-option", "question-free-text-line", "questions-review", "question-over-draft"] {
+        for name in ["question-first-option", "question-free-text-line", "questions-tabs", "questions-review",
+                     "question-fullscreen"] {
             XCTAssertEqual(try kind(name), "question", name)
         }
         for name in ["plan-approval", "plan-approval-over-draft", "plan-exit"] {
             XCTAssertEqual(try kind(name), "plan", name)
         }
+        // Its `Ask` header is above both windows: a dialog all the same, with no name.
+        XCTAssertNil(try kind("question-over-draft"))
+    }
+
+    /// A chooser c11 already names keeps its name when it is drawn numbered, under a footer that ends in
+    /// `esc to cancel`.
+    func testANumberedTrustChooserKeepsItsName() throws {
+        let paint = HCPaintScreenTests.paint([
+            10: " Do you trust the files in this folder?",
+            12: " ❯ 1. Yes, I trust this folder",
+            13: "   2. No, exit",
+            15: " Enter to confirm · Esc to cancel",
+        ], cursor: (12, 1))
+        let screen = try XCTUnwrap(HCPaintScreen.replay(paint.bytes, columns: 80, rows: 24))
+        let region = try XCTUnwrap(screen.promptRegion(harness: "claude-code"))
+        let classification = PromptInputClassifier.classify(region, harness: "claude-code")
+        XCTAssertEqual(classification.state, .dialog)
+        XCTAssertNil(classification.dialogKind)
+        XCTAssertEqual(PromptInputClassifier.chooserKind(region, harness: "claude-code"), .trust)
     }
 
     /// A transcript that quotes a dialog's own words above a live composer is not a dialog: the footer must be
@@ -4905,11 +4925,16 @@ final class MailboxOpenDialogTests: XCTestCase {
         XCTAssertEqual(text.snapshot?.phase, .idle)
         XCTAssertEqual(text.snapshot?.turnID, "b")
 
-        for kind in [JournalKind.planReviewRequested, .approvalRequested] {
-            let journal = endedTurn()
-            journal.fold(hook(kind, turn: "b", at: 1_500, request: "toolu_p"))
-            XCTAssertTrue(MailboxStdinDelivery.journalAskOpen(journal.snapshot), "\(kind)")
-        }
+        let plan = endedTurn()
+        plan.fold(hook(.planReviewRequested, turn: "b", at: 1_500, request: "toolu_p"))
+        XCTAssertTrue(MailboxStdinDelivery.journalAskOpen(plan.snapshot))
+        // A permission prompt holds as a turn in progress: no hook reports its answer, so the journal cannot
+        // say when its dialog closed, and it must not go on being called a dialog once the tool runs.
+        let approval = endedTurn()
+        approval.fold(hook(.approvalRequested, turn: "b", at: 1_500, request: "toolu_p"))
+        XCTAssertEqual(approval.snapshot?.phase, .blocked)
+        XCTAssertTrue(MailboxStdinDelivery.journalTurnOpen(approval.snapshot))
+        XCTAssertFalse(MailboxStdinDelivery.journalAskOpen(approval.snapshot))
 
         // A question the operator declined fires no hook. The queued turn that follows it is a new turn, and
         // the panel stops reading as waiting on the old question.
@@ -4921,9 +4946,83 @@ final class MailboxOpenDialogTests: XCTestCase {
         XCTAssertNil(declined.snapshot?.requestID)
     }
 
-    /// What must not start a turn: a hook of an earlier turn delivered late (it was emitted before the newest
-    /// event the journal holds), a hook with no prompt id (a subagent's, as `ClaudeHookMapping` maps it), and
-    /// anything drained from the spool.
+    /// A hook of a turn the journal has moved on from starts nothing, however late its own process stamped
+    /// it: neither while the next turn runs (it would take that turn over and drop its open question) nor
+    /// after it ended (it would leave the panel reading as working for good).
+    func testAHookOfATurnTheJournalHasLeftStartsNothing() {
+        let journal = endedTurn()
+        journal.fold(hook(.turnStarted, turn: "b", at: 1_500))
+        journal.fold(hook(.questionRequested, turn: "b", at: 1_600, request: "toolu_q"))
+        XCTAssertEqual(journal.fold(hook(.stateChanged, turn: "a", at: 1_700)).reason, "different_turn")
+        XCTAssertEqual(journal.snapshot?.requestID, "toolu_q", "the running turn keeps its question")
+        journal.fold(hook(.attentionResolved, turn: "b", at: 1_800, request: "toolu_q"))
+        journal.fold(hook(.turnCompleted, turn: "b", at: 1_900))
+        XCTAssertEqual(journal.fold(hook(.stateChanged, turn: "a", at: 2_000)).reason, "different_turn")
+        XCTAssertEqual(journal.snapshot?.phase, .idle)
+        XCTAssertEqual(journal.snapshot?.pastTurnIDs, ["a"])
+        // The memory is bounded.
+        for index in 0..<40 { journal.fold(hook(.turnStarted, turn: "t\(index)", at: 3_000 + Int64(index))) }
+        XCTAssertEqual(journal.snapshot?.pastTurnIDs?.count, ClaudeSelfStartedTurn.rememberedTurns)
+    }
+
+    /// The answer's own hook can be lost. The turn's end then shows the dialog is gone: Claude cannot end a
+    /// turn with its own question or plan dialog open. Without this the panel read as waiting on the dialog,
+    /// and its mail was held, until the next prompt.
+    func testTheTurnsEndEndsAQuestionWhoseAnswerHookWasLost() {
+        for kind in [JournalKind.questionRequested, .planReviewRequested] {
+            let journal = endedTurn()
+            journal.fold(hook(.turnStarted, turn: "b", at: 1_500))
+            journal.fold(hook(kind, turn: "b", at: 1_600, request: "toolu_q"))
+            journal.fold(hook(.approvalRequested, turn: "b", at: 7_600, native: "Notification"))
+            XCTAssertTrue(MailboxStdinDelivery.journalAskOpen(journal.snapshot), "\(kind)")
+            XCTAssertEqual(journal.fold(hook(.turnCompleted, turn: "c", at: 8_000)).effect, .applied,
+                           "a turn end under another id is the next turn's, and starts and ends it")
+            let other = endedTurn()
+            other.fold(hook(.turnStarted, turn: "b", at: 1_500))
+            other.fold(hook(kind, turn: "b", at: 1_600, request: "toolu_q"))
+            other.fold(hook(.approvalRequested, turn: "b", at: 7_600, native: "Notification"))
+            XCTAssertEqual(other.fold(hook(.turnCompleted, turn: "b", at: 9_000)).effect, .applied, "\(kind)")
+            XCTAssertEqual(other.snapshot?.phase, .idle)
+            XCTAssertNil(other.snapshot?.requestID)
+            XCTAssertFalse(MailboxStdinDelivery.journalAskOpen(other.snapshot))
+        }
+    }
+
+    /// A prompt sent while a turn runs is queued: its hook arrives under the running turn's id. The journal
+    /// marks when, the mark outlives the turn's end (where the mailbox reads it), and the next turn start
+    /// ends it.
+    func testAPromptQueuedInATurnIsMarkedUntilTheNextTurnStarts() {
+        let journal = Journal()
+        journal.fold(hook(.turnStarted, turn: "a", at: 1_000))
+        XCTAssertNil(ClaudeQueuedPrompt.queuedAt(journal.snapshot))
+        journal.fold(hook(.turnStarted, turn: "a", at: 1_200))
+        XCTAssertEqual(ClaudeQueuedPrompt.queuedAt(journal.snapshot), Date(timeIntervalSince1970: 1.2))
+        let stop = hook(.turnCompleted, turn: "a", at: 1_400)
+        let ended = journal.fold(stop)
+        XCTAssertEqual(ClaudeQueuedPrompt.queuedAt(journal.snapshot), Date(timeIntervalSince1970: 1.2))
+        let result = JournalAppendResult(receipt: JournalReceipt(eventID: stop.eventID, sequence: 3, committedAtMs: 1_401,
+            replayed: false, projectionEffect: ended.effect), changedSnapshot: ended.snapshot)
+        XCTAssertEqual(JournalMailboxBoundary.make(draft: stop, result: result, historical: false, pid: 1)?.queuedPromptAt,
+                       Date(timeIntervalSince1970: 1.2), "the turn's end says a prompt was queued in it")
+        // The queued prompt's own turn, which Claude starts with no hook: its first tool call ends the mark.
+        let own = Journal()
+        own.snapshot = journal.snapshot
+        own.seq = journal.seq
+        own.fold(hook(.stateChanged, turn: "b", at: 1_500))
+        XCTAssertNil(ClaudeQueuedPrompt.queuedAt(own.snapshot))
+        // So does an ordinary turn start.
+        journal.fold(hook(.turnStarted, turn: "c", at: 2_000))
+        XCTAssertNil(ClaudeQueuedPrompt.queuedAt(journal.snapshot))
+        // A turn with no prompt queued in it ends as an ordinary idle edge.
+        let plain = hook(.turnCompleted, turn: "c", at: 2_500)
+        let plainEnd = journal.fold(plain)
+        let plainResult = JournalAppendResult(receipt: JournalReceipt(eventID: plain.eventID, sequence: 9,
+            committedAtMs: 2_501, replayed: false, projectionEffect: plainEnd.effect), changedSnapshot: plainEnd.snapshot)
+        XCTAssertNil(JournalMailboxBoundary.make(draft: plain, result: plainResult, historical: false, pid: 1)?.queuedPromptAt)
+    }
+
+    /// What must not start a turn: a hook emitted before the newest event the journal holds, a hook with no
+    /// prompt id (a subagent's, as `ClaudeHookMapping` maps it), and anything drained from the spool.
     func testALateHookASubagentsHookAndADrainedHookStartNoTurn() {
         let late = endedTurn()
         XCTAssertEqual(late.fold(hook(.stateChanged, turn: "z", at: 1_300)).reason, "different_turn")
@@ -4963,13 +5062,14 @@ extension MailboxStrandedLineTests {
     /// One Claude hook with its payload. Unlike `hook`, a hook the journal does not apply is not a failure:
     /// which hooks it applies is what these tests are about.
     @discardableResult
-    private func claudeHook(_ seat: Seat, _ subcommand: String, _ payload: [String: Any]) throws -> JournalFoldResult {
+    private func claudeHook(_ seat: Seat, _ subcommand: String, _ payload: [String: Any],
+                            secondsAgo: Double = 0) throws -> JournalFoldResult {
         var object = payload
         object["session_id"] = "claude-session"
         var draft = try XCTUnwrap(ClaudeHookMapping.map(subcommand: subcommand, object: object), subcommand)
         // Strictly after the last hook, as hooks fired one after another are.
         seat.seq += 1
-        draft.emittedAtMs = Int64(Date().timeIntervalSince1970 * 1000) + seat.seq
+        draft.emittedAtMs = Int64((Date().timeIntervalSince1970 - secondsAgo) * 1000) + seat.seq
         draft.panelID = seat.panel
         draft.workspaceID = seat.workspace.id
         let committed = draft.emittedAtMs + 1
@@ -5017,6 +5117,66 @@ extension MailboxStrandedLineTests {
         XCTAssertEqual(seat.wait, "journal_turn", "the hold is named for what holds the mail now")
         try claudeHook(seat, "stop", ["prompt_id": "p3"])
         XCTAssertEqual(seat.rings, 1, "the turn's end rings the mail")
+    }
+
+    /// Mail is already waiting when a turn with a message queued in it ends. Claude goes straight on to the
+    /// queued message, with no hook until its first tool call, so that turn's end is not rung on: the
+    /// composer there is a working agent's. The mail holds through the queued turn's question and rings at
+    /// its end.
+    func testTheEndOfATurnWithAMessageQueuedInItIsNotRungOn() async throws {
+        let seat = try idleClaudeSeat()
+        defer { withExtendedLifetime(seat.workspace) {} }
+        try claudeHook(seat, "prompt-submit", ["prompt_id": "p2"])
+        mail(seat, "01MOPENDIALOG0000000000004")
+        XCTAssertEqual(seat.wait, "journal_turn")
+        try claudeHook(seat, "prompt-submit", ["prompt_id": "p2"])
+        seat.screen = .empty
+        try claudeHook(seat, "stop", ["prompt_id": "p2"])
+        XCTAssertEqual(seat.rings, 0, "the queued message's turn has begun; nothing is typed into it")
+        XCTAssertEqual(seat.wait, "working_edge")
+        try claudeHook(seat, "pre-tool-use", ask("p3"))
+        XCTAssertEqual(seat.wait, "dialog")
+        try claudeHook(seat, "post-tool-use", ask("p3"))
+        try claudeHook(seat, "stop", ["prompt_id": "p3"])
+        XCTAssertEqual(seat.rings, 1, "the queued turn's own end is an ordinary idle edge")
+    }
+
+    /// The other thing Claude does with a queued message: hand it to the running turn, which then ends with
+    /// the agent idle and no further hook. Once the queued message is older than the decay window the mail
+    /// rings, but only on a screen that shows the agent idle.
+    func testAQueuedMessageTheRunningTurnTookStillLetsMailRingOnAnIdleScreen() async throws {
+        let seat = try idleClaudeSeat()
+        defer { withExtendedLifetime(seat.workspace) {} }
+        var screen = MailboxIdleScreen.Verdict.liveTurn
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in screen }
+        try claudeHook(seat, "prompt-submit", ["prompt_id": "p2"], secondsAgo: 300)
+        try claudeHook(seat, "prompt-submit", ["prompt_id": "p2"], secondsAgo: 290)
+        try claudeHook(seat, "stop", ["prompt_id": "p2"])
+        XCTAssertEqual(seat.workspace.mailboxDoorbellGateState(surfaceId: seat.panel)?.promptGate, .unknown,
+                       "not at its prompt on the journal's word: a queued message may have started a turn")
+        seat.screen = .empty
+        mail(seat, "01MOPENDIALOG0000000000005")
+        XCTAssertEqual(seat.rings, 0, "the screen shows a live turn")
+        XCTAssertEqual(seat.wait, MailboxIdleScreen.hold)
+        screen = .idle
+        seat.workspace.mailboxPanelGotScreen(surfaceId: seat.panel)
+        await until("the idle screen was rung") { seat.rings == 1 }
+    }
+
+    /// The answer's own hook is lost after Claude's Notification for the dialog has fired. The turn's end
+    /// still ends the hold: the agent is idle at its prompt and gets its mail.
+    func testAQuestionWhoseAnswerHookWasLostRingsAtItsTurnsEnd() async throws {
+        let seat = try idleClaudeSeat()
+        defer { withExtendedLifetime(seat.workspace) {} }
+        try claudeHook(seat, "prompt-submit", ["prompt_id": "p2"])
+        try claudeHook(seat, "pre-tool-use", ask("p2"))
+        try claudeHook(seat, "notification", ["prompt_id": "p2", "notification_type": "permission_prompt"])
+        mail(seat, "01MOPENDIALOG0000000000006")
+        XCTAssertEqual(seat.wait, "dialog")
+        seat.screen = .empty
+        try claudeHook(seat, "stop", ["prompt_id": "p2"])
+        XCTAssertEqual(seat.journal?.phase, .idle)
+        XCTAssertEqual(seat.rings, 1)
     }
 
     /// The same turn before it asks anything: its tool calls show an agent at work, not one idle at its prompt.

@@ -698,6 +698,9 @@ struct JournalMailboxBoundary: Sendable {
     /// owner and never carries a PID.
     let headless: Bool
     var attached = false
+    /// C11-751: this turn end closes a turn that had a prompt queued in it, at this time
+    /// (`ClaudeQueuedPrompt`). Claude may already be in that prompt's own turn.
+    var queuedPromptAt: Date? = nil
     /// `verifiedNativeClock` is the append route's own evidence (only the
     /// in-process transcript reader sets it); a draft's fields alone never
     /// qualify a transcript turn end.
@@ -726,7 +729,8 @@ struct JournalMailboxBoundary: Sendable {
             let atMs = draft.kind == .errorReported ? min(draft.emittedAtMs, committedAtMs) : committedAtMs
             return Self(working: state.phase == .working, pid: pid,
                         at: Date(timeIntervalSince1970: Double(atMs) / 1000),
-                        headless: pid == nil)
+                        headless: pid == nil,
+                        queuedPromptAt: draft.kind == .turnCompleted ? ClaudeQueuedPrompt.queuedAt(state) : nil)
         case .keypress:
             // C11H-123: the composer showed that the Return which started a
             // remote Codex's turn submitted nothing. The reducer applies that

@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url'
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const fixtures = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/dsh-console-screens.json'), 'utf8'))
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'c11-dsh-plugin-'))
-process.on('exit', () => fs.rmSync(temp, { recursive: true, force: true }))
+const tidy = () => fs.rmSync(temp, { recursive: true, force: true })
+process.on('exit', tidy)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const until = async (what, test) => {
   for (let i = 0; i < 300; i++) { if (test()) return; await sleep(10) }
@@ -29,8 +30,16 @@ const cli = path.join(temp, 'c11')
 fs.writeFileSync(cli, `#!/usr/bin/env node
 const args = process.argv.slice(2)
 let stdin = ''
-if (args.includes('--stdin')) stdin = require('node:fs').readFileSync(0, 'utf8')
-require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args[0] === '--socket' ? args.slice(2) : args, stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
+if (args.includes('--stdin') || args.includes('--url-stdin')) stdin = require('node:fs').readFileSync(0, 'utf8')
+require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args[0] === '--socket' ? args.slice(2) : args, parent: process.ppid, stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
+if (args.includes('browser') && !args.includes('--close')) {
+  // Answers as c11 does: a panel opens once, and --if-open never opens one.
+  const fs = require('node:fs'), open = process.env.FAKE_C11_LOG + '.open'
+  if (process.env.FAKE_C11_REFUSES || fs.existsSync(process.env.FAKE_C11_LOG + '.refuse')) { console.error('Error: ' + process.env.FAKE_C11_REFUSES); process.exit(1) }
+  const had = fs.existsSync(open)
+  if (!had && !args.includes('--if-open')) fs.writeFileSync(open, '')
+  console.log(JSON.stringify(had ? { opened: 'existing', panel_id: 'WEB' } : args.includes('--if-open') ? { opened: 'none' } : { opened: 'new', panel_id: 'WEB', placement_strategy: process.env.FAKE_C11_PLACEMENT }))
+}
 `, { mode: 0o755 })
 
 // Enough of a terminal to say what is on screen: printing, wrapping, CR, LF, erase below, autowrap.
@@ -69,7 +78,7 @@ class Terminal {
 let runs = 0
 async function boot({ cols = 80, env = {}, controller = {}, terminal = true, before = () => {} } = {}) {
   const log = path.join(temp, `calls-${++runs}.log`)
-  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'C11_DSH_RELAY', 'C11_DSH_NATIVE_MAIL_DISABLED']) delete process.env[key]
+  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY', 'C11_DSH_NATIVE_MAIL_DISABLED', 'FAKE_C11_PLACEMENT']) delete process.env[key]
   Object.assign(process.env, {
     C11_AGENT_HOOK_CLI: cli, C11_SOCKET_PATH: '/fake.sock', FAKE_C11_LOG: log, C11_AGENT_INTERACTIVE_PID: '1',
     C11_PANEL_ID: 'PANEL', C11_TAB_ID: 'PANEL', C11_WORKSPACE_ID: 'WORKSPACE', DSH_HOME: path.join(temp, `home-${runs}`), ...env,
@@ -84,6 +93,8 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true, bef
   const stray = []
   for (const [key, value] of Object.entries({ stdin, stdout, stderr })) Object.defineProperty(process, key, { value, configurable: true })
   process.removeAllListeners('SIGHUP')
+  // Each boot stands for a process of its own; the file's own exit handler stays.
+  for (const listener of process.listeners('exit')) if (listener !== tidy) process.off('exit', listener)
   const listeners = {}
   const fire = (event, ...args) => (listeners[event] ?? []).map(({ fn }) => fn(...args))
   const calls = { create: [], resolve: [], prompt: [], cancel: [], select: [], sections: [] }
@@ -126,14 +137,18 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true, bef
   module.apply(ctx)
   const session = { id: 'session-new', header: { id: 'session-new', cwd: '/work' } }
   return {
-    term, stdin, stdout, stderr, stray, calls, fire, listeners, url, token, writers, agentFor, session,
+    log, term, stdin, stdout, stderr, stray, calls, fire, listeners, url, token, writers, agentFor, session,
     internals: module.internals,
     type: text => stdin.emit('data', Buffer.from(text)),
     event: (type, data, from = session) => fire('session/event', from, { type, data }),
     status: (status, id = 'session-new') => fire('agent/status', { agent: agentFor(id), status }),
-    reports: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []),
+    reports: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+      .filter(({ args }) => !args.includes('browser')),
+    web: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+      .filter(({ args }) => args.includes('browser')),
+    exit: () => { for (const listener of process.listeners('exit')) if (listener !== tidy) listener(0) },
     kinds: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
-      .map(({ args, stdin }) => (stdin ? JSON.parse(stdin).native_event : args.slice(0, 2).join(' '))),
+      .filter(({ args }) => !args.includes('browser')).map(({ args, stdin }) => (stdin ? JSON.parse(stdin).native_event : args.slice(0, 2).join(' '))),
     stop: () => dispose(),
     // dsh stops and starts a plugin when its patch file changes.
     start: async () => { for (const event of Object.keys(listeners)) if (event !== 'webserver/entry-url') delete listeners[event]; module.apply(ctx); await sleep(20) },
@@ -339,7 +354,7 @@ const tests = {
     dsh.stop()
   },
 
-  async 'the sign-in token stays off the screen until /url'() {
+  async 'the sign-in token never reaches the screen, /url and /web included'() {
     const dsh = await boot({ cols: 200 })
     dsh.stdout.write(`dsh web: ${dsh.url.slice(0, 40)}`)
     dsh.stderr.write('meanwhile\n')
@@ -350,15 +365,128 @@ const tests = {
     dsh.event('assistant/message', reply(`see ${dsh.url}`))
     await sleep(20)
     assert.match(dsh.term.text, /dsh web: http:\/\/127\.0\.0\.1:5151\/\?token=\[withheld\]/)
-    assert.ok(!dsh.term.bytes.includes('SECRET'), 'token reached the terminal')
     dsh.type('/url\r')
-    await until('/url', () => dsh.term.bytes.includes(dsh.token))
+    await until('/url', () => dsh.term.text.includes('c11: http://127.0.0.1:5151/ needs a sign-in'))
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.type('/web\r')
+    await until('/web', () => dsh.term.text.includes('is open beside this panel'))
     assert.equal(dsh.calls.prompt.length, 0)
-    dsh.term.bytes = ''
     dsh.stdout.write(`dsh web: ${dsh.url.slice(0, 40)}`)
     dsh.stop()
-    assert.match(dsh.term.bytes, /dsh web: /)
-    assert.ok(!dsh.term.bytes.includes('SECRET'), 'half a token was left on the screen')
+    assert.ok(!dsh.term.bytes.includes('SECRET'), 'token reached the terminal')
+  },
+
+  async '/web hands c11 the address on stdin and the bound session by id'() {
+    const dsh = await boot({ cols: 200 })
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    await until('the look for an open panel', () => dsh.web().length === 1)
+    assert.ok(dsh.web()[0].args.includes('--if-open'))
+    dsh.type('/web\r')
+    await until('the first', () => dsh.term.text.includes('is open beside this panel, signed in'))
+    dsh.type('/web\r')
+    await until('the second', () => dsh.term.text.includes('shows this session, signed in'))
+    const [, first, second] = dsh.web()
+    assert.deepEqual(first.args, ['--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin',
+      '--local-storage', 'dsh.sessions.current={"sessionId":"session-new"}'])
+    assert.deepEqual([first.stdin, second.args], [dsh.url, first.args])
+    assert.ok(!JSON.stringify([...dsh.reports(), ...dsh.web()].map(({ args }) => args)).includes('SECRET'), 'the token is in an argument list')
+    dsh.stop()
+  },
+
+  async 'a page c11 had no room to put beside the panel is not said to be there'() {
+    const dsh = await boot({ cols: 200, env: { FAKE_C11_PLACEMENT: 'panel_in_area' } })
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.type('/web\r')
+    await until('the line', () => dsh.term.text.includes('is open behind this panel, in the same area, signed in'))
+    dsh.stop()
+  },
+
+  async 'a server that starts again gives its new address to the open panel'() {
+    const dsh = await boot()
+    await until('the first look', () => dsh.web().length === 1)
+    dsh.type('/web\r')
+    await until('/web', () => dsh.web().length === 2)
+    await dsh.start()
+    await sleep(100)
+    assert.equal(dsh.web().length, 2, 'the same address is not loaded again')
+    dsh.listeners['webserver/entry-url'] = [{ fn: (_base, entries) => entries.push({ url: dsh.url.replace('5151', '6161'), open: true }) }]
+    await dsh.start()
+    await until('the new address', () => dsh.web().length === 3)
+    assert.ok(dsh.web()[2].args.includes('--if-open'))
+    assert.match(dsh.web()[2].stdin, /:6161\//)
+    dsh.stop()
+  },
+
+  async 'an orderly end closes the web page; a crash or a hang-up leaves it to c11'() {
+    const closes = dsh => dsh.web().filter(({ args }) => args.includes('--close'))
+    const ends = {
+      orderly: dsh => { dsh.stop(); dsh.exit() },
+      crash: dsh => dsh.exit(),
+      hangup: dsh => { const kill = process.kill; process.kill = () => true; process.emit('SIGHUP'); process.kill = kill; dsh.stop(); dsh.exit() },
+    }
+    for (const [how, end] of Object.entries(ends)) {
+      const dsh = await boot()
+      await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+      dsh.type('/web\r')
+      await until('/web', () => dsh.term.text.replace(/\n/g, '').includes('beside this panel, signed in'))
+      end(dsh)
+      // At once: c11 refuses a command whose parent process is already gone.
+      const now = closes(dsh)
+      await sleep(250)
+      assert.equal(closes(dsh).length, now.length)
+      assert.deepEqual(now.map(({ args }) => args), how === 'orderly' ? [['browser', 'open', '--operator-only', '--close']] : [], how)
+      assert.ok(now.every(({ parent }) => parent === process.pid))
+      if (how === 'crash') dsh.stop()
+    }
+  },
+
+  async 'a page still opening when dsh stops is closed too, and none is closed that was never asked for'() {
+    const quiet = await boot()
+    await until('the look for an open panel', () => quiet.web().length === 1)
+    await sleep(100)
+    quiet.stop(); quiet.exit()
+    assert.equal(quiet.web().length, 1)
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    await until('the look for an open panel', () => dsh.web().length === 1)
+    await sleep(100)
+    dsh.type('/web\r')
+    await sleep(5)
+    dsh.stop(); dsh.exit()
+    assert.ok(dsh.web().at(-1).args.includes('--close'))
+  },
+
+  async 'a refused re-point is tried again, unless the operator got there first'() {
+    const dsh = await boot()
+    fs.writeFileSync(dsh.log + '.refuse', '')
+    await until('the first look', () => dsh.web().length === 1)
+    await sleep(100)
+    fs.rmSync(dsh.log + '.refuse')
+    dsh.type('/web\r')
+    await until('/web', () => dsh.web().length === 2)
+    await sleep(2300)
+    assert.equal(dsh.web().length, 2, 'the operator\'s page was loaded again')
+    dsh.stop()
+  },
+
+  async 'on another machine /web opens nothing and says so'() {
+    const dsh = await boot({ cols: 200, env: { C11_DSH_RELAY: '1' } })
+    await until('the session', () => dsh.term.bytes.includes('state=idle'))
+    dsh.type('/web\r')
+    await until('the line', () => dsh.term.text.includes('can be opened only there'))
+    dsh.type('/url\r')
+    await until('the address', () => dsh.term.text.includes('needs a sign-in; it is on this machine only'))
+    await sleep(100)
+    assert.deepEqual(dsh.web(), [])
+    dsh.stop()
+  },
+
+  async '/web says why it could not open, without the token'() {
+    const dsh = await boot({ cols: 200, env: { FAKE_C11_REFUSES: 'no room for token=SECRETsecretSECRETsecretSECRETsecretSECRET1' } })
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.type('/web\r')
+    await until('the reason', () => dsh.term.text.includes('✗ c11: the web page could not be opened: Error: no room for token=[withheld]'))
+    dsh.stop()
   },
 
   async 'a paste split anywhere is one message, and a draft survives a burst of output'() {
@@ -652,6 +780,7 @@ const tests = {
     dsh.event('turn/start', { turn: 1 })
     dsh.event('approval/asked', { id: 'a1', toolName: 'bash' })
     await until('the wait', () => dsh.term.bytes.includes('state=blocked'))
+    await until('the line', () => dsh.term.text.replace(/\n/g, '').includes('Answer it on the web page (on this machine only)'))
     dsh.event('approval/decided', { id: 'a1', outcome: 'allowed-once' })
     dsh.event('assistant/message', reply('Done.'))
     dsh.event('turn/end', { reason: { kind: 'completed' } })

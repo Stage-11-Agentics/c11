@@ -23,6 +23,8 @@
 		C22852FC8F574DA567ABD3CA /* ShowFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2287BAD3FA829CFA15A8028 /* ShowFetcher.swift */; };
 		C228541628CBBA210D25393B /* ShowPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C228A7C0D04480BE60F42E26 /* ShowPolicy.swift */; };
 		C377A0000000000000000002 /* BrowserPageGuards.swift in Sources */ = {isa = PBXBuildFile; fileRef = C377A0000000000000000001 /* BrowserPageGuards.swift */; };
+		C1175400000000000000A002 /* OperatorOnlyBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1175400000000000000A001 /* OperatorOnlyBrowser.swift */; };
+		C1175400000000000000A012 /* OperatorOnlyBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1175400000000000000A011 /* OperatorOnlyBrowserTests.swift */; };
 		C377A0000000000000000004 /* ShowGuardProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C377A0000000000000000003 /* ShowGuardProxy.swift */; };
 		C386B0000000000000000004 /* ShowViewerLoopbackBlocker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C386B0000000000000000003 /* ShowViewerLoopbackBlocker.swift */; };
 		C377A0000000000000000006 /* BrowserPageGuardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C377A0000000000000000005 /* BrowserPageGuardTests.swift */; };
@@ -1118,6 +1120,8 @@
 		C2287BAD3FA829CFA15A8028 /* ShowFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Show/ShowFetcher.swift; sourceTree = SOURCE_ROOT; };
 		C228A7C0D04480BE60F42E26 /* ShowPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Show/ShowPolicy.swift; sourceTree = SOURCE_ROOT; };
 		C377A0000000000000000001 /* BrowserPageGuards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Panels/BrowserPageGuards.swift; sourceTree = SOURCE_ROOT; };
+		C1175400000000000000A001 /* OperatorOnlyBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Panels/OperatorOnlyBrowser.swift; sourceTree = SOURCE_ROOT; };
+		C1175400000000000000A011 /* OperatorOnlyBrowserTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = OperatorOnlyBrowserTests.swift; path = OperatorOnlyBrowserTests.swift; sourceTree = "<group>"; };
 		C377A0000000000000000003 /* ShowGuardProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Show/ShowGuardProxy.swift; sourceTree = SOURCE_ROOT; };
 		C386B0000000000000000003 /* ShowViewerLoopbackBlocker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Show/ShowViewerLoopbackBlocker.swift; sourceTree = SOURCE_ROOT; };
 		C377A0000000000000000005 /* BrowserPageGuardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = c11Tests/BrowserPageGuardTests.swift; sourceTree = SOURCE_ROOT; };
@@ -2191,6 +2195,7 @@
 				C2287BAD3FA829CFA15A8028 /* ShowFetcher.swift */,
 				C228A7C0D04480BE60F42E26 /* ShowPolicy.swift */,
 				C377A0000000000000000001 /* BrowserPageGuards.swift */,
+				C1175400000000000000A001 /* OperatorOnlyBrowser.swift */,
 				C377A0000000000000000003 /* ShowGuardProxy.swift */,
 				C386B0000000000000000003 /* ShowViewerLoopbackBlocker.swift */,
 				C377A0000000000000000005 /* BrowserPageGuardTests.swift */,
@@ -3055,6 +3060,7 @@
 				6B79605DD09AE47DB4B228AD /* PiConversationTests.swift */,
 				8D79AA02822FFBE8B15FA2B6 /* OmpConversationTests.swift */,
 				C1175300000000000000A021 /* DshAgentTests.swift */,
+				C1175400000000000000A011 /* OperatorOnlyBrowserTests.swift */,
 				C1151800A1B2C3D4E5F60704 /* SessionFinderTests.swift */,
 				5722C355F6B94E193AEC96B1 /* MetadataSourceTimestampTests.swift */,
 				20BC9700748D344154CAF30D /* PanelLivenessDeriverTests.swift */,
@@ -3575,6 +3581,7 @@
 				E123B16B00B33A73F7527FF1 /* PiConversationTests.swift in Sources */,
 				D49911F30C44874C90103A16 /* OmpConversationTests.swift in Sources */,
 				C1175300000000000000A022 /* DshAgentTests.swift in Sources */,
+				C1175400000000000000A012 /* OperatorOnlyBrowserTests.swift in Sources */,
 				C1151800A1B2C3D4E5F60705 /* SessionFinderTests.swift in Sources */,
 				74E85E0F622B71329F48271F /* MetadataSourceTimestampTests.swift in Sources */,
 				184473838C930BCC99D9E3FB /* PanelLivenessDeriverTests.swift in Sources */,
@@ -3678,6 +3685,7 @@
 				C22852FC8F574DA567ABD3CA /* ShowFetcher.swift in Sources */,
 				C228541628CBBA210D25393B /* ShowPolicy.swift in Sources */,
 				C377A0000000000000000002 /* BrowserPageGuards.swift in Sources */,
+				C1175400000000000000A002 /* OperatorOnlyBrowser.swift in Sources */,
 				C377A0000000000000000004 /* ShowGuardProxy.swift in Sources */,
 				C386B0000000000000000004 /* ShowViewerLoopbackBlocker.swift in Sources */,
 				C2287DAD96B23BCFF17309BE /* ShowCLIRecord.swift in Sources */,

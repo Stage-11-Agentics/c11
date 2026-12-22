@@ -64,6 +64,8 @@ final class CmuxWebView: WKWebView {
     /// Receives the http(s) downloads started from the context menu. The owning
     /// panel or popup sets it to the delegate its navigation downloads use.
     weak var contextMenuDownloadDelegate: WKDownloadDelegate?
+    /// C11-754: takes a context-menu download this page must not make itself.
+    var opensDownloadElsewhere: ((URL) -> Bool)?
     /// Picks where a data: or file: context-menu download is saved, calling
     /// back with nil on cancel. Tests replace the save panel with it.
     var contextMenuSaveDestinationProvider: ((_ suggestedName: String, _ completion: @escaping (URL?) -> Void) -> Void)?
@@ -1385,6 +1387,7 @@ final class CmuxWebView: WKWebView {
         fallbackTarget: AnyObject?,
         traceID: String
     ) {
+        if opensDownloadElsewhere?(url) == true { return }
         guard let downloadDelegate = contextMenuDownloadDelegate else {
             debugContextDownload(
                 "browser.ctxdl.request trace=\(traceID) stage=noDownloadDelegate"

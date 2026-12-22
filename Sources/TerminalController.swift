@@ -8996,6 +8996,7 @@ class TerminalController {
     /// C11-726: a linked machine's page viewer is display only here as on
     /// v2: no v1 verb navigates, goes back or forward in, or reloads it.
     static func v1ShowViewerRefusal(_ panel: BrowserPanel) -> String? {
+        if panel.operatorOnly != nil { return "ERROR: " + OperatorOnlyBrowser.refusalMessage }
         guard panel.showViewer?.origin.isRemote == true else { return nil }
         return "ERROR: " + String(localized: "show.error.displayOnly",
             defaultValue: "This panel shows content for the operator and is display only. Use c11 show to refresh it, or open your own browser panel to test.")
@@ -9140,6 +9141,10 @@ class TerminalController {
             guard let workspace = target,
                   let panelId = UUID(uuidString: panelArg),
                   let browserPanel = workspace.browserPanel(for: panelId) else {
+                return
+            }
+            if browserPanel.operatorOnly != nil {
+                result = "ERROR: " + OperatorOnlyBrowser.refusalMessage
                 return
             }
             let manager = workspace.owningWorkspaceManager ?? workspaceManager

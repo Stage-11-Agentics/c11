@@ -162,16 +162,29 @@ extension TerminalController {
     ]
 
     /// A shown viewer is display only: no browser verb may drive it, from any
-    /// caller (C11H-228). Checked on the explicit target before dispatch; the
-    /// focused-panel fallbacks check the resolved panel themselves.
+    /// caller (C11H-228). The same holds for an operator-only panel (C11-754).
+    /// Checked on the explicit target before dispatch; the focused-panel
+    /// fallbacks check the resolved panel themselves.
     nonisolated static func showViewerBrowserRefusal(method: String, params: [String: Any]) -> V2CallResult? {
         guard !showViewerExemptBrowserMethods.contains(method) else { return nil }
         for key in ["surface_id", "panel_id", "tab_id"] {
-            if let raw = params[key] as? String, let id = UUID(uuidString: raw), ShowViewerIndex.shared.contains(id) {
-                return showViewerDisplayOnly(id)
-            }
+            guard let raw = params[key] as? String, let id = UUID(uuidString: raw) else { continue }
+            if ShowViewerIndex.shared.contains(id) { return showViewerDisplayOnly(id) }
+            if OperatorOnlyBrowsers.shared.contains(id) { return operatorOnlyRefusal(id) }
         }
         return nil
+    }
+
+    nonisolated static func operatorOnlyRefusal(_ panel: UUID) -> V2CallResult {
+        .err(code: OperatorOnlyBrowser.errorCode, message: OperatorOnlyBrowser.refusalMessage,
+             data: ["surface_id": panel.uuidString])
+    }
+
+    /// The same refusal for a panel a handler has resolved itself (a short
+    /// ref, or the focused panel).
+    static func automationRefusal(_ panel: BrowserPanel) -> V2CallResult? {
+        if panel.operatorOnly != nil { return operatorOnlyRefusal(panel.id) }
+        return panel.showViewer == nil ? nil : showViewerDisplayOnly(panel.id)
     }
 
     nonisolated static func showViewerDisplayOnly(_ panel: UUID) -> V2CallResult {

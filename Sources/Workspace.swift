@@ -2441,7 +2441,8 @@ extension Workspace {
                 pageZoom: Double(browserPanel.currentPageZoomFactor()),
                 developerToolsVisible: browserPanel.isDeveloperToolsVisible(),
                 backHistoryURLStrings: historySnapshot.backHistoryURLStrings,
-                forwardHistoryURLStrings: historySnapshot.forwardHistoryURLStrings
+                forwardHistoryURLStrings: historySnapshot.forwardHistoryURLStrings,
+                operatorOnly: browserPanel.operatorOnly
             )
             markdownSnapshot = nil
         case .markdown:
@@ -2724,7 +2725,8 @@ extension Workspace {
                 panelId: restoredPanelId,
                 pendingHibernate: restoredHibernated,
                 createdAt: snapshot.createdAt,
-                showViewer: showSession
+                showViewer: showSession,
+                operatorOnly: snapshot.browser?.operatorOnly
             ) else {
                 return nil
             }
@@ -14913,7 +14915,8 @@ final class Workspace: Identifiable, ObservableObject {
         focus: Bool = true,
         bypassInsecureHTTPHostOnce: String? = nil,
         pendingHibernate: Bool = false,
-        showViewer: ShowViewerSession? = nil
+        showViewer: ShowViewerSession? = nil,
+        operatorOnly: OperatorOnlyBrowser? = nil
     ) -> BrowserPanel? {
         guard let paneId = paneIdForPanel(panelId) else { return nil }
 
@@ -14931,7 +14934,8 @@ final class Workspace: Identifiable, ObservableObject {
             isRemoteWorkspace: isRemoteWorkspace,
             remoteWebsiteDataStoreIdentifier: isRemoteWorkspace ? id : nil,
             pendingHibernate: pendingHibernate,
-            showViewer: showViewer
+            showViewer: showViewer,
+            operatorOnly: operatorOnly
         )
         panels[browserPanel.id] = browserPanel
         panelTitles[browserPanel.id] = browserPanel.displayTitle
@@ -15005,7 +15009,8 @@ final class Workspace: Identifiable, ObservableObject {
         panelId: UUID? = nil,
         pendingHibernate: Bool = false,
         createdAt: Date? = Date(),
-        showViewer: ShowViewerSession? = nil
+        showViewer: ShowViewerSession? = nil,
+        operatorOnly: OperatorOnlyBrowser? = nil
     ) -> BrowserPanel? {
         let shouldFocusNewPanel = focus ?? (bonsplitController.focusedPaneId == paneId)
         let sourcePanelId = effectiveSelectedPanelId(inPane: paneId)
@@ -15027,7 +15032,8 @@ final class Workspace: Identifiable, ObservableObject {
             isRemoteWorkspace: isRemoteWorkspace,
             remoteWebsiteDataStoreIdentifier: isRemoteWorkspace ? id : nil,
             pendingHibernate: pendingHibernate,
-            showViewer: showViewer
+            showViewer: showViewer,
+            operatorOnly: operatorOnly
         )
         panels[browserPanel.id] = browserPanel
         panelTitles[browserPanel.id] = browserPanel.displayTitle
@@ -15602,7 +15608,7 @@ final class Workspace: Identifiable, ObservableObject {
         // store anyway. The agent shows it again instead.
         guard let panelId = tabIdFromBonsplitTabId(bonsplitTab.id),
               let browserPanel = browserPanel(for: panelId),
-              browserPanel.showViewer == nil,
+              !browserPanel.refusesAutomation,
               let bonsplitTabIndex = bonsplitController.tabs(inPane: pane).firstIndex(where: { $0.id == bonsplitTab.id }) else {
             pendingClosedBrowserRestoreSnapshots.removeValue(forKey: bonsplitTab.id)
             return
@@ -16026,6 +16032,17 @@ final class Workspace: Identifiable, ObservableObject {
             previousHostedView: previousHostedView
         )
         return newPaneId
+    }
+
+    /// Shows `panelId` in its area; the operator's focus stays where it is.
+    func showInArea(_ panelId: UUID) {
+        guard let pane = paneId(forPanelId: panelId), let tab = bonsplitTabIdFromTabId(panelId),
+              bonsplitController.selectedTab(inPane: pane)?.id != tab else { return }
+        let previousFocusedPanelId = focusedPanelId
+        let previousHostedView = focusedTerminalPanel?.hostedView
+        bonsplitController.selectTab(tab)
+        preserveFocusAfterNonFocusSplit(preferredPanelId: previousFocusedPanelId, splitPanelId: panelId,
+                                        previousHostedView: previousHostedView)
     }
 
     private func preserveFocusAfterNonFocusSplit(
@@ -17521,7 +17538,7 @@ final class Workspace: Identifiable, ObservableObject {
         // C11H-353: a `c11 show` viewer is not copied into an ordinary panel
         // (the operator's profile, script on, no show guard).
         guard let panelId = tabIdFromBonsplitTabId(anchorBonsplitTabId),
-              let browser = browserPanel(for: panelId), browser.showViewer == nil else { return }
+              let browser = browserPanel(for: panelId), !browser.refusesAutomation else { return }
         let targetIndex = insertionIndexToRight(of: anchorBonsplitTabId, inPane: paneId)
         guard let newPanel = newBrowserSurface(
             inPane: paneId,

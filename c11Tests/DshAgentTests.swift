@@ -256,8 +256,8 @@ final class DshAgentTests: XCTestCase {
     }
 
     func testOnlyTheConsolesOwnCommandsStartNoTurn() {
-        for line in ["/cancel", " /url\n"] { XCTAssertTrue(SendSubmitConfirmation.isLocalCommand(line, harness: "dsh"), line) }
-        for line in ["/clear", "/url now", "!ls", "!", "go"] {
+        for line in ["/cancel", " /url\n", "/web"] { XCTAssertTrue(SendSubmitConfirmation.isLocalCommand(line, harness: "dsh"), line) }
+        for line in ["/clear", "/url now", "/web now", "!ls", "!", "go"] {
             XCTAssertFalse(SendSubmitConfirmation.isLocalCommand(line, harness: "dsh"), line)
         }
         XCTAssertTrue(SendSubmitConfirmation.isLocalCommand("/clear", harness: "codex"))

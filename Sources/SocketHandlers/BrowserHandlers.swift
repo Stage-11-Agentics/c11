@@ -585,8 +585,8 @@ extension TerminalController {
                 result = .err(code: "invalid_params", message: "Panel is not a browser", data: ["surface_id": surfaceId.uuidString])
                 return
             }
-            if browserPanel.showViewer != nil {
-                result = Self.showViewerDisplayOnly(surfaceId)
+            if let refusal = Self.automationRefusal(browserPanel) {
+                result = refusal
                 return
             }
             result = body(workspaceManager, ws, surfaceId, browserPanel)
@@ -630,7 +630,7 @@ extension TerminalController {
                 data: ["surface_id": surfaceId.uuidString]
             ))
         }
-        if browserPanel.showViewer != nil { return .result(Self.showViewerDisplayOnly(surfaceId)) }
+        if let refusal = Self.automationRefusal(browserPanel) { return .result(refusal) }
         // C11H-377: a local agent acting on this panel (the relay refuses
         // every browser method) opens its download window; a read does not.
         if activates { browserPanel.noteLocalBrowserCommand() }
@@ -1407,10 +1407,27 @@ extension TerminalController {
     }
 
     nonisolated func v2BrowserOpenSplit(params: [String: Any]) -> V2CallResult {
+        let context = SocketCommandContext.current
         guard let result = v2BrowserMainHop({
             self.withSocketCommandPolicy(commandKey: "browser.open_split", isV2: true) {
                 self.v2RefreshKnownRefs()
-                return self.v2BrowserOpenSplitOnMain(params: params)
+                guard self.v2Bool(params, "operator_only") == true else { return self.v2BrowserOpenSplitOnMain(params: params) }
+                // C11-754: the owner is the panel the request came from, by hc's
+                // own proof. A caller that only names another panel, or a
+                // terminal name any client can report, could re-point its page.
+                guard let context, context.relayMachine == nil, let caller = context.callerPanelId,
+                      AppDelegate.shared?.workspaceContainingPanel(panelId: caller) != nil,
+                      let key = HCProcessAdmission.shared.panelIdentity(caller)?.key ?? context.hcInventory?.panelBindings[caller],
+                      MailboxCaptainCaller.verify(panel: caller, key: key, peerPID: context.callerPID,
+                                                  inventory: context.hcInventory, admitted: context.verifiedHCTerminal) else {
+                    return .err(code: "no_caller", message: String(localized: "browser.operatorOnly.noCaller",
+                        defaultValue: "run c11 browser open --operator-only inside the c11 panel it is for"), data: nil)
+                }
+                if self.v2Bool(params, "close") == true {
+                    OperatorOnlyBrowsers.shared.panels(of: caller).forEach(OperatorOnlyBrowsers.close)
+                    return .ok(["opened": "none"])
+                }
+                return self.v2BrowserOpenSplitOnMain(params: params, operatorOnlyOwner: caller)
             }
         }) else {
             return v2BrowserMainHopTimeoutResult()
@@ -1418,7 +1435,7 @@ extension TerminalController {
         return result
     }
 
-    func v2BrowserOpenSplitOnMain(params: [String: Any]) -> V2CallResult {
+    func v2BrowserOpenSplitOnMain(params: [String: Any], operatorOnlyOwner: UUID? = nil) -> V2CallResult {
         if let url = v2String(params, "url"), PanelLinkTarget.isLink(url) {
             PanelLinkActivation.log(target: url, origin: "socket", activation: "refused", result: "direct_load_refused")
             return .err(code: "operator_activation_required", message: PanelLinkNotice.activation.text, data: nil)
@@ -1427,10 +1444,41 @@ extension TerminalController {
         guard let workspaceManager = v2ResolveWorkspaceManager(params: params) else {
             return .err(code: "unavailable", message: "TabManager not available", data: nil)
         }
-        let urlStr = v2String(params, "url")
-        let url = urlStr.flatMap { URL(string: $0) }
-        let respectExternalOpenRules = v2Bool(params, "respect_external_open_rules") ?? false
         let allowInsecureHTTP = v2Bool(params, "allow_insecure_http") ?? false
+        // C11-754: an address with a secret in it. It is loaded once the panel
+        // exists, and no reply or error here repeats it.
+        var privateURL: BrowserPrivateURL?
+        if v2Bool(params, "private_url") == true {
+            guard let address = v2String(params, "url").flatMap(BrowserPrivateURL.init) else {
+                return .err(code: "invalid_params", message: String(localized: "browser.privateURL.invalid",
+                    defaultValue: "--url-stdin needs one http or https URL on standard input"), data: nil)
+            }
+            guard !browserShouldBlockInsecureHTTPURL(address.url) else {
+                return .err(code: "insecure_http_blocked", message: String(localized: "browser.privateURL.insecure",
+                    defaultValue: "c11 does not send a private address over plain HTTP to another machine"), data: nil)
+            }
+            privateURL = address
+        }
+        let localStorage = params["local_storage"] as? [String: String] ?? [:]
+        var operatorOnly: OperatorOnlyBrowser?
+        if let owner = operatorOnlyOwner {
+            guard let address = privateURL else {
+                return .err(code: "invalid_params", message: String(localized: "browser.operatorOnly.needsStdin",
+                    defaultValue: "--operator-only needs --url-stdin"), data: nil)
+            }
+            if let open = OperatorOnlyBrowsers.shared.live(owner: owner) {
+                if open.panel.lifecycleState == .hibernated { open.panel.setHibernated(false) }
+                open.panel.loadPrivately(address, localStorage: localStorage)
+                if v2Bool(params, "if_open") != true { open.workspace.showInArea(open.panel.id) }
+                return .ok(operatorOnlyPayload(open.panel, workspace: open.workspace, manager: open.manager))
+            }
+            if v2Bool(params, "if_open") == true { return .ok(["opened": "none"]) }
+            let identity = OperatorOnlyBrowser(owner: owner, origin: address.origin)
+            OperatorOnlyBrowser.removeStrayStores(opening: identity)
+            operatorOnly = identity
+        }
+        let url = privateURL == nil ? v2String(params, "url").flatMap { URL(string: $0) } : nil
+        let respectExternalOpenRules = v2Bool(params, "respect_external_open_rules") ?? false
         let insecureHTTPConsentHost: String? = {
             guard allowInsecureHTTP, let url, url.scheme?.lowercased() == "http" else { return nil }
             return BrowserInsecureHTTPSettings.normalizeHost(url.host ?? "")
@@ -1449,7 +1497,11 @@ extension TerminalController {
                 areaWorkspace = located.workspace
                 resolvedWorkspaceManager = located.workspaceManager
             }
-            guard let ws = areaWorkspace ?? v2ResolveWorkspace(params: params, workspaceManager: resolvedWorkspaceManager) else {
+            // C11-754: beside its owner, wherever that panel is now.
+            let ownerPlace = operatorOnly.flatMap { AppDelegate.shared?.workspaceContainingPanel(panelId: $0.owner) }
+            if let ownerPlace { resolvedWorkspaceManager = ownerPlace.workspaceManager }
+            guard let ws = areaWorkspace ?? ownerPlace?.workspace
+                ?? v2ResolveWorkspace(params: params, workspaceManager: resolvedWorkspaceManager) else {
                 result = .err(code: "not_found", message: "Workspace not found", data: nil)
                 return
             }
@@ -1514,7 +1566,7 @@ extension TerminalController {
             v2MaybeFocusWindow(for: resolvedWorkspaceManager)
             v2MaybeSelectWorkspace(resolvedWorkspaceManager, workspace: ws)
 
-            let explicitSourceId = v2UUID(params, "surface_id")
+            let explicitSourceId = operatorOnly?.owner ?? v2UUID(params, "surface_id")
             if let explicitSourceId, ws.panels[explicitSourceId] == nil {
                 result = .err(code: "not_found", message: "Source panel not found", data: ["surface_id": explicitSourceId.uuidString])
                 return
@@ -1531,8 +1583,9 @@ extension TerminalController {
                     ws.newBrowserSurface(
                         inPane: pane, url: url, focus: v2FocusAllowed(),
                         preferredProfileID: preferredProfileID,
-                        sticksAsPreferred: sticksAsPreferred,
-                        bypassInsecureHTTPHostOnce: insecureHTTPConsentHost
+                        sticksAsPreferred: sticksAsPreferred && operatorOnly == nil,
+                        bypassInsecureHTTPHostOnce: insecureHTTPConsentHost,
+                        operatorOnly: operatorOnly
                     )
                 }
                 if let explicitPane {
@@ -1558,9 +1611,10 @@ extension TerminalController {
                         from: sourceSurfaceId, orientation: direction.orientation,
                         insertFirst: direction.insertFirst, url: url,
                         preferredProfileID: preferredProfileID,
-                        sticksAsPreferred: sticksAsPreferred,
+                        sticksAsPreferred: sticksAsPreferred && operatorOnly == nil,
                         focus: v2FocusAllowed(),
-                        bypassInsecureHTTPHostOnce: insecureHTTPConsentHost
+                        bypassInsecureHTTPHostOnce: insecureHTTPConsentHost,
+                        operatorOnly: operatorOnly
                     )
                 case .panel, .refuse:
                     // No view area exists (it would have been joined above) and no room to split.
@@ -1575,6 +1629,7 @@ extension TerminalController {
                 result = .err(code: "internal_error", message: "Failed to create browser", data: nil)
                 return
             }
+            if let privateURL { createdPanel?.loadPrivately(privateURL, localStorage: localStorage) }
 
             if let sourceSurfaceId, explicitPane == nil {
                 ws.browserPanelAnchors = ws.browserPanelAnchors.filter { ws.panels[$0.key] != nil }
@@ -1602,6 +1657,7 @@ extension TerminalController {
                 "placement_strategy": placementStrategy
             ]
             if let warningText { payload["size_warning"] = warningText }
+            if operatorOnly != nil { payload["opened"] = "new" }
             // This verb's promise is "a browser surface exists", and it does
             // even when the initial navigation was refused. Report the refusal
             // in the payload rather than as an error, so the caller keeps the
@@ -1613,6 +1669,23 @@ extension TerminalController {
             result = .ok(payload)
         }
         return result
+    }
+
+    private func operatorOnlyPayload(_ panel: BrowserPanel, workspace: Workspace, manager: WorkspaceManager) -> [String: Any] {
+        let area = workspace.paneId(forPanelId: panel.id)?.id
+        let window = v2ResolveWindowId(workspaceManager: manager)
+        return [
+            "opened": "existing",
+            "window_id": v2OrNull(window?.uuidString),
+            "window_ref": v2Ref(kind: .window, uuid: window),
+            "workspace_id": workspace.id.uuidString,
+            "workspace_ref": v2Ref(kind: .workspace, uuid: workspace.id),
+            "pane_id": v2OrNull(area?.uuidString),
+            "pane_ref": v2Ref(kind: .pane, uuid: area),
+            "surface_id": panel.id.uuidString,
+            "surface_ref": v2Ref(kind: .surface, uuid: panel.id),
+            "placement_strategy": "existing_panel",
+        ]
     }
 
     nonisolated func v2BrowserNavigate(params: [String: Any]) -> V2CallResult {
@@ -1651,6 +1724,7 @@ extension TerminalController {
         v2MainSync {
             guard let ws = v2ResolveWorkspace(params: params, workspaceManager: workspaceManager),
                   let browserPanel = ws.browserPanel(for: surfaceId) else { return }
+            if let refusal = Self.automationRefusal(browserPanel) { result = refusal; return }
             let disposition = browserPanel.navigateSmart(url, allowInsecureHTTP: allowInsecureHTTP)
             if case .blocked(let host, let reason) = disposition {
                 let failure = browserInsecureHTTPBlockedError(

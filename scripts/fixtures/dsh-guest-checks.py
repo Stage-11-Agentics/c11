@@ -382,13 +382,14 @@ def nested():
     expect("nothing on the panel changed", not changed and session(panel) == name, changed)
 
 
-@check("dsh's sign-in token is shown only when asked for, and is never in a process list")
+@check("dsh's sign-in token is never on the screen or in a process list")
 def token():
     panel = dsh_panel("token")
     before = screen(panel, 2000).replace("token=[withheld]", "")
     expect("no token on the screen", "token=" not in before)
     c("send", "--panel", panel, "/url")
-    wait("the address on request", lambda: re.search(r"token=[\w.~-]{16,}", screen(panel, 40).replace("\n", "")), 10)
+    wait("the bare address", lambda: "needs a sign-in" in screen(panel, 40).replace("\n", " "), 10)
+    expect("no token after /url", "token=" not in screen(panel, 2000).replace("token=[withheld]", ""))
     expect("no token in a process's arguments", not processes(r"token="))
 
 

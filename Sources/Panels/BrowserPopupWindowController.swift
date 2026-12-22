@@ -230,6 +230,7 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         webView.uiDelegate = uiDel
         webView.navigationDelegate = navDel
         webView.contextMenuDownloadDelegate = dlDel
+        webView.opensDownloadElsewhere = { [weak openerPanel] in openerPanel?.opensDownloadElsewhere($0) ?? false }
 
         // Context menu "Open Link in New Tab" → open in opener's workspace,
         // not as a nested popup. Falls back to system browser if opener is gone.
@@ -378,6 +379,8 @@ final class BrowserPopupWindowController: NSObject, NSWindowDelegate {
         return child.webView
     }
 
+    func leavesOperatorOnlyServer(_ url: URL) -> Bool { openerPanel?.leavesOperatorOnlyServer(url) ?? false }
+
     /// Opens a link from the popup's page in the opener's workspace, or in
     /// the default browser once the opener is gone. A `file:` link needs the
     /// popup itself to show a local page, since the opener may have moved
@@ -523,7 +526,8 @@ private class PopupUIDelegate: NSObject, WKUIDelegate {
             return nil
         }
 
-        if isScriptedPopup {
+        // C11-754: as in the panel, another server's address never gets a popup that shares the sign-in.
+        if isScriptedPopup, navigationAction.request.url.map(controller.leavesOperatorOnlyServer) != true {
             return controller.createNestedPopup(
                 configuration: configuration,
                 windowFeatures: windowFeatures

@@ -308,6 +308,10 @@ extension TerminalController {
                     result = .err(code: "invalid_state", message: "Reload is only available for browser panels", data: nil)
                     return
                 }
+                if browserPanel.operatorOnly != nil {
+                    result = Self.operatorOnlyRefusal(surfaceId)
+                    return
+                }
                 browserPanel.reload()
                 finish()
 
@@ -316,6 +320,10 @@ extension TerminalController {
                       let paneId = workspace.paneId(forPanelId: surfaceId),
                       let browserPanel = workspace.browserPanel(for: surfaceId) else {
                     result = .err(code: "invalid_state", message: "Duplicate is only available for browser panels", data: nil)
+                    return
+                }
+                if browserPanel.operatorOnly != nil {
+                    result = Self.operatorOnlyRefusal(surfaceId)
                     return
                 }
                 // C11H-353: a `c11 show` viewer is never copied into an ordinary panel.

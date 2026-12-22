@@ -304,8 +304,45 @@ extension CMUXCLI {
             guard profileOpt == validatedProfile else {
                 throw CLIError(message: String(localized: "browser.profile.error.invalidSelection", defaultValue: "--profile must be a non-empty string"))
             }
-            let (urlArgs, allowInsecureHTTP) = parseFlag(argsAfterProfile, name: "--allow-insecure-http")
-            let url = urlArgs.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            let (argsAfterInsecure, allowInsecureHTTP) = parseFlag(argsAfterProfile, name: "--allow-insecure-http")
+            // C11-754: a panel for the operator alone, and an address kept out
+            // of this process's arguments, c11's logs and its history.
+            let (argsAfterOperatorOnly, operatorOnly) = parseFlag(argsAfterInsecure, name: "--operator-only")
+            let (argsAfterStdin, urlFromStdin) = parseFlag(argsAfterOperatorOnly, name: "--url-stdin")
+            let (argsAfterIfOpen, ifOpen) = parseFlag(argsAfterStdin, name: "--if-open")
+            let (argsAfterClose, closes) = parseFlag(argsAfterIfOpen, name: "--close")
+            let (storageArgs, urlArgs) = parseRepeatedOption(argsAfterClose, name: "--local-storage")
+            guard operatorOnly == (urlFromStdin != closes), !(urlFromStdin && closes),
+                  urlFromStdin || (!ifOpen && storageArgs.isEmpty) else {
+                throw CLIError(message: String(localized: "browser.operatorOnly.cli.together",
+                    defaultValue: "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin"))
+            }
+            var localStorage: [String: String] = [:]
+            for item in storageArgs {
+                guard let cut = item.firstIndex(of: "="), cut != item.startIndex else {
+                    throw CLIError(message: String(localized: "browser.operatorOnly.cli.localStorage",
+                        defaultValue: "browser open: --local-storage takes KEY=VALUE"))
+                }
+                localStorage[String(item[..<cut])] = String(item[item.index(after: cut)...])
+            }
+            var url = urlArgs.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if operatorOnly {
+                // It sits beside the calling panel, whichever workspace that is in now.
+                guard url.isEmpty, surfaceRaw == nil, workspaceOpt == nil, windowOpt == nil, paneOpt == nil, profileOpt == nil else {
+                    throw CLIError(message: String(localized: "browser.operatorOnly.cli.placement",
+                        defaultValue: "browser open --operator-only takes its URL from standard input and opens beside the calling panel; leave out the URL, --panel, --area, --workspace, --window and --profile"))
+                }
+                // An older c11 would open an ordinary panel, signed in for every agent.
+                let features = (try? client.sendV2(method: "system.capabilities"))?["features"] as? [[String: Any]] ?? []
+                guard features.contains(where: { $0["id"] as? String == CapabilityFeatures.ID.browserOperatorOnly.rawValue }) else {
+                    throw CLIError(message: String(localized: "browser.operatorOnly.cli.unsupported",
+                        defaultValue: "the running c11 does not support operator-only panels; restart it to update"))
+                }
+                if urlFromStdin {
+                    url = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
             let respectExternalOpenRules: Bool = {
                 guard let raw = ProcessInfo.processInfo.environment["C11_RESPECT_EXTERNAL_OPEN_RULES"]
                     ?? ProcessInfo.processInfo.environment["CMUX_RESPECT_EXTERNAL_OPEN_RULES"] else {
@@ -374,6 +411,13 @@ extension CMUXCLI {
             if let profileOpt {
                 params["profile"] = profileOpt
             }
+            if operatorOnly {
+                params["operator_only"] = true
+                params["private_url"] = urlFromStdin
+                params["close"] = closes
+                params["if_open"] = ifOpen
+                params["local_storage"] = localStorage
+            }
             if let windowRaw = windowOpt {
                 if let window = try normalizeWindowHandle(windowRaw, client: client) {
                     params["window_id"] = window
@@ -389,6 +433,10 @@ extension CMUXCLI {
             }
             try addCallingPanel(to: &params)
             let payload = try client.sendV2(method: "browser.open_split", params: params)
+            if payload["opened"] as? String == "none" {
+                output(payload, fallback: "OK none open")
+                return
+            }
             let surfaceText = formatHandle(payload, kind: "panel", idFormat: effectiveIDFormat) ?? "unknown"
             let paneText = formatHandle(payload, kind: "area", idFormat: effectiveIDFormat) ?? "unknown"
             let placement = payload["placement_strategy"] as? String ?? "unknown"

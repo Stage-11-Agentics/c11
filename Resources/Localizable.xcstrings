@@ -132774,6 +132774,476 @@
           }
         }
       }
+    },
+    "browser.operatorOnly.cli.localStorage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --local-storage takes KEY=VALUE"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --local-storage には KEY=VALUE を指定します"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --local-storage приймає KEY=VALUE"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --local-storage에는 KEY=VALUE를 지정합니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --local-storage 接受 KEY=VALUE"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --local-storage 接受 KEY=VALUE"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --local-storage принимает KEY=VALUE"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.cli.placement": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open --operator-only takes its URL from standard input and opens beside the calling panel; leave out the URL, --panel, --area, --workspace, --window and --profile"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open --operator-only は URL を標準入力から読み取り、呼び出し元パネルの隣に開きます。URL、--panel、--area、--workspace、--window、--profile は指定しないでください"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open --operator-only бере URL зі стандартного вводу й відкривається поруч із панеллю-викликачем; не вказуйте URL, --panel, --area, --workspace, --window і --profile"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open --operator-only는 표준 입력에서 URL을 받아 호출한 패널 옆에 엽니다. URL, --panel, --area, --workspace, --window, --profile은 생략하세요"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open --operator-only 从标准输入读取 URL，并在发起调用的面板旁打开；请不要指定 URL、--panel、--area、--workspace、--window 和 --profile"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open --operator-only 從標準輸入讀取 URL，並在發出呼叫的面板旁開啟；請勿指定 URL、--panel、--area、--workspace、--window 和 --profile"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open --operator-only берёт URL из стандартного ввода и открывается рядом с вызывающей панелью; не указывайте URL, --panel, --area, --workspace, --window и --profile"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.cli.together": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --operator-only には --url-stdin か --close を指定します。--if-open と --local-storage は --url-stdin と併せて使います"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --operator-only приймає --url-stdin або --close; --if-open і --local-storage вказуються з --url-stdin"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --operator-only에는 --url-stdin 또는 --close를 지정합니다. --if-open과 --local-storage는 --url-stdin과 함께 사용합니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 须与 --url-stdin 一起使用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 須與 --url-stdin 一起使用"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "browser open: для --operator-only нужен --url-stdin или --close; --if-open и --local-storage указываются с --url-stdin"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.cli.unsupported": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the running c11 does not support operator-only panels; restart it to update"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行中の c11 はオペレーター専用パネルに対応していません。再起動して更新してください"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запущений c11 не підтримує панелі лише для оператора; перезапустіть його, щоб оновити"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실행 중인 c11은 운영자 전용 패널을 지원하지 않습니다. 업데이트하려면 다시 시작하세요"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行的 c11 不支持仅供操作者使用的面板；请重新启动以更新"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "執行中的 c11 不支援僅供操作者使用的面板；請重新啟動以更新"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запущенный c11 не поддерживает панели только для оператора; перезапустите его, чтобы обновить"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.blockFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 could not keep this page's sign-in to its own server, so it did not load the page. Open it again to retry."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はこのページのサインイン情報の送信先をそのサーバーだけに制限できなかったため、ページを読み込みませんでした。もう一度開いて再試行してください。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не вдалося обмежити передавання даних входу цієї сторінки лише її власним сервером, тому сторінку не завантажено. Відкрийте її ще раз, щоб повторити спробу."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11이 이 페이지의 로그인 정보를 해당 서버에만 전송되도록 제한하지 못해 페이지를 불러오지 않았습니다. 다시 시도하려면 다시 여세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 无法将此页面的登录信息限定为只发送给它自己的服务器，因此未加载该页面。请重新打开以重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 無法將此頁面的登入資訊限定為只傳送給它自己的伺服器，因此未載入該頁面。請重新開啟以重試。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не удалось ограничить передачу данных входа этой страницы только её собственным сервером, поэтому страница не загружена. Откройте её снова, чтобы повторить попытку."
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.needsStdin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--operator-only needs --url-stdin"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--operator-only には --url-stdin が必要です"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--operator-only потребує --url-stdin"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--operator-only에는 --url-stdin이 필요합니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--operator-only 需要 --url-stdin"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--operator-only 需要 --url-stdin"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "для --operator-only нужен --url-stdin"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.noCaller": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "run c11 browser open --operator-only inside the c11 panel it is for"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 browser open --operator-only は対象の c11 パネル内で実行してください"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запустіть c11 browser open --operator-only всередині панелі c11, для якої це призначено"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 browser open --operator-only는 대상 c11 패널 안에서 실행하세요"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在目标 c11 面板内运行 c11 browser open --operator-only"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在目標 c11 面板內執行 c11 browser open --operator-only"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запустите c11 browser open --operator-only внутри панели c11, для которой он предназначен"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.refused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This panel is for the operator only. An agent cannot read or drive it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このパネルはオペレーター専用です。エージェントは読み取りも操作もできません。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ця панель лише для оператора. Агент не може читати її чи керувати нею."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 패널은 운영자 전용입니다. 에이전트는 읽거나 조작할 수 없습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此面板仅供操作者使用。智能体无法读取或操控它。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此面板僅供操作者使用。代理無法讀取或操控它。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта панель только для оператора. Агент не может читать её или управлять ею."
+          }
+        }
+      }
+    },
+    "browser.privateURL.insecure": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 does not send a private address over plain HTTP to another machine"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 はプライベートなアドレスを暗号化されていない HTTP で別のマシンに送信しません"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не надсилає приватну адресу на інший комп’ютер через незахищений HTTP"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11은 비공개 주소를 암호화되지 않은 HTTP로 다른 컴퓨터에 보내지 않습니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 不会通过明文 HTTP 将私密地址发送到另一台电脑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 不會透過明文 HTTP 將私密位址傳送到另一部電腦"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 не отправляет приватный адрес на другой компьютер по незащищённому HTTP"
+          }
+        }
+      }
+    },
+    "browser.privateURL.invalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--url-stdin needs one http or https URL on standard input"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--url-stdin には標準入力で http または https の URL を 1 つ渡す必要があります"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--url-stdin потребує одну URL-адресу http або https у стандартному вводі"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--url-stdin에는 표준 입력으로 http 또는 https URL 하나가 필요합니다"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--url-stdin 需要从标准输入提供一个 http 或 https URL"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--url-stdin 需要從標準輸入提供一個 http 或 https URL"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "для --url-stdin нужен один URL http или https в стандартном вводе"
+          }
+        }
+      }
     }
   }
 }

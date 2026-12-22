@@ -2366,6 +2366,13 @@ extension CMUXCLI {
                 --area adds a panel there without splitting; --panel <terminal> sets the anchor
                 open with an explicit browser panel navigates it in place; use new to create another
                 --profile selects one browser profile for this creation only
+              open --operator-only --url-stdin [--local-storage <key=value>] [--if-open]
+                a page only the operator uses, beside the caller: no browser command reads the page or acts in it
+                one per calling panel (a second open re-points it); it closes with the calling panel
+                the URL comes from standard input; c11 shows, saves and logs it without its query
+                --local-storage sets a value for the page before it loads; --if-open only re-points an open one
+              open --operator-only --close
+                closes the calling panel's operator-only page, if it has one
               profiles list
               profiles add <name>
               profiles rename <profile> <name>

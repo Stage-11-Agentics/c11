@@ -192,12 +192,13 @@ final class BrowserRemoteFaviconRedirectGuard: NSObject, URLSessionTaskDelegate 
 /// The one gate every load a browser panel sends to WebKit passes: a new navigation, a restore, and
 /// a held navigation when it resumes. A load waits while a c11 ssh workspace's broker endpoint or
 /// its loopback list (#370) is not in, or while a guarded show viewer's own-address list (C11H-386)
-/// is not in its web view. One load waits at a time, the newest; when a prerequisite comes in it goes
+/// is not in its web view, or an operator-only page's own-host list (C11-754) is not. One load waits at a time, the newest; when a prerequisite comes in it goes
 /// back through `admit`, so it loads only once nothing holds it, whichever came in first.
 struct BrowserLoadGate<Navigation> {
     enum Hold: Equatable {
         case remoteWorkspace
         case showViewerBlock
+        case operatorOnlyBlock
     }
 
     struct State: Equatable {
@@ -206,11 +207,14 @@ struct BrowserLoadGate<Navigation> {
         var remoteLoopbackBlockReady = false
         var guardedShowViewer = false
         var showViewerBlockReady = false
+        var operatorOnly = false
+        var operatorOnlyBlockReady = false
 
         /// What holds a load now, if anything.
         var hold: Hold? {
             if usesRemoteWorkspaceProxy, !remoteEndpointReady || !remoteLoopbackBlockReady { return .remoteWorkspace }
             if guardedShowViewer, !showViewerBlockReady { return .showViewerBlock }
+            if operatorOnly, !operatorOnlyBlockReady { return .operatorOnlyBlock }
             return nil
         }
     }
@@ -2875,6 +2879,17 @@ final class BrowserPanel: Panel, ObservableObject {
     /// non-persistent store and `c11-show` scheme handler survive every
     /// web view rebuild, workspace move and profile request.
     let showViewer: ShowViewerSession?
+    /// C11-754: set when only the operator may drive this panel.
+    private(set) var operatorOnly: OperatorOnlyBrowser?
+    /// No browser verb acts on this panel, whoever asks.
+    var refusesAutomation: Bool { showViewer != nil || operatorOnly != nil }
+    /// C11-754: the addresses loaded here that hold a secret.
+    private var privateURLs: [BrowserPrivateURL] = [] {
+        didSet {
+            navigationDelegate?.privateURLs = privateURLs
+            uiDelegate?.privateURLs = privateURLs
+        }
+    }
     /// Hands a URL to the operator's default browser. Tests replace it.
     var externalBrowserOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
 
@@ -3107,6 +3122,8 @@ final class BrowserPanel: Panel, ObservableObject {
     private var remoteLoopbackBlockWebViewID: UUID?
     /// C11H-386: the web view instance that carries the guarded show viewer's own-address block.
     private var showViewerLoopbackBlockWebViewID: UUID?
+    /// C11-754: the web view instance that carries the operator-only page's own-host block.
+    private var operatorOnlyBlockWebViewID: UUID?
     private var usesRemoteWorkspaceProxy: Bool
     private struct HeldNavigation {
         let request: URLRequest
@@ -3404,6 +3421,7 @@ final class BrowserPanel: Panel, ObservableObject {
     private func bindWebView(_ webView: CmuxWebView) {
         applyRemoteLoopbackBlock()
         applyShowViewerLoopbackBlock()
+        applyOperatorOnlyBlock()
         webView.onOperatorInput = { [weak self, weak webView] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -3441,6 +3459,7 @@ final class BrowserPanel: Panel, ObservableObject {
         uiDelegate?.dialogGate = dialogGate
         webView.navigationDelegate = navigationDelegate
         webView.contextMenuDownloadDelegate = downloadDelegate
+        webView.opensDownloadElsewhere = { [weak self] in self?.opensDownloadElsewhere($0) ?? false }
         webView.uiDelegate = uiDelegate
         setupObservers(for: webView)
         // C11-25: refresh the cached WebContent pid for the metrics sampler
@@ -3538,7 +3557,7 @@ final class BrowserPanel: Panel, ObservableObject {
                 guard let self, self.isCurrentWebView(webView, instanceID: boundWebViewInstanceID) else { return }
                 self.noteLoadFinished()
                 self.externalOpenGate.pageDidNavigate()
-                boundHistoryStore.recordVisit(url: webView.url, title: webView.title)
+                boundHistoryStore.recordVisit(url: self.withholdingSecret(webView.url), title: webView.title)
                 self.refreshFavicon(from: webView)
                 self.applyBrowserThemeModeIfNeeded()
                 // Keep find-in-page open through load completion and refresh matches for the new DOM.
@@ -3604,10 +3623,12 @@ final class BrowserPanel: Panel, ObservableObject {
         isRemoteWorkspace: Bool = false,
         remoteWebsiteDataStoreIdentifier: UUID? = nil,
         pendingHibernate: Bool = false,
-        showViewer: ShowViewerSession? = nil
+        showViewer: ShowViewerSession? = nil,
+        operatorOnly: OperatorOnlyBrowser? = nil
     ) {
         self.id = id ?? UUID()
         self.showViewer = showViewer
+        self.operatorOnly = operatorOnly
         self.createdAt = createdAt
         // A panel rebuilt from a snapshot (older creation time, or born hibernated)
         // reloads its page on mount; that first load is not new content.
@@ -3626,12 +3647,17 @@ final class BrowserPanel: Panel, ObservableObject {
         self.profileID = resolvedProfileID
         self.historyStore = BrowserProfileStore.shared.historyStore(for: resolvedProfileID)
         self.insecureHTTPBypassHostOnce = BrowserInsecureHTTPSettings.normalizeHost(bypassInsecureHTTPHostOnce ?? "")
-        self.remoteProxyEndpoint = proxyEndpoint
+        // C11-754: an operator-only page is on this Mac wherever its panel sits;
+        // a remote workspace's proxy would hand its sign-in to that machine.
+        let isRemoteWorkspace = isRemoteWorkspace && operatorOnly == nil
+        self.remoteProxyEndpoint = isRemoteWorkspace ? proxyEndpoint : nil
         self.usesRemoteWorkspaceProxy = isRemoteWorkspace
         self.browserThemeMode = BrowserThemeSettings.mode()
-        self.websiteDataStore = showViewer?.dataStore ?? (isRemoteWorkspace
-            ? WKWebsiteDataStore(forIdentifier: remoteWebsiteDataStoreIdentifier ?? workspaceId)
-            : BrowserProfileStore.shared.websiteDataStore(for: resolvedProfileID))
+        let remoteStoreID = isRemoteWorkspace ? remoteWebsiteDataStoreIdentifier ?? workspaceId : nil
+        self.websiteDataStore = showViewer?.dataStore
+            ?? operatorOnly?.dataStore
+            ?? remoteStoreID.map { WKWebsiteDataStore(forIdentifier: $0) }
+            ?? BrowserProfileStore.shared.websiteDataStore(for: resolvedProfileID)
 
         let webView = Self.makeWebView(
             profileID: resolvedProfileID,
@@ -3650,6 +3676,9 @@ final class BrowserPanel: Panel, ObservableObject {
         navDelegate.showPageGuard = showViewer?.pageGuard
         navDelegate.openInNewPanel = { [weak self] url in
             self?.openLinkInNewPanel(url: url)
+        }
+        navDelegate.leavesOperatorOnlyServer = { [weak self] url in
+            self?.leavesOperatorOnlyServer(url) ?? false
         }
         navDelegate.shouldBlockInsecureHTTPNavigation = { [weak self] url in
             self?.shouldBlockInsecureHTTPNavigation(to: url) ?? false
@@ -3738,6 +3767,9 @@ final class BrowserPanel: Panel, ObservableObject {
         // Set up UI delegate (handles cmd+click, target=_blank, and context menu)
         let browserUIDelegate = BrowserUIDelegate()
         browserUIDelegate.showPageGuard = showViewer?.pageGuard
+        browserUIDelegate.leavesOperatorOnlyServer = { [weak self] url in
+            self?.leavesOperatorOnlyServer(url) ?? false
+        }
         browserUIDelegate.openInNewPanel = { [weak self] url in
             guard let self else { return }
             self.openLinkInNewPanel(url: url)
@@ -3806,6 +3838,7 @@ final class BrowserPanel: Panel, ObservableObject {
         // `WKWebView` itself off-main — that would be a `@MainActor`
         // isolation violation against an AppKit/WebKit object.
         PanelMetricsSampler.shared.register(surfaceId: self.id)
+        if let operatorOnly { OperatorOnlyBrowsers.shared.register(self.id, operatorOnly) }
 
         installMessagesPageReloadObserverIfNeeded()
 
@@ -3843,7 +3876,7 @@ final class BrowserPanel: Panel, ObservableObject {
     }
 
     func setRemoteProxyEndpoint(_ endpoint: BrowserProxyEndpoint?) {
-        guard remoteProxyEndpoint != endpoint else { return }
+        guard remoteProxyEndpoint != endpoint, operatorOnly == nil else { return }
         remoteProxyEndpoint = endpoint
         applyRemoteProxyConfigurationIfAvailable()
         resumeHeldNavigationIfNeeded()
@@ -3926,6 +3959,24 @@ final class BrowserPanel: Panel, ObservableObject {
                 return
             }
             self.showViewerLoopbackBlockWebViewID = targetID
+            self.resumeHeldNavigationIfNeeded()
+        }
+    }
+
+    /// C11-754: adds the own-host block to an operator-only page's web view. Its loads wait for it;
+    /// if the list cannot be built the page does not load, and the next navigation tries again.
+    /// A server change replaces the web view, so one web view only ever needs one list.
+    private func applyOperatorOnlyBlock() {
+        guard let operatorOnly, operatorOnlyBlockWebViewID != webViewInstanceID else { return }
+        let targetID = webViewInstanceID
+        OperatorOnlyHostBlock.install(origin: operatorOnly.origin, into: webView.configuration.userContentController) { [weak self] ok in
+            guard let self, self.webViewInstanceID == targetID else { return }
+            guard ok else {
+                self.showPageGuardNotice(String(localized: "browser.operatorOnly.blockFailed",
+                    defaultValue: "c11 could not keep this page's sign-in to its own server, so it did not load the page. Open it again to retry."), self.webView)
+                return
+            }
+            self.operatorOnlyBlockWebViewID = targetID
             self.resumeHeldNavigationIfNeeded()
         }
     }
@@ -4147,10 +4198,14 @@ final class BrowserPanel: Panel, ObservableObject {
     ) {
         workspaceId = newWorkspaceId
         lifecycle.updateWorkspaceId(newWorkspaceId)
+        let isRemoteWorkspace = isRemoteWorkspace && operatorOnly == nil
+        let proxyEndpoint = operatorOnly == nil ? proxyEndpoint : nil
         usesRemoteWorkspaceProxy = isRemoteWorkspace
-        let targetStore = showViewer?.dataStore ?? (isRemoteWorkspace
-            ? WKWebsiteDataStore(forIdentifier: remoteWebsiteDataStoreIdentifier ?? newWorkspaceId)
-            : BrowserProfileStore.shared.websiteDataStore(for: profileID))
+        let remoteStoreID = isRemoteWorkspace ? remoteWebsiteDataStoreIdentifier ?? newWorkspaceId : nil
+        let targetStore = showViewer?.dataStore
+            ?? operatorOnly?.dataStore
+            ?? remoteStoreID.map { WKWebsiteDataStore(forIdentifier: $0) }
+            ?? BrowserProfileStore.shared.websiteDataStore(for: profileID)
         let needsStoreSwap = webView.configuration.websiteDataStore !== targetStore
         websiteDataStore = targetStore
         remoteProxyEndpoint = proxyEndpoint
@@ -4183,7 +4238,7 @@ final class BrowserPanel: Panel, ObservableObject {
 
         let previousWebView = webView
         let wasRenderable = shouldRenderWebView
-        let restoreURL = previousWebView.url ?? currentURL
+        let restoreURL = withholdingSecret(previousWebView.url) ?? currentURL
         let restoreURLString = restoreURL?.absoluteString
         let shouldRestoreURL = wasRenderable && restoreURLString != nil && restoreURLString != blankURLString
         let history = sessionNavigationHistorySnapshot()
@@ -4217,7 +4272,7 @@ final class BrowserPanel: Panel, ObservableObject {
             BrowserProfileStore.shared.noteUsed(resolvedProfileID)
         }
 
-        if !usesRemoteWorkspaceProxy, showViewer == nil {
+        if !usesRemoteWorkspaceProxy, !refusesAutomation {
             websiteDataStore = BrowserProfileStore.shared.websiteDataStore(for: resolvedProfileID)
         }
 
@@ -4277,10 +4332,10 @@ final class BrowserPanel: Panel, ObservableObject {
         }
 
         let back = webView.backForwardList.backList.compactMap {
-            Self.serializableSessionHistoryURLString($0.url)
+            Self.serializableSessionHistoryURLString(withholdingSecret($0.url))
         }
         let forward = webView.backForwardList.forwardList.compactMap {
-            Self.serializableSessionHistoryURLString($0.url)
+            Self.serializableSessionHistoryURLString(withholdingSecret($0.url))
         }
         return (back, forward)
     }
@@ -4309,7 +4364,7 @@ final class BrowserPanel: Panel, ObservableObject {
         let urlObserver = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
             Task { @MainActor in
                 guard let self, self.isCurrentWebView(webView, instanceID: observedWebViewInstanceID) else { return }
-                self.currentURL = Self.remoteProxyDisplayURL(for: webView.url)
+                self.currentURL = self.shownURL(for: webView.url)
             }
         }
         webViewObservers.append(urlObserver)
@@ -4409,7 +4464,7 @@ final class BrowserPanel: Panel, ObservableObject {
             guard self.webContentReplacementGate.beginTurn(currentInstanceID: self.webViewInstanceID),
                   !self.isClosed, let terminatedWebView,
                   self.isCurrentWebView(terminatedWebView, instanceID: terminatedInstanceID) else { return }
-            let restoreURL = Self.remoteProxyDisplayURL(for: terminatedWebView.url) ?? self.currentURL
+            let restoreURL = self.shownURL(for: terminatedWebView.url) ?? self.currentURL
             let outcome = self.webContentReplacementGate.outcome(
                 url: restoreURL, now: ProcessInfo.processInfo.systemUptime
             )
@@ -4443,7 +4498,7 @@ final class BrowserPanel: Panel, ObservableObject {
         guard !isClosed, oldWebView === webView else { return }
 
         let wasRenderable = shouldRenderWebView
-        let restoreURL = Self.remoteProxyDisplayURL(for: oldWebView.url) ?? currentURL
+        let restoreURL = shownURL(for: oldWebView.url) ?? currentURL
         let restoreURLString = restoreURL?.absoluteString
         let shouldRestoreURL = restoreNavigation && wasRenderable && restoreURLString != nil && restoreURLString != blankURLString
         let history = sessionNavigationHistorySnapshot()
@@ -4551,7 +4606,7 @@ final class BrowserPanel: Panel, ObservableObject {
 
         // If nothing meaningful is loaded yet, prefer letting the omnibar take focus.
         if !webView.isLoading {
-            let urlString = Self.remoteProxyDisplayURL(for: webView.url)?.absoluteString ?? currentURL?.absoluteString
+            let urlString = shownURL(for: webView.url)?.absoluteString ?? currentURL?.absoluteString
             if urlString == nil || urlString == "about:blank" {
                 return
             }
@@ -4680,7 +4735,7 @@ final class BrowserPanel: Panel, ObservableObject {
         faviconTask?.cancel()
         faviconTask = nil
 
-        guard let pageURL = testPageURL ?? webView.url else { return }
+        guard let pageURL = testPageURL ?? withholdingSecret(webView.url) else { return }
         guard let scheme = pageURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
         if let faviconFetchRecorder { faviconFetchRecorder(pageURL); return }
         faviconRefreshGeneration &+= 1
@@ -4986,10 +5041,15 @@ final class BrowserPanel: Panel, ObservableObject {
     @discardableResult
     func navigate(to url: URL, recordTypedNavigation: Bool = false) -> BrowserNavigationDisposition {
         guard !PanelLinkTarget.usesScheme(url) else {
-            PanelLinkActivation.log(target: url.absoluteString, origin: webView.url?.absoluteString ?? "",
+            PanelLinkActivation.log(target: url.absoluteString, origin: withholdingSecret(webView.url)?.absoluteString ?? "",
                                     activation: "refused", result: "direct_load_refused")
             (webView as? CmuxWebView)?.panelLinkActivation?.showNotice(.activation)
             return record(disposition: .internalLinkRefused)
+        }
+        // C11-754: another address the operator types here gets a panel of its own.
+        if leavesOperatorOnlyServer(url) {
+            openLinkInNewPanel(url: url, fromOperatorMenu: true)
+            return record(disposition: .proceeded)
         }
         // C11H-228: a viewer's own loads (a show, a restore) never hand a
         // URL to another app; only the page-side gate, behind an operator
@@ -5044,6 +5104,45 @@ final class BrowserPanel: Panel, ObservableObject {
         }
         navigateWithoutInsecureHTTPPrompt(request: request, recordTypedNavigation: recordTypedNavigation)
         return record(disposition: .proceeded)
+    }
+
+    private func withholdingSecret(_ url: URL?) -> URL? {
+        url.map(privateURLs.withholding)
+    }
+
+    /// The address of `url` as this panel shows, saves and logs it.
+    private func shownURL(for url: URL?) -> URL? {
+        withholdingSecret(Self.remoteProxyDisplayURL(for: url))
+    }
+
+    /// C11-754: whether this is an operator-only page and `url` is on another server.
+    func leavesOperatorOnlyServer(_ url: URL) -> Bool {
+        guard let operatorOnly, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        return BrowserPrivateURL.origin(of: url) != operatorOnly.origin
+    }
+
+    /// C11-754: loads an address that holds a secret, with values for the
+    /// page's local storage. The caller has checked that it needs no
+    /// insecure-HTTP consent, whose prompt would show the address.
+    func loadPrivately(_ address: BrowserPrivateURL, localStorage: [String: String] = [:]) {
+        if !privateURLs.contains(address) { privateURLs.append(address) }
+        if let old = operatorOnly, old.origin != address.origin {
+            // Another server: a store of its own, in the same panel.
+            let next = OperatorOnlyBrowser(owner: old.owner, origin: address.origin)
+            operatorOnly = next
+            OperatorOnlyBrowsers.shared.register(id, next)
+            closeOwnedPopups() // they are signed in to the old server
+            websiteDataStore = next.dataStore
+            replaceWebViewPreservingState(from: webView, websiteDataStore: websiteDataStore,
+                                          reason: "operator_only_server", restoreNavigation: false)
+            old.discardStore()
+        }
+        if let seed = BrowserLocalStorageSeed.script(localStorage, origins: [address.url], stamp: Int(Date().timeIntervalSince1970 * 1000)) {
+            webView.configuration.userContentController.addUserScript(
+                WKUserScript(source: seed, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        }
+        currentURL = address.shown
+        navigateWithoutInsecureHTTPPrompt(to: address.url, recordTypedNavigation: false)
     }
 
     /// Start a navigation for browser state restore and notify the caller only
@@ -5177,15 +5276,18 @@ final class BrowserPanel: Panel, ObservableObject {
             remoteEndpointReady: remoteProxyEndpoint != nil,
             remoteLoopbackBlockReady: hasRemoteLoopbackBlock,
             guardedShowViewer: isGuardedShowViewer,
-            showViewerBlockReady: hasShowViewerLoopbackBlock
+            showViewerBlockReady: hasShowViewerLoopbackBlock,
+            operatorOnly: operatorOnly != nil,
+            operatorOnlyBlockReady: operatorOnlyBlockWebViewID == webViewInstanceID
         )
     }
 
     private func showHeldNavigation(_ url: URL) {
         shouldRenderWebView = true
-        currentURL = Self.remoteProxyDisplayURL(for: url) ?? url
-        navigationDelegate?.lastAttemptedURL = url
+        currentURL = shownURL(for: url) ?? url
+        navigationDelegate?.lastAttemptedURL = withholdingSecret(url)
         if loadGate.heldFor == .showViewerBlock { applyShowViewerLoopbackBlock() }
+        if loadGate.heldFor == .operatorOnlyBlock { applyOperatorOnlyBlock() }
     }
 
     private func load(_ navigation: HeldNavigation) {
@@ -5200,7 +5302,7 @@ final class BrowserPanel: Panel, ObservableObject {
         if navigation.recordTypedNavigation {
             historyStore.recordTypedNavigation(url: originalURL)
         }
-        navigationDelegate?.lastAttemptedURL = originalURL
+        navigationDelegate?.lastAttemptedURL = withholdingSecret(originalURL)
         browserLoadRequest(effectiveRequest, in: webView)
     }
 
@@ -5215,8 +5317,8 @@ final class BrowserPanel: Panel, ObservableObject {
         dlog(
             "browser.remoteProxy.\(logScope) " +
             "panel=\(id.uuidString.prefix(5)) " +
-            "from=\(url.absoluteString) " +
-            "to=\(rewrittenURL.absoluteString)"
+            "from=\(withholdingSecret(url)?.absoluteString ?? "") " +
+            "to=\(withholdingSecret(rewrittenURL)?.absoluteString ?? "")"
         )
 #endif
         return rewrittenRequest
@@ -5264,7 +5366,7 @@ final class BrowserPanel: Panel, ObservableObject {
         }
         if PanelLinkTarget.isLink(trimmed) {
             (webView as? CmuxWebView)?.panelLinkActivation?.showNotice(.activation)
-            PanelLinkActivation.log(target: trimmed, origin: webView.url?.absoluteString ?? "",
+            PanelLinkActivation.log(target: trimmed, origin: withholdingSecret(webView.url)?.absoluteString ?? "",
                                     activation: "refused", result: "direct_load_refused")
             return record(disposition: .internalLinkRefused)
         }
@@ -5743,12 +5845,20 @@ extension BrowserPanel {
     /// Panel; a page's own links reach the app-link gate before this.
     /// `takesFocus` nil means: only when the operator chose it from the menu
     /// or this panel's page holds keyboard focus now (C11-725).
+    /// C11-754: WebKit applies no content rule to a context-menu download, which would carry an
+    /// operator-only page's sign-in to another port. Such a link opens in an ordinary panel instead.
+    func opensDownloadElsewhere(_ url: URL) -> Bool {
+        guard leavesOperatorOnlyServer(url) else { return false }
+        openLinkInNewPanel(url: url, fromOperatorMenu: true)
+        return true
+    }
+
     func openLinkInNewPanel(url: URL, bypassInsecureHTTPHostOnce: String? = nil, fromOperatorMenu: Bool = false,
                             takesFocus: Bool? = nil) {
 #if DEBUG
         dlog(
             "browser.newTab.open.begin panel=\(id.uuidString.prefix(5)) " +
-            "workspace=\(workspaceId.uuidString.prefix(5)) url=\(url.absoluteString) " +
+            "workspace=\(workspaceId.uuidString.prefix(5)) url=\(privateURLs.withholding(url.absoluteString)) " +
             "bypass=\(bypassInsecureHTTPHostOnce ?? "nil")"
         )
 #endif
@@ -7021,7 +7131,7 @@ extension BrowserPanel {
     /// Returns the most reliable URL string for omnibar-related matching and UI decisions.
     /// `currentURL` can lag behind navigation changes, so prefer the live WKWebView URL.
     func preferredURLStringForOmnibar() -> String? {
-        if let webViewURL = Self.remoteProxyDisplayURL(for: webView.url)?.absoluteString
+        if let webViewURL = shownURL(for: webView.url)?.absoluteString
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !webViewURL.isEmpty,
            webViewURL != blankURLString {
@@ -7039,7 +7149,7 @@ extension BrowserPanel {
     }
 
     private func resolvedCurrentSessionHistoryURL() -> URL? {
-        if let webViewURL = Self.remoteProxyDisplayURL(for: webView.url),
+        if let webViewURL = shownURL(for: webView.url),
            Self.serializableSessionHistoryURLString(webViewURL) != nil {
             return webViewURL
         }
@@ -7703,6 +7813,8 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
     /// C11-729: true when a main-frame load is the messages page from a
     /// place other than where its writer keeps it; the panel has taken it.
     var reroutesMessagesPageLoad: ((URL) -> Bool)?
+    /// C11-754: whether `url` is on another server than an operator-only page's own.
+    var leavesOperatorOnlyServer: ((URL) -> Bool)?
     var handleBlockedInsecureHTTPNavigation: ((URLRequest, BrowserInsecureHTTPNavigationIntent) -> Void)?
     /// Page-initiated opens of non-web schemes; never NSWorkspace directly.
     var requestExternalOpen: ((URL, BrowserExternalOpenOrigin, Bool, WKWebView) -> Void)?
@@ -7715,6 +7827,9 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
     /// The URL of the last navigation that was attempted. Used to preserve the omnibar URL
     /// when a provisional navigation fails (e.g. connection refused on localhost:3000).
     var lastAttemptedURL: URL?
+    /// C11-754: an address whose secret stays out of the log and the error page.
+    var privateURLs: [BrowserPrivateURL] = []
+    private func logged(_ url: URL) -> String { privateURLs.withholding(url.absoluteString) }
     /// C11H-247: whether the main frame's pending navigation is a back/forward one.
     private var mainNavigationIsBackForward = false
     /// C11H-353: set for a viewer of a linked machine's page. Every navigation
@@ -7738,7 +7853,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
         // handlers' fail-fast guard must stop firing.
         (webView as? CmuxWebView)?.panelLinkActivation?.invalidate()
         (webView as? CmuxWebView)?.markLoadIssued()
-        lastAttemptedURL = webView.url
+        lastAttemptedURL = webView.url.map(privateURLs.withholding)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -7751,7 +7866,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
         NSLog("BrowserPanel navigation failed: %@", error.localizedDescription)
         // Treat committed-navigation failures the same as provisional ones so
         // stale favicon/title state from the prior page gets cleared.
-        let failedURL = webView.url?.absoluteString ?? ""
+        let failedURL = webView.url.map(logged) ?? ""
         didSettleNavigation?(lastAttemptedURL ?? webView.url)
         didFailNavigation?(webView, failedURL)
         showEvent?(webView, .failed(error.localizedDescription))
@@ -7773,9 +7888,10 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
             return
         }
 
-        let failedURL = nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String
+        let attemptedURL = nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String
             ?? lastAttemptedURL?.absoluteString
             ?? ""
+        let failedURL = URL(string: attemptedURL).map { privateURLs.withholding($0).absoluteString } ?? attemptedURL
         // After the cancelled/download early-returns above, so a load that
         // supersedes an in-flight one cannot release the consent just granted
         // for it.
@@ -7927,7 +8043,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
                 if refusal != nil {
                     if fromSubframe { self.showEvent?(webView, .subframe) }
 #if DEBUG
-                    dlog("browser.nav.decidePolicy.action kind=showGuardRefused url=\(url.absoluteString)")
+                    dlog("browser.nav.decidePolicy.action kind=showGuardRefused url=\(logged(url))")
 #endif
                     decisionHandler(.cancel, preferences)
                     return
@@ -7958,7 +8074,11 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
             return
         }
         let hasRecentMiddleClickIntent = CmuxWebView.hasRecentMiddleClickIntent(for: webView)
-        let shouldOpenInNewPanel = browserNavigationShouldOpenInNewPanel(
+        // C11-754: an operator-only panel shows its own server alone. A link to
+        // any other place opens as a new-panel link does, in an ordinary panel.
+        let leavesOperatorOnlyServer = navigationAction.targetFrame?.isMainFrame == true
+            && navigationAction.request.url.map { self.leavesOperatorOnlyServer?($0) == true } == true
+        let shouldOpenInNewPanel = leavesOperatorOnlyServer || browserNavigationShouldOpenInNewPanel(
             navigationType: navigationAction.navigationType,
             modifierFlags: navigationAction.modifierFlags,
             buttonNumber: navigationAction.buttonNumber,
@@ -7989,7 +8109,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
             let sourceHost = navigationAction.sourceFrame.securityOrigin.host
             guard pageMayOpenWindow?(webView, sourceHost.isEmpty ? nil : sourceHost) == true else {
 #if DEBUG
-                dlog("browser.nav.decidePolicy.action kind=newPanelRefused reason=no_activation url=\(url.absoluteString)")
+                dlog("browser.nav.decidePolicy.action kind=newPanelRefused reason=no_activation url=\(logged(url))")
 #endif
                 decisionHandler(.cancel)
                 return
@@ -8008,7 +8128,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
 #if DEBUG
             dlog(
                 "browser.nav.decidePolicy.action kind=blockedInsecure intent=\(intent == .newPanel ? "newTab" : "currentTab") " +
-                "url=\(url.absoluteString)"
+                "url=\(logged(url))"
             )
 #endif
             handleBlockedInsecureHTTPNavigation?(navigationAction.request, intent)
@@ -8048,7 +8168,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
         if shouldOpenInNewPanel,
            let url = navigationAction.request.url {
 #if DEBUG
-            dlog("browser.nav.decidePolicy.action kind=openInNewTab url=\(url.absoluteString)")
+            dlog("browser.nav.decidePolicy.action kind=openInNewTab url=\(logged(url))")
 #endif
             if browserNewPanelRequestAllowed(url, initiatedBy: navigationAction) {
                 openInNewPanel?(url)
@@ -8066,7 +8186,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
            ),
            let url = navigationAction.request.url {
 #if DEBUG
-            dlog("browser.nav.decidePolicy.action kind=openInNewTabFromNilTarget url=\(url.absoluteString)")
+            dlog("browser.nav.decidePolicy.action kind=openInNewTabFromNilTarget url=\(logged(url))")
 #endif
             if browserNewPanelRequestAllowed(url, initiatedBy: navigationAction) {
                 openInNewPanel?(url)
@@ -8076,7 +8196,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
         }
 
 #if DEBUG
-        let targetURL = navigationAction.request.url?.absoluteString ?? "nil"
+        let targetURL = navigationAction.request.url.map(logged) ?? "nil"
         dlog("browser.nav.decidePolicy.action kind=allow url=\(targetURL)")
 #endif
         decisionHandler(.allow)
@@ -8098,7 +8218,7 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
 
         let mime = navigationResponse.response.mimeType ?? "unknown"
         let canShow = navigationResponse.canShowMIMEType
-        let responseURL = navigationResponse.response.url?.absoluteString ?? "nil"
+        let responseURL = navigationResponse.response.url.map(logged) ?? "nil"
 
         // Only classify HTTP(S) top-level responses as downloads.
         if let scheme = navigationResponse.response.url?.scheme?.lowercased(),
@@ -8172,6 +8292,8 @@ private class BrowserNavigationDelegate: NSObject, WKNavigationDelegate {
 // MARK: - UI Delegate
 
 private class BrowserUIDelegate: NSObject, WKUIDelegate {
+    /// C11-754: whether an address is on another server than this operator-only page's.
+    var leavesOperatorOnlyServer: ((URL) -> Bool)?
     var openInNewPanel: ((URL) -> Void)?
     var requestNavigation: ((URLRequest, BrowserInsecureHTTPNavigationIntent) -> Void)?
     var openPopup: ((WKWebViewConfiguration, WKWindowFeatures) -> WKWebView?)?
@@ -8188,9 +8310,12 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
     var pageMayOpenWindow: ((WKWebView, String?) -> Bool)?
     /// Any show viewer, local or linked: it opens no popup windows.
     var isShowViewer = false
+    /// C11-754: addresses whose secret stays out of the log and the dialogs.
+    var privateURLs: [BrowserPrivateURL] = []
+    private func logged(_ url: URL) -> String { privateURLs.withholding(url.absoluteString) }
 
     private func javaScriptDialogTitle(for webView: WKWebView) -> String {
-        if let absolute = webView.url?.absoluteString, !absolute.isEmpty {
+        if let absolute = webView.url.map({ privateURLs.withholding($0).absoluteString }), !absolute.isEmpty {
             return String(localized: "browser.dialog.pageSaysAt", defaultValue: "The page at \(absolute) says:")
         }
         return String(localized: "browser.dialog.pageSays", defaultValue: "This page says:")
@@ -8252,7 +8377,7 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
         // navigations, before the external-open gate or a popup.
         if let showPageGuard, let url = navigationAction.request.url, showPageGuard.refusal(for: url) != nil {
 #if DEBUG
-            dlog("browser.nav.createWebView.action kind=showGuardRefused url=\(url.absoluteString)")
+            dlog("browser.nav.createWebView.action kind=showGuardRefused url=\(logged(url))")
 #endif
             return nil
         }
@@ -8295,7 +8420,9 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
             return nil
         }
 
-        if isScriptedPopup, !isShowViewer {
+        // C11-754: a popup shares the page's sign-in, so another server's address gets an ordinary panel.
+        let leavesOperatorOnlyServer = navigationAction.request.url.map { self.leavesOperatorOnlyServer?($0) == true } == true
+        if isScriptedPopup, !isShowViewer, !leavesOperatorOnlyServer {
             if let popupWebView = openPopup?(configuration, windowFeatures) {
 #if DEBUG
                 dlog("browser.nav.createWebView.action kind=popup")
@@ -8312,13 +8439,13 @@ private class BrowserUIDelegate: NSObject, WKUIDelegate {
 #if DEBUG
                 dlog(
                     "browser.nav.createWebView.action kind=requestNavigation intent=newTab " +
-                    "url=\(url.absoluteString)"
+                    "url=\(logged(url))"
                 )
 #endif
                 requestNavigation(navigationAction.request, intent)
             } else {
 #if DEBUG
-                dlog("browser.nav.createWebView.action kind=openInNewTab url=\(url.absoluteString)")
+                dlog("browser.nav.createWebView.action kind=openInNewTab url=\(logged(url))")
 #endif
                 openInNewPanel?(url)
             }

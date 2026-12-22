@@ -29,6 +29,8 @@ struct CapabilityFeatures {
         case displayList = "display.list"
         // c11 (C11H-228): `c11 show`, a display-only viewer from any machine.
         case show = "show"
+        // C11-754: a browser panel no agent reads or drives.
+        case browserOperatorOnly = "browser.operator_only"
     }
 
     struct Entry {
@@ -69,6 +71,7 @@ struct CapabilityFeatures {
         Entry(id: .windowMove, version: 1, enabled: true),
         Entry(id: .displayList, version: 1, enabled: true),
         Entry(id: .show, version: 1, enabled: true),
+        Entry(id: .browserOperatorOnly, version: 1, enabled: true),
     ])
 
     private let entries: [ID: Entry]

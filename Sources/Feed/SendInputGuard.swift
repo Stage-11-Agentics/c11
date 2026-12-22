@@ -46,6 +46,13 @@ enum SendInputGuard {
         }
     }
 
+    /// Whether a read that found no prompt is worth making again before typing: only for dsh, whose console
+    /// redraws its prompt row below every printed line. A dsh with its console off has no prompt at all, so
+    /// after five reads the send goes ahead as it does for any terminal c11 cannot read.
+    static func shouldLookAgain(state: PromptInputState, harness: String?, allowUnguarded: Bool, looks: Int) -> Bool {
+        harness == "dsh" && state == .unknown && !allowUnguarded && looks < 5
+    }
+
     /// Keeps the write behind the same decision seam exercised by unit tests.
     @discardableResult
     static func perform(

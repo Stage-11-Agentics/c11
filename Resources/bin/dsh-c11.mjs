@@ -101,7 +101,7 @@ export const internals = { promptRow, textWidth, echoBlock, replyBlock, toolLine
 // one-shot launch values carry over.
 const state = (globalThis[Symbol.for('com.stage11.c11.dsh')] ??= {
   launch: null, stdoutWrite: null, stderrWrite: null, sessionId: null, draft: '', pasting: false,
-  waiting: [], waits: new Map(), signInUrl: null, announced: false, terminalWatched: false,
+  waiting: [], waits: new Map(), turn: null, signInUrl: null, announced: false, terminalWatched: false,
 })
 
 function readLaunch() {
@@ -145,14 +145,15 @@ function makeReporter(sessionID) {
       if (stdin !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(stdin) }
     })).catch(() => {}).then(() => { queued-- })
   }
+  // The turn's id lets c11 see a turn that began and ended between two of its looks.
   const event = (kind, nativeEvent, extra) => JSON.stringify({
     schema_version: 1, event_id: randomUUID(), kind, emitted_at_ms: Date.now(),
     tab_id: panel && workspace ? panel : null, workspace_id: panel && workspace ? workspace : null,
     session_id: sessionID(), agent_kind: 'dsh', source: 'plugin', adapter: 'dsh_plugin',
-    native_event: nativeEvent, ...extra,
+    native_event: nativeEvent, ...(state.turn && !kind.startsWith('agent.session') ? { turn_id: state.turn } : {}), ...extra,
   })
   return {
-    run, event,
+    run, event, panel,
     journal: (kind, nativeEvent, extra = {}) => run(['agent-event', 'append', '--stdin'], event(kind, nativeEvent, extra)),
     activity: value => run(['agent-hook', value]),
     notify: (flag, body) => run(['notify', flag, '--title', DISPLAY_NAME, '--body', body]),
@@ -461,7 +462,9 @@ function start(ctx) {
     const next = `${provider}/${id}`
     if (next === model) return
     model = next
-    c11.run(['set-agent', '--type', 'dsh', '--model', next])
+    // The chip's label, because c11's `model` key takes no `/` and no `.`. It holds 16 characters.
+    const label = id.length > 16 ? id.replace(/^deepseek-/, '') : id
+    c11.run(['set-metadata', '--panel', c11.panel, '--key', 'model_label', '--value', label.slice(0, 16), '--type', 'string'])
   }
 
   // The session's folder exists only once dsh has stored its first event.
@@ -520,7 +523,7 @@ function start(ctx) {
   }
 
   const events = {
-    'turn/start': () => { interrupted = false; c11.journal('agent.turn.started', 'turn.started') },
+    'turn/start': () => { interrupted = false; state.turn = randomUUID(); c11.journal('agent.turn.started', 'turn.started') },
     'turn/end': data => {
       const reason = data?.reason ?? {}
       settleAll()

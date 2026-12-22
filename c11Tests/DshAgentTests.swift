@@ -236,6 +236,20 @@ final class DshAgentTests: XCTestCase {
         XCTAssertEqual(decision(screen(["listening"], cols: 20, cursorX: 9)), .deliver(.unknown))
     }
 
+    /// The console clears its row while it prints, so one read without a prompt is not the answer.
+    func testAReadThatFoundNoPromptIsMadeAgainOnlyForDsh() {
+        func again(_ state: PromptInputState, harness: String? = "dsh", unguarded: Bool = false, looks: Int = 0) -> Bool {
+            SendInputGuard.shouldLookAgain(state: state, harness: harness, allowUnguarded: unguarded, looks: looks)
+        }
+        XCTAssertTrue(again(.unknown))
+        XCTAssertTrue(again(.unknown, looks: 4))
+        XCTAssertFalse(again(.unknown, looks: 5), "a dsh with no prompt still gets the text")
+        XCTAssertFalse(again(.empty))
+        XCTAssertFalse(again(.unknown, harness: "codex"))
+        XCTAssertFalse(again(.unknown, harness: nil))
+        XCTAssertFalse(again(.unknown, unguarded: true))
+    }
+
     func testOnlyTheConsolesOwnCommandsStartNoTurn() {
         for line in ["/cancel", " /url\n"] { XCTAssertTrue(SendSubmitConfirmation.isLocalCommand(line, harness: "dsh"), line) }
         for line in ["/clear", "/url now", "!ls", "!", "go"] {

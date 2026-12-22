@@ -132875,43 +132875,90 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only and --url-stdin go together; --if-open and --local-storage need both"
+            "value": "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only と --url-stdin は併せて指定します。--if-open と --local-storage には両方が必要です"
+            "value": "browser open: --operator-only には --url-stdin か --close を指定します。--if-open と --local-storage は --url-stdin と併せて使います"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only і --url-stdin вказуються разом; --if-open і --local-storage потребують обох"
+            "value": "browser open: --operator-only приймає --url-stdin або --close; --if-open і --local-storage вказуються з --url-stdin"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only와 --url-stdin은 함께 사용합니다. --if-open과 --local-storage에는 둘 다 필요합니다"
+            "value": "browser open: --operator-only에는 --url-stdin 또는 --close를 지정합니다. --if-open과 --local-storage는 --url-stdin과 함께 사용합니다"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only 和 --url-stdin 须一起使用；--if-open 和 --local-storage 需要两者"
+            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 须与 --url-stdin 一起使用"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only 和 --url-stdin 須一起使用；--if-open 和 --local-storage 需要兩者"
+            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 須與 --url-stdin 一起使用"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only и --url-stdin указываются вместе; для --if-open и --local-storage нужны оба"
+            "value": "browser open: для --operator-only нужен --url-stdin или --close; --if-open и --local-storage указываются с --url-stdin"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.cli.unsupported": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the running c11 does not support operator-only panels; restart it to update"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行中の c11 はオペレーター専用パネルに対応していません。再起動して更新してください"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запущений c11 не підтримує панелі лише для оператора; перезапустіть його, щоб оновити"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실행 중인 c11은 운영자 전용 패널을 지원하지 않습니다. 업데이트하려면 다시 시작하세요"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行的 c11 不支持仅供操作者使用的面板；请重新启动以更新"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "執行中的 c11 不支援僅供操作者使用的面板；請重新啟動以更新"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запущенный c11 не поддерживает панели только для оператора; перезапустите его, чтобы обновить"
           }
         }
       }

@@ -57,8 +57,8 @@ final class CLISocketPasswordTests: XCTestCase {
     }
 
     /// The built CLI imports no Keychain item call and no LocalAuthentication
-    /// class, so no command it runs can reach the Keychain. A binary stores
-    /// the name of every symbol it imports as plain bytes, so a name that is
+    /// class, so its own code cannot call the Keychain. A binary stores the
+    /// name of every symbol it imports as plain bytes, so a name that is
     /// nowhere in the file is not imported.
     func testTheBuiltCLILinksNoKeychainCall() throws {
         let binary = try Data(contentsOf: Self.bundledCLI(), options: .mappedIfSafe)
@@ -94,22 +94,31 @@ final class CLISocketPasswordTests: XCTestCase {
         }))
         defer { socket.stop() }
 
-        let payload = #"{"session_id":"c11-745","tool_name":"Bash","tool_use_id":"tool-1","tool_input":{"command":"true"}}"#
-        let result = try runCLI(
-            ["--socket", socket.path, "claude-hook", "permission-request",
-             "--workspace", UUID().uuidString, "--tab", UUID().uuidString],
-            environment: [
-                "CMUX_BUNDLE_ID": "com.stage11.c11.password-test",
-                "CMUX_CLAUDE_HOOK_STATE_PATH": root.appendingPathComponent("hook-state.json").path,
-                // Widen the hook's quarter-second socket window for a loaded host.
-                "C11_CLI_TEST_TIME_BUDGET_MS": "5000",
-            ],
-            stdin: payload
-        )
+        // Widen the hook's quarter-second socket window for a loaded host.
+        let result = try runPermissionHook(socket: socket, environment: ["C11_CLI_TEST_TIME_BUDGET_MS": "5000"])
 
         XCTAssertEqual(result.status, 0, result.stderr)
         XCTAssertEqual(socket.lines.first, "auth from-the-file", "\(socket.lines)")
         XCTAssertGreaterThanOrEqual(socket.servedAfterLogin, 1, "\(socket.lines)")
+    }
+
+    /// The file read is the one step that can wait on a disk. Here it never
+    /// returns: the password path is a FIFO nobody writes to, so opening it
+    /// blocks. The hook must still answer at its deadline, without a login.
+    func testAHookAnswersAtItsDeadlineWhenThePasswordFileReadNeverReturns() throws {
+        let file = passwordFile
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertEqual(mkfifo(file.path, 0o600), 0, "mkfifo: errno \(errno)")
+        let socket = try FakeAppSocket(mode: .password(verify: { _ in false }))
+        defer { socket.stop() }
+
+        // A hook that waited on the read would be ended by runCLI's watchdog, which throws.
+        let result = try runPermissionHook(socket: socket)
+
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertEqual(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "{}")
+        XCTAssertFalse(socket.lines.contains { $0.hasPrefix("auth") }, "\(socket.lines)")
+        XCTAssertEqual(socket.servedAfterLogin, 0)
     }
 
     // MARK: the environment
@@ -130,17 +139,21 @@ final class CLISocketPasswordTests: XCTestCase {
         XCTAssertEqual(socket.lines.first, "auth from-the-legacy-variable", "\(socket.lines)")
     }
 
-    /// A variable set to nothing is not a password: the legacy twin still counts.
-    func testAnEmptyCanonicalVariableDoesNotHideItsLegacyTwin() throws {
-        let socket = try FakeAppSocket(mode: .password(verify: { $0 == "from-the-legacy-variable" }))
+    /// `C11_SOCKET_PASSWORD` set to nothing: the app does not fall back to the
+    /// legacy twin and expects the file's password, so the CLI must send that.
+    func testAnEmptyCanonicalVariableHidesItsLegacyTwinAsInTheApp() throws {
+        let file = try savePasswordFile("from-the-file")
+        let variables = ["C11_SOCKET_PASSWORD": "", "CMUX_SOCKET_PASSWORD": "from-the-legacy-variable"]
+        let socket = try FakeAppSocket(mode: .password(verify: { candidate in
+            SocketControlPasswordStore.verify(password: candidate, environment: variables, fileURL: file)
+        }))
         defer { socket.stop() }
 
-        let result = try runCLI(
-            ["--socket", socket.path, "ping"],
-            environment: ["C11_SOCKET_PASSWORD": "", "CMUX_SOCKET_PASSWORD": "from-the-legacy-variable"])
+        let result = try runCLI(["--socket", socket.path, "ping"], environment: variables)
 
         XCTAssertEqual(result.status, 0, result.stderr)
-        XCTAssertEqual(socket.lines.first, "auth from-the-legacy-variable", "\(socket.lines)")
+        XCTAssertEqual(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "PONG")
+        XCTAssertEqual(socket.lines.first, "auth from-the-file", "\(socket.lines)")
     }
 
     /// Both names set to different values, which the app settles in favour of
@@ -212,12 +225,36 @@ final class CLISocketPasswordTests: XCTestCase {
     /// app's own writer and the app's own folder and file names.
     @discardableResult
     private func savePasswordFile(_ password: String) throws -> URL {
-        let file = home
+        try SocketControlPasswordStore.savePassword(password, fileURL: passwordFile)
+        return passwordFile
+    }
+
+    /// The password file of a CLI whose home is `home`, from the app's own
+    /// folder and file names.
+    private var passwordFile: URL {
+        home
             .appendingPathComponent("Library/Application Support", isDirectory: true)
             .appendingPathComponent(SocketControlPasswordStore.directoryName, isDirectory: true)
             .appendingPathComponent(SocketControlPasswordStore.fileName, isDirectory: false)
-        try SocketControlPasswordStore.savePassword(password, fileURL: file)
-        return file
+    }
+
+    /// Runs a `PermissionRequest` hook, which arms the hook's aggregate
+    /// deadline before it connects and logs in.
+    private func runPermissionHook(
+        socket: FakeAppSocket,
+        environment overrides: [String: String] = [:]
+    ) throws -> (status: Int32, stdout: String, stderr: String) {
+        var environment = [
+            "CMUX_BUNDLE_ID": "com.stage11.c11.password-test",
+            "CMUX_CLAUDE_HOOK_STATE_PATH": root.appendingPathComponent("hook-state.json").path,
+        ]
+        environment.merge(overrides) { _, new in new }
+        return try runCLI(
+            ["--socket", socket.path, "claude-hook", "permission-request",
+             "--workspace", UUID().uuidString, "--tab", UUID().uuidString],
+            environment: environment,
+            stdin: #"{"session_id":"c11-745","tool_name":"Bash","tool_use_id":"tool-1","tool_input":{"command":"true"}}"#
+        )
     }
 
     private func runCLI(
@@ -248,12 +285,19 @@ final class CLISocketPasswordTests: XCTestCase {
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        input.fileHandleForWriting.write(Data(stdin.utf8))
+        // Armed before the reads below, which wait for the CLI to close its
+        // pipes: a CLI that hangs is ended here, and the reads then return.
+        let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: watchdog)
+        defer { watchdog.cancel() }
+        if !stdin.isEmpty {
+            input.fileHandleForWriting.write(Data(stdin.utf8))
+        }
         try? input.fileHandleForWriting.close()
         let stdout = out.fileHandleForReading.readDataToEndOfFile()
         let stderr = err.fileHandleForReading.readDataToEndOfFile()
-        guard exited.wait(timeout: .now() + 15) == .success else {
-            process.terminate()
+        guard exited.wait(timeout: .now() + 20) == .success, process.terminationReason == .exit else {
+            if process.isRunning { process.terminate() }
             throw CocoaError(.executableLoad, userInfo: [NSLocalizedDescriptionKey: "c11 did not exit within 15 s"])
         }
         return (process.terminationStatus, String(decoding: stdout, as: UTF8.self), String(decoding: stderr, as: UTF8.self))

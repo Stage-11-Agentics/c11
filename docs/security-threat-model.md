@@ -1165,12 +1165,13 @@ Password mode reads its secret from (in order):
 c11 neither reads nor deletes the legacy cmux Keychain item and does not
 migrate it (`SocketControlSettings.swift:136-147`, `:223-235`).
 
-The CLI finds the password it sends in the same places: `--password`, then
-`C11_SOCKET_PASSWORD` (its legacy twin `CMUX_SOCKET_PASSWORD` after it), then
-the same file (`SocketPasswordResolver`, `CLI/CLISocketConfig.swift`). It
-sends `auth` only when one of them holds a password, and it makes no
-Keychain call: the built CLI links none, which `CLISocketPasswordTests`
-checks along with each source against a stand-in password socket.
+The CLI finds the password it sends in the same places, by the same rule:
+`--password`, then the environment (`C11_SOCKET_PASSWORD` if it is set at
+all, else its legacy twin `CMUX_SOCKET_PASSWORD`), then the same file
+(`SocketPasswordResolver`, `CLI/CLISocketConfig.swift`). It sends `auth`
+only when one of them holds a password, and it makes no Keychain call: the
+built CLI links none, which `CLISocketPasswordTests` checks along with each
+source against a stand-in password socket.
 
 Login (`auth` / `auth.login`) lasts for one connection. The mode is read
 per command, so switching to password mode also locks connections that

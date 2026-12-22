@@ -26,8 +26,6 @@ enum SocketPasswordResolver {
     // never a fallback.
     private static let directoryName = C11Identity.passwordDirectoryName
     private static let fileName = "socket-control-password"
-    /// The canonical name, then its legacy twin.
-    private static let environmentKeys = ["C11_SOCKET_PASSWORD", "CMUX_SOCKET_PASSWORD"]
 
     /// The flag, then the environment, then the password file the app keeps
     /// in password mode. There is no other source: c11 stores no socket
@@ -37,15 +35,20 @@ enum SocketPasswordResolver {
     }
 
     /// The same order under a synchronous Claude hook's aggregate deadline.
-    /// The flag and the environment are already in memory and answer at once.
+    /// Once the budget is spent there is no answer, so nothing is sent. The
+    /// flag and the environment are already in memory and answer at once.
     /// Only the file read can wait on a disk, so only it is bounded; a read
     /// that finishes late is dropped.
     static func resolve(explicit: String?, deadline: Date?) -> String? {
+        guard let deadline else {
+            return resolve(explicit: explicit)
+        }
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining > 0.01 else {
+            return nil
+        }
         if let password = inMemory(explicit: explicit) {
             return password
-        }
-        guard let deadline else {
-            return loadFromFile()
         }
         let read = PasswordRead()
         let done = DispatchSemaphore(value: 0)
@@ -53,8 +56,7 @@ enum SocketPasswordResolver {
             read.set(loadFromFile())
             done.signal()
         }
-        let remaining = max(0, deadline.timeIntervalSinceNow)
-        guard remaining > 0.01, done.wait(timeout: .now() + remaining) == .success else {
+        guard done.wait(timeout: .now() + remaining) == .success else {
             return nil
         }
         return read.get()
@@ -73,17 +75,14 @@ enum SocketPasswordResolver {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// The flag, else the environment by the app's rule (`c11Env`): the
+    /// canonical name if it is set at all, else its legacy twin.
     private static func inMemory(explicit: String?) -> String? {
         if let explicit = normalized(explicit) {
             return explicit
         }
         let environment = ProcessInfo.processInfo.environment
-        for key in environmentKeys {
-            if let password = normalized(environment[key]) {
-                return password
-            }
-        }
-        return nil
+        return normalized(environment["C11_SOCKET_PASSWORD"] ?? environment["CMUX_SOCKET_PASSWORD"])
     }
 
     private static func loadFromFile() -> String? {

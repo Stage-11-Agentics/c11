@@ -256,9 +256,9 @@ enum SocketControlPasswordStore {
 
 extension SocketControlPasswordStore {
     /// Where password mode looks for the expected password: the environment,
-    /// then the password file, then the legacy Keychain item, read lazily once
-    /// per process. `.shipped` reads this machine's real values. Tests pass a
-    /// temporary file and a stub Keychain loader (C11-347).
+    /// then the password file. The Keychain loader is a leftover seam: the
+    /// shipped one returns nothing, so no Keychain item is read. `.shipped`
+    /// reads this machine's real values; tests pass a temporary file (C11-347).
     struct Source: Sendable {
         var environment: @Sendable () -> [String: String]
         /// nil reads the default file under Application Support.

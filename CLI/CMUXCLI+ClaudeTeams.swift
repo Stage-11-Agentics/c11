@@ -237,7 +237,6 @@ extension CMUXCLI {
         launcherEnvironment["CMUX_SOCKET"] = socketPath
         if let explicitPassword,
            !explicitPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            launcherEnvironment["C11_SOCKET_PASSWORD"] = explicitPassword
             launcherEnvironment["CMUX_SOCKET_PASSWORD"] = explicitPassword
         }
         let shimDirectory = try createClaudeTeamsShimDirectory()

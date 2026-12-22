@@ -44,6 +44,10 @@ if "--patch" in argv:
     folder = os.path.dirname(argv[argv.index("--patch") + 1])
     json.dump({{n: open(os.path.join(folder, n)).read() for n in ("dsh-c11.patch.yml", "dsh-c11.mjs", "note.txt")}},
               open(os.environ["REAL_LOG"] + ".files", "w"))
+    if os.environ.get("REAL_ENDED"):
+        open(os.path.join(folder, "ended.json"), "w").write('{{"kind":"agent.session.ended","emitted_at_ms":0,"x":1}}')
+    if os.environ.get("REAL_OWNER"):
+        open(os.path.join(os.environ["C11_DSH_STORAGE_ROOT"], ".c11-owner"), "w").write(os.environ["REAL_OWNER"])
 print("real stdout", flush=True)
 print("boot failed: no such profile", file=sys.stderr, flush=True)
 sys.exit(3)
@@ -66,7 +70,7 @@ class DshWrapper(unittest.TestCase):
             path.mkdir()
         for name in ("dsh", "dsh-c11.patch.yml", "dsh-c11.mjs", "c11-agent-note.sh", "c11-agent-note.txt"):
             shutil.copy2(BIN / name, self.bundle / name)
-        executable(self.bundle / "c11", '#!/bin/sh\necho "$@" >> "$C11_LOG"\nexit "${C11_EXIT:-0}"\n')
+        executable(self.bundle / "c11", '#!/bin/sh\necho "$@" >> "$C11_LOG"\ncase "$*" in *--stdin*) echo "pid=$C11_AGENT_INTERACTIVE_PID $(cat)" >> "$C11_LOG";; esac\nexit "${C11_EXIT:-0}"\n')
         executable(self.real / "dsh", REAL.format(marker="@deepseek-ai/dsh"))
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(self.sock.close)
@@ -195,6 +199,22 @@ class DshWrapper(unittest.TestCase):
         env = self.launch("web", "--port", "0", C11_DSH_SESSION=session)["env"]
         self.assertEqual(env["C11_DSH_STORAGE_ROOT"], str(self.storage / env["C11_DSH_NEW_SESSION"]))
         self.assertEqual((self.storage / session / ".c11-owner").read_text(), f"{os.getpid()}\n")
+
+    def test_c11_is_told_when_the_session_is_gone(self) -> None:
+        log = self.tmp / "c11.log"
+        for argv, env in ((["web", "--port", "0"], {}), (["web"], {"C11_DSH_CONSOLE_DISABLED": "1"})):
+            log.unlink(missing_ok=True)
+            before = int(time.time())
+            self.launch(*argv, REAL_ENDED="1", **env)
+            line = next(line for line in log.read_text().splitlines() if line.startswith("pid="))
+            self.assertTrue(line.startswith("pid= {"), "a process that is gone was named")
+            event = json.loads(line[len("pid= "):])
+            self.assertEqual((event["kind"], event["x"]), ("agent.session.ended", 1))
+            self.assertLessEqual(before, event["emitted_at_ms"] // 1000)
+        # Resumed by another dsh before the watcher looked: the session is not over.
+        log.unlink()
+        self.launch("web", "--port", "0", REAL_ENDED="1", REAL_OWNER="1")
+        self.assertNotIn("agent-event", log.read_text())
 
     def test_a_second_c11_on_the_path_is_skipped(self) -> None:
         other = self.tmp / "other"

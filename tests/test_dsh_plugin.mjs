@@ -203,6 +203,14 @@ const tests = {
     dsh.stop()
   },
 
+  async 'the wrapper is left the report of the session\'s end'() {
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    const { kind, native_event: native, session_id: id, emitted_at_ms: at } = JSON.parse(fs.readFileSync(path.join(temp, 'ended.json'), 'utf8'))
+    assert.deepEqual([kind, native, id, at], ['agent.session.ended', 'session.ended', 'session-new', 0])
+    dsh.stop()
+  },
+
   async 'a session that cannot be reopened is said, and its stored id is not replaced'() {
     store('session-new')
     const dsh = await boot({
@@ -404,8 +412,19 @@ const tests = {
     answered(answer)
     assert.equal(await returned, answer)
     await until('the answer', () => dsh.kinds().includes('question.replied'))
+    // Two at once: the one still open is asked again, and the end of the turn closes it.
+    for (const id of ['one', 'two']) dsh.event('approval/asked', { id, toolName: 'bash' })
+    await until('both', () => dsh.kinds().filter(kind => kind === 'permission.asked').length === 3)
+    dsh.event('approval/decided', { id: 'two', outcome: 'allowed-once' })
+    dsh.event('turn/end', { reason: { kind: 'aborted' } })
+    await until('the interrupt', () => dsh.kinds().includes('turn.interrupted'))
+    const moves = dsh.reports().filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin)).slice(-5)
+    assert.deepEqual(moves.map(move => [move.native_event, move.request_id, move.resolution]), [
+      ['permission.asked', 'two', undefined], ['permission.replied', 'two', 'resumed'], ['permission.asked', 'one', undefined],
+      ['permission.replied', 'one', 'cancelled'], ['turn.interrupted', undefined, undefined],
+    ])
     const ids = dsh.reports().filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin)).filter(({ native_event: event }) => event.startsWith('permission'))
-    assert.deepEqual(ids.map(({ request_id: id }) => id), ['slow', 'slow'])
+    assert.deepEqual(ids.map(({ request_id: id }) => id), ['slow', 'slow', 'one', 'two', 'two', 'one', 'one'])
     dsh.stop()
   },
 

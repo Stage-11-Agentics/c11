@@ -94,7 +94,7 @@ else
 fi
 clear_run() {
     local file
-    for file in dsh-c11.patch.yml dsh-c11.mjs note.txt console-closed stderr.log; do
+    for file in dsh-c11.patch.yml dsh-c11.mjs note.txt ended.json console-closed stderr.log; do
         /bin/rm -f "$1/$file" 2>/dev/null
     done
     /bin/rmdir "$1" 2>/dev/null
@@ -184,24 +184,28 @@ disown 2>/dev/null || true
 
 set -- "${profile_args[@]}" --patch "$run_dir/dsh-c11.patch.yml" "$@"
 
-# Without the prompt there is nothing to protect, and an operator's own redirect stays.
-if [[ "${C11_DSH_CONSOLE_DISABLED:-}" == "1" || ! -t 2 ]]; then
-    exec "$REAL_DSH" "$@"
-fi
-
-# The plugin marks a normal end. Without the mark dsh failed to start or crashed: put the terminal
-# back and print the reason, which is in the error file.
+# Watches from outside, because a crash runs no code of dsh's own. It tells c11 the session ended, and
+# without the plugin's mark of a normal end (dsh failed to start, or crashed) it puts the terminal
+# back and prints the reason, which is in the error file.
 dsh_pid=$$
 (
-    checks=0
-    while kill -0 "$dsh_pid" 2>/dev/null; do
-        if (( checks < 60 )); then checks=$((checks + 1)); sleep 0.5; else sleep 5; fi
-    done
+    while kill -0 "$dsh_pid" 2>/dev/null; do sleep 1; done
     if [[ ! -e "$run_dir/console-closed" && -s "$run_dir/stderr.log" ]]; then
         printf '\033[?2004l\033[?7h'
         tail -n 40 "$run_dir/stderr.log"
     fi
+    # A session resumed meanwhile belongs to its new dsh.
+    if [[ -s "$run_dir/ended.json" ]] && { [[ -z "${C11_DSH_STORAGE_ROOT:-}" ]] || [[ "$(owner_of "$C11_DSH_STORAGE_ROOT")" == "$dsh_pid" ]]; }; then
+        ended="$(<"$run_dir/ended.json")"
+        unset C11_AGENT_INTERACTIVE_PID  # it names a process that is gone
+        c11_call agent-event append --stdin <<< "${ended/\"emitted_at_ms\":0/\"emitted_at_ms\":$(date +%s)999}"
+    fi
     clear_run "$run_dir"
 ) 2>/dev/null &
 disown 2>/dev/null || true
+
+# Without the prompt there is nothing to protect, and an operator's own redirect stays.
+if [[ "${C11_DSH_CONSOLE_DISABLED:-}" == "1" || ! -t 2 ]]; then
+    exec "$REAL_DSH" "$@"
+fi
 exec "$REAL_DSH" "$@" 2>"$run_dir/stderr.log"

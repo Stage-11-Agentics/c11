@@ -145,14 +145,15 @@ function makeReporter(sessionID) {
       if (stdin !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(stdin) }
     })).catch(() => {}).then(() => { queued-- })
   }
+  const event = (kind, nativeEvent, extra) => JSON.stringify({
+    schema_version: 1, event_id: randomUUID(), kind, emitted_at_ms: Date.now(),
+    tab_id: panel && workspace ? panel : null, workspace_id: panel && workspace ? workspace : null,
+    session_id: sessionID(), agent_kind: 'dsh', source: 'plugin', adapter: 'dsh_plugin',
+    native_event: nativeEvent, ...extra,
+  })
   return {
-    run,
-    journal: (kind, nativeEvent, extra = {}) => run(['agent-event', 'append', '--stdin'], JSON.stringify({
-      schema_version: 1, event_id: randomUUID(), kind, emitted_at_ms: Date.now(),
-      tab_id: panel && workspace ? panel : null, workspace_id: panel && workspace ? workspace : null,
-      session_id: sessionID(), agent_kind: 'dsh', source: 'plugin', adapter: 'dsh_plugin',
-      native_event: nativeEvent, ...extra,
-    })),
+    run, event,
+    journal: (kind, nativeEvent, extra = {}) => run(['agent-event', 'append', '--stdin'], event(kind, nativeEvent, extra)),
     activity: value => run(['agent-hook', value]),
     notify: (flag, body) => run(['notify', flag, '--title', DISPLAY_NAME, '--body', body]),
     promptCache: payload => run(['rpc', 'agent.prompt_cache.report', JSON.stringify({ panel_id: panel, ...payload })]),
@@ -498,20 +499,31 @@ function start(ctx) {
   const waitFor = (id, kind, line, body) => {
     waits.set(id, kind)
     say(line)
-    c11.journal(`agent.${kind}.requested`, kind === 'approval' ? 'permission.asked' : 'question.asked', { request_id: id })
+    ask(id, kind)
     c11.notify('--needs-you', body)
   }
+  const ask = (id, kind) => c11.journal(`agent.${kind}.requested`, kind === 'approval' ? 'permission.asked' : 'question.asked', { request_id: id })
   const settle = (id, resolution) => {
     const kind = waits.get(id)
     if (!kind) return
     waits.delete(id)
     c11.journal('agent.attention.resolved', kind === 'approval' ? 'permission.replied' : 'question.replied', { request_id: id, resolution })
+    // c11 follows one request at a time; another that is still open must not look answered.
+    const open = [...waits].at(-1)
+    if (open) ask(...open)
+  }
+  // Nothing can wait in a turn that is over. The newest is the one c11 follows.
+  const settleAll = () => {
+    const newest = [...waits.keys()].at(-1)
+    for (const id of [...waits.keys()]) if (id !== newest) waits.delete(id)
+    if (newest) settle(newest, 'cancelled')
   }
 
   const events = {
     'turn/start': () => { interrupted = false; c11.journal('agent.turn.started', 'turn.started') },
     'turn/end': data => {
       const reason = data?.reason ?? {}
+      settleAll()
       if (reason.kind === 'aborted' || reason.kind === 'interrupted') {
         interrupted = true
         say('■ Conversation interrupted\n')
@@ -650,6 +662,8 @@ function start(ctx) {
     state.sessionId = agent.id
     running = agent.status === 'running'
     c11.journal('agent.session.started', 'session.created')
+    // The wrapper sends this, with the time filled in, once the process is gone however it ended.
+    fs.writeFileSync(new URL('./ended.json', import.meta.url), c11.event('agent.session.ended', 'session.ended', { emitted_at_ms: 0 }))
     const current = agent.model?.current?.()
     if (current) setModel(current.provider, current.model)
     if (resumed) pushConversation(agent.session)

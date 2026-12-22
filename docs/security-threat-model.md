@@ -1165,6 +1165,13 @@ Password mode reads its secret from (in order):
 c11 neither reads nor deletes the legacy cmux Keychain item and does not
 migrate it (`SocketControlSettings.swift:136-147`, `:223-235`).
 
+The CLI finds the password it sends in the same places: `--password`, then
+`C11_SOCKET_PASSWORD` (its legacy twin `CMUX_SOCKET_PASSWORD` after it), then
+the same file (`SocketPasswordResolver`, `CLI/CLISocketConfig.swift`). It
+sends `auth` only when one of them holds a password, and it makes no
+Keychain call: the built CLI links none, which `CLISocketPasswordTests`
+checks along with each source against a stand-in password socket.
+
 Login (`auth` / `auth.login`) lasts for one connection. The mode is read
 per command, so switching to password mode also locks connections that
 are already open, and the `markdown.visible --watch` stream checks the
@@ -1559,8 +1566,8 @@ Sources/SocketControlSettings.swift:488-496            (tagged Debug override: o
 Sources/SocketControlSettings.swift:596-606            (last-socket-path breadcrumbs)
 Sources/SocketControlSettings.swift:612-638            (legacy /tmp alias names)
 Sources/SocketControlSettings.swift:653-664            (override honored only for c11's own paths)
-Sources/C11Identity.swift:73-92                        (non-release sockets in the per-user folder)
-Sources/C11Identity.swift:149-172                      (isOwnSocketFileName, isOwnSocketPath)
+Sources/C11Identity.swift:72-91                        (non-release sockets in the per-user folder)
+Sources/C11Identity.swift:148-171                      (isOwnSocketFileName, isOwnSocketPath)
 Sources/C11UserRuntime.swift:5-14                      (per-user folder rules)
 Sources/C11UserRuntime.swift:52-64                     (folder location, 0700, owned, not a symlink)
 Sources/C11UserRuntime.swift:100-139                   (breadcrumb write and read)
@@ -1614,7 +1621,7 @@ Sources/SocketHandlers/ConversationHandlers.swift:375-381 (conversation.push: tr
 Sources/Conversation/Strategies/ClaudeCode.swift:59-63  (resume line under another config folder, shell-quoted)
 Sources/Conversation/Strategies/ClaudeCode.swift:139-161 (which transcript_path is kept)
 Sources/Journal/ClaudeHookMapping.swift:5-23           (a run under the panel's agent; the interactive agent PID)
-CLI/CMUXCLI+ClaudeHook.swift:249,608                   (such a run's hooks report no conversation for the panel)
+CLI/CMUXCLI+ClaudeHook.swift:243,602                   (such a run's hooks report no conversation for the panel)
 Resources/bin/claude:49-54,263-273                     (agent PID markers: cleared, then set per launch)
 c11Tests/TerminalControllerSocketSecurityTests.swift   (focus-policy negative tests)
 c11Tests/HCProcessAdmissionTests.swift                 (hc ownership walk tests)
@@ -1740,7 +1747,7 @@ Sources/PrivateFileWriter.swift:1119-1137              (a read by path: the full
 Sources/PrivateFileWriter.swift:1139-1148              (a browser state save's folder on such a volume refused)
 Sources/SocketHandlers/BrowserQueryHandlers.swift:1655-1661 (state save refused there before cookies and storage are gathered)
 Sources/SocketHandlers/BrowserQueryHandlers.swift:1707-1709 (and again on the file it writes)
-Sources/C11Identity.swift:446-505                      (the migration's own links)
+Sources/C11Identity.swift:444-503                      (the migration's own links)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/WorkspaceSnapshotStore.swift:232-240           (snapshot write in the folder checked)
 Sources/WorkspaceSnapshotStore.swift:252-377           (sets written, read and listed in the folder checked)
@@ -1749,12 +1756,12 @@ Sources/WorkspaceSnapshotStore.swift:522-538           (listing in the folder ch
 Sources/WorkspaceSnapshotConverter.swift:76-114        (withheld commands and agent resume keys left out; no restart registry)
 Sources/SocketHandlers/SnapshotHandlers.swift:311-314  (restore options and warning, single restore)
 Sources/SocketHandlers/SnapshotHandlers.swift:484-487  (restore options and warning, per set entry)
-CLI/CMUXCLI+Snapshot.swift:100-117                     (snapshot --out: read and removed in the folder checked)
-CLI/CMUXCLI+Snapshot.swift:326                         (CLI set probe)
-CLI/CMUXCLI+Snapshot.swift:404-423                     (CLI restore staging)
-CLI/CLIClaudeHookSession.swift:216-269                 (hook state: folder checked, lock and file in it)
-CLI/CMUXCLI+TmuxCompat.swift:577-611                   (tmux-compat store: never on a volume that keeps no owners)
-CLI/CMUXCLI+ClaudeTeams.swift:182-208                  (Claude teams tmux shim: a folder whose path no other account can change)
+CLI/CMUXCLI+Snapshot.swift:94-111                      (snapshot --out: read and removed in the folder checked)
+CLI/CMUXCLI+Snapshot.swift:320                         (CLI set probe)
+CLI/CMUXCLI+Snapshot.swift:398-417                     (CLI restore staging)
+CLI/CLIClaudeHookSession.swift:210-263                 (hook state: folder checked, lock and file in it)
+CLI/CMUXCLI+TmuxCompat.swift:571-605                   (tmux-compat store: never on a volume that keeps no owners)
+CLI/CMUXCLI+ClaudeTeams.swift:179-205                  (Claude teams tmux shim: a folder whose path no other account can change)
 Sources/Conversation/ShutdownSentinel.swift:50-68      (marker folder, ~/.c11 as its store root)
 Sources/Conversation/ShutdownSentinel.swift:93-123     (refused folder reads as unclean)
 Sources/Relaunch/RelaunchNotice.swift:77-110           (relaunch record)

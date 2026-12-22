@@ -3,12 +3,6 @@ import Foundation
 import CryptoKit
 import Darwin
 import SQLite3
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
-#if canImport(Security)
-import Security
-#endif
 #if canImport(Sentry)
 import Sentry
 #endif
@@ -28,36 +22,35 @@ enum CLIIDFormat: String {
 }
 
 enum SocketPasswordResolver {
-    private static let service = C11Identity.keychainService
-    private static let account = "local-socket-password"
-    // c11 reads only its own password file. c11 and c11mux directories are
-    // another product's state and are not a fallback.
+    // c11 reads only its own password file. Another product's folder is
+    // never a fallback.
     private static let directoryName = C11Identity.passwordDirectoryName
     private static let fileName = "socket-control-password"
+    /// The canonical name, then its legacy twin.
+    private static let environmentKeys = ["C11_SOCKET_PASSWORD", "CMUX_SOCKET_PASSWORD"]
 
-    static func resolve(explicit: String?, socketPath: String) -> String? {
-        if let explicit = normalized(explicit) {
-            return explicit
-        }
-        if let env = normalized(ProcessInfo.processInfo.environment["CMUX_SOCKET_PASSWORD"]) {
-            return env
-        }
-        if let filePassword = loadFromFile() {
-            return filePassword
-        }
-        return loadFromKeychain(socketPath: socketPath)
+    /// The flag, then the environment, then the password file the app keeps
+    /// in password mode. There is no other source: c11 stores no socket
+    /// password in the Keychain, so the CLI never asks it.
+    static func resolve(explicit: String?) -> String? {
+        inMemory(explicit: explicit) ?? loadFromFile()
     }
 
-    /// Resolve credentials without allowing a keychain or filesystem stall to
-    /// consume a synchronous Claude hook's aggregate deadline.
-    static func resolve(explicit: String?, socketPath: String, deadline: Date?) -> String? {
+    /// The same order under a synchronous Claude hook's aggregate deadline.
+    /// The flag and the environment are already in memory and answer at once.
+    /// Only the file read can wait on a disk, so only it is bounded; a read
+    /// that finishes late is dropped.
+    static func resolve(explicit: String?, deadline: Date?) -> String? {
+        if let password = inMemory(explicit: explicit) {
+            return password
+        }
         guard let deadline else {
-            return resolve(explicit: explicit, socketPath: socketPath)
+            return loadFromFile()
         }
         let read = PasswordRead()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .utility).async {
-            read.set(resolve(explicit: explicit, socketPath: socketPath))
+            read.set(loadFromFile())
             done.signal()
         }
         let remaining = max(0, deadline.timeIntervalSinceNow)
@@ -80,6 +73,19 @@ enum SocketPasswordResolver {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    private static func inMemory(explicit: String?) -> String? {
+        if let explicit = normalized(explicit) {
+            return explicit
+        }
+        let environment = ProcessInfo.processInfo.environment
+        for key in environmentKeys {
+            if let password = normalized(environment[key]) {
+                return password
+            }
+        }
+        return nil
+    }
+
     private static func loadFromFile() -> String? {
         guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
@@ -93,93 +99,6 @@ enum SocketPasswordResolver {
             return nil
         }
         return normalizedValue
-    }
-
-    static func keychainServices(
-        socketPath: String,
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> [String] {
-        guard let scope = keychainScope(socketPath: socketPath, environment: environment) else {
-            return [service]
-        }
-        return ["\(service).\(scope)", service]
-    }
-
-    private static func keychainScope(
-        socketPath: String,
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> String? {
-        if let tag = normalized(environment["C11_TAG"] ?? environment["CMUX_TAG"]) {
-            let scoped = sanitizeScope(tag)
-            if !scoped.isEmpty {
-                return scoped
-            }
-        }
-
-        let candidate = URL(fileURLWithPath: socketPath).lastPathComponent
-        let prefixes = ["c11-debug-", "c11-"]
-        for prefix in prefixes {
-            guard candidate.hasPrefix(prefix), candidate.hasSuffix(".sock") else { continue }
-            let start = candidate.index(candidate.startIndex, offsetBy: prefix.count)
-            let end = candidate.index(candidate.endIndex, offsetBy: -".sock".count)
-            guard start < end else { continue }
-            let rawScope = String(candidate[start..<end])
-            let scoped = sanitizeScope(rawScope)
-            if !scoped.isEmpty {
-                return scoped
-            }
-        }
-        return nil
-    }
-
-    private static func sanitizeScope(_ raw: String) -> String {
-        let lowered = raw.lowercased()
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-"))
-        let mappedScalars = lowered.unicodeScalars.map { scalar -> Character in
-            allowed.contains(scalar) ? Character(scalar) : "."
-        }
-        var normalizedScope = String(mappedScalars)
-        normalizedScope = normalizedScope.replacingOccurrences(
-            of: "\\.+",
-            with: ".",
-            options: .regularExpression
-        )
-        normalizedScope = normalizedScope.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return normalizedScope
-    }
-
-    private static func loadFromKeychain(socketPath: String) -> String? {
-        #if !(canImport(Security) && canImport(LocalAuthentication))
-        return nil
-        #else
-        for service in keychainServices(socketPath: socketPath) {
-            let authContext = LAContext()
-            authContext.interactionNotAllowed = true
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne,
-                // Never trigger keychain UI from CLI commands; fail fast instead.
-                kSecUseAuthenticationContext as String: authContext,
-            ]
-            var result: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            if status == errSecItemNotFound || status == errSecInteractionNotAllowed || status == errSecAuthFailed {
-                continue
-            }
-            guard status == errSecSuccess else {
-                continue
-            }
-            guard let data = result as? Data,
-                  let password = String(data: data, encoding: .utf8) else {
-                continue
-            }
-            return password
-        }
-        return nil
-        #endif
     }
 }
 

@@ -76,7 +76,7 @@ def exchange(cli, handler, *, method="system.capabilities", deadline_ms=2000):
                             record["requests"].append(value["method"])
                             return value
 
-                        # A known explicit password bypasses saved files and Keychain.
+                        # A known explicit password bypasses the saved password file.
                         # Authentication is setup; each handler still sees only JSON.
                         assert read_line() == b"auth c11-fixture-only", "unexpected auth prelude"
                         conn.sendall(b"OK\n")

@@ -3,12 +3,6 @@ import Foundation
 import CryptoKit
 import Darwin
 import SQLite3
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
-#if canImport(Security)
-import Security
-#endif
 #if canImport(Sentry)
 import Sentry
 #endif
@@ -166,6 +160,9 @@ extension CMUXCLI {
         setenv("CMUX_SOCKET", socketPath, 1)
         if let explicitPassword,
            !explicitPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Both names: a teammate's c11 reads C11_SOCKET_PASSWORD first,
+            // and this process may hold an older value there.
+            setenv("C11_SOCKET_PASSWORD", explicitPassword, 1)
             setenv("CMUX_SOCKET_PASSWORD", explicitPassword, 1)
         }
         unsetenv("TERM_PROGRAM")
@@ -240,6 +237,7 @@ extension CMUXCLI {
         launcherEnvironment["CMUX_SOCKET"] = socketPath
         if let explicitPassword,
            !explicitPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            launcherEnvironment["C11_SOCKET_PASSWORD"] = explicitPassword
             launcherEnvironment["CMUX_SOCKET_PASSWORD"] = explicitPassword
         }
         let shimDirectory = try createClaudeTeamsShimDirectory()

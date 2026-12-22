@@ -135,6 +135,7 @@ jobs:
           python3 tests/test_opencode_wrapper_hooks.py
           python3 tests/test_pi_wrapper_hooks.py
           python3 tests/test_omp_wrapper_hooks.py
+          python3 tests/test_dsh_wrapper.py
           python3 tests/test_c11_agent_note.py
           python3 tests/test_agent_wrapper_interactive_marker.py
           python3 tests/test_socket_guard.py
@@ -150,6 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           node tests/test_opencode_plugin_lifecycle.mjs
+          node tests/test_dsh_plugin.mjs
           node --test tests/test_mailbox_native.mjs
           bun tests/test_pi_omp_prompt_cache_extensions.mjs
           bun tests/test_omp_native_mail.mjs

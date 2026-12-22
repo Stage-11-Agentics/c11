@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# c11 dsh wrapper - makes `dsh web` (DeepSeek Harness) an agent c11 can drive and resume.
+#
+# When `dsh web` starts in a c11 terminal (CMUX_SURFACE_ID set + socket live), this wrapper:
+#   1. declares the panel as terminal_type=dsh and wrapper-claims a placeholder conversation,
+#   2. loads the bundled plugin dsh-c11.mjs into that one process by dsh's own --patch flag; the
+#      plugin gives the terminal a line prompt, reports turns, and pushes the exact session id,
+#   3. sends dsh's error stream to a file in c11's runtime folder: a child process dsh starts (an
+#      MCP server) inherits that stream and would otherwise write over the prompt. dsh's own errors
+#      still reach the terminal through the plugin.
+#
+# Everything else runs the real dsh unchanged: outside c11, with C11_DSH_HOOKS_DISABLED=1, without a
+# terminal, any other profile (headless, acp, sdk, one with its own terminal UI), `dsh plugin`,
+# help, config dumps, a dsh started from inside a dsh agent, and another program named dsh.
+# Nothing is written to the dsh home. C11_DSH_CONSOLE_DISABLED=1 keeps the reports and drops the
+# prompt.
+#
+# See `Resources/bin/claude` for the reference wrapper and the constraints all wrappers honour.
+
+set -uo pipefail
+
+# The positive interactive-agent marker is set below only for a launch that reads its terminal.
+unset C11_AGENT_INTERACTIVE_PID
+
+self_dir="$(cd "$(dirname "$0")" && pwd)"
+
+find_real_dsh() {
+    local IFS=: d
+    for d in $PATH; do
+        [[ -n "$d" && "$d" != "$self_dir" ]] || continue
+        [[ -f "$d/dsh" && -x "$d/dsh" ]] && printf '%s' "$d/dsh" && return 0
+    done
+    return 1
+}
+
+REAL_DSH="$(find_real_dsh)" || { echo "Error: dsh not found in PATH" >&2; exit 127; }
+
+[[ -n "${CMUX_SURFACE_ID:-}" && "${C11_DSH_HOOKS_DISABLED:-}" != "1" && -t 0 && -t 1 ]] || exec "$REAL_DSH" "$@"
+
+# A dsh agent's own shell inherits this mark: that dsh is the agent's tool, not this panel's agent.
+[[ -z "${C11_DSH_OWNER_PID:-}" ]] || exec "$REAL_DSH" "$@"
+
+# Only the web profile. dsh reads its own flags first, so the patch goes right after the profile.
+case "${1:-}" in
+    web|--profile=web) profile_args=("$1"); shift ;;
+    --profile)
+        [[ "${2:-}" == web ]] || exec "$REAL_DSH" "$@"
+        profile_args=("$1" "$2"); shift 2 ;;
+    *) exec "$REAL_DSH" "$@" ;;
+esac
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help|-V|--version|--dump-*) exec "$REAL_DSH" "${profile_args[@]}" "$@" ;;
+    esac
+done
+
+# `dsh` is also the name of a distributed shell, for which `web` would be a host.
+is_deepseek_harness() {
+    local target
+    target="$(readlink -f "$REAL_DSH" 2>/dev/null || printf '%s' "$REAL_DSH")"
+    [[ "$target" == *"/@deepseek-ai/dsh/"* ]] && return 0
+    head -c 65536 "$target" 2>/dev/null | LC_ALL=C grep -aq '@deepseek-ai/dsh'
+}
+is_deepseek_harness || exec "$REAL_DSH" "${profile_args[@]}" "$@"
+
+c11_bin="$self_dir/c11"
+[[ -x "$c11_bin" ]] || c11_bin="$(command -v c11 || true)"
+socket="${CMUX_SOCKET_PATH:-}"
+c11_call() {
+    CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC=0.75 "$c11_bin" --socket "$socket" "$@" >/dev/null 2>&1
+}
+if [[ -z "$c11_bin" || -z "$socket" || ! -S "$socket" ]] || ! c11_call ping; then
+    exec "$REAL_DSH" "${profile_args[@]}" "$@"
+fi
+
+# A private copy for this launch. dsh watches its patch files, and the server outlives the c11
+# build that started it, so it must not run from the app bundle. `<pid>.<random>` in the name lets
+# a later launch clear folders whose dsh is gone.
+runtime_root="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+[[ "$runtime_root" == /* && -d "$runtime_root" ]] || runtime_root="${TMPDIR:-/tmp}"
+runtime_root="${runtime_root%/}/c11/dsh"
+clear_run() {
+    local file
+    for file in dsh-c11.patch.yml dsh-c11.mjs note.txt console-ready stderr.log; do
+        /bin/rm -f "$1/$file" 2>/dev/null
+    done
+    /bin/rmdir "$1" 2>/dev/null
+}
+run_dir=""
+if (umask 077 && mkdir -p "$runtime_root") 2>/dev/null && [[ -O "$runtime_root" && ! -L "$runtime_root" ]]; then
+    for old in "$runtime_root"/*.*; do
+        owner="${old##*/}"; owner="${owner%%.*}"
+        [[ -d "$old" && "$owner" =~ ^[0-9]+$ ]] || continue
+        kill -0 "$owner" 2>/dev/null || clear_run "$old"
+    done
+    run_dir="$(mktemp -d "$runtime_root/$$.XXXXXX" 2>/dev/null || true)"
+fi
+if [[ -z "$run_dir" ]] || ! cp "$self_dir/dsh-c11.patch.yml" "$self_dir/dsh-c11.mjs" "$run_dir/" 2>/dev/null; then
+    [[ -z "$run_dir" ]] || clear_run "$run_dir"
+    exec "$REAL_DSH" "${profile_args[@]}" "$@"
+fi
+
+# The per-launch c11 note. dsh has no flag that carries text, so the plugin adds it.
+if [[ "${C11_AGENT_NOTE_DISABLED:-}" != "1" && -r "$self_dir/c11-agent-note.sh" ]]; then
+    # shellcheck source=/dev/null
+    . "$self_dir/c11-agent-note.sh" && c11_agent_note "$self_dir" > "$run_dir/note.txt" 2>/dev/null || true
+fi
+
+export C11_AGENT_INTERACTIVE_PID=$$
+export C11_DSH_OWNER_PID=$$
+export C11_AGENT_HOOK_CLI="$c11_bin"
+
+( c11_call set-agent --type dsh; c11_call conversation claim --kind dsh --cwd "$PWD" ) &
+disown 2>/dev/null || true
+
+set -- "${profile_args[@]}" --patch "$run_dir/dsh-c11.patch.yml" "$@"
+
+# Without the prompt there is nothing to protect, and an operator's own redirect stays.
+if [[ "${C11_DSH_CONSOLE_DISABLED:-}" == "1" || ! -t 2 ]]; then
+    exec "$REAL_DSH" "$@"
+fi
+
+# If dsh ends before the plugin drew its prompt, the reason is in the error file: print it.
+dsh_pid=$$
+(
+    while kill -0 "$dsh_pid" 2>/dev/null; do sleep 0.5; done
+    [[ -e "$run_dir/console-ready" || ! -s "$run_dir/stderr.log" ]] || cat "$run_dir/stderr.log"
+    clear_run "$run_dir"
+) 2>/dev/null &
+disown 2>/dev/null || true
+exec "$REAL_DSH" "$@" 2>"$run_dir/stderr.log"

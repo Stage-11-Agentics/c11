@@ -1,0 +1,382 @@
+// Resources/bin/dsh-c11.mjs driven through a stand-in for dsh, a small terminal and a fake c11 CLI.
+// No dsh, no network, no model. Run: node tests/test_dsh_plugin.mjs
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const fixtures = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/dsh-console-screens.json'), 'utf8'))
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'c11-dsh-plugin-'))
+process.on('exit', () => fs.rmSync(temp, { recursive: true, force: true }))
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const until = async (what, test) => {
+  for (let i = 0; i < 300; i++) { if (test()) return; await sleep(10) }
+  assert.fail(`timed out: ${what}`)
+}
+
+// The plugin runs from a private copy, as the wrapper makes one.
+const plugin = path.join(temp, 'dsh-c11.mjs')
+fs.copyFileSync(path.join(root, 'Resources/bin/dsh-c11.mjs'), plugin)
+fs.writeFileSync(path.join(temp, 'note.txt'), 'c11 9.9.9. Run c11 guide first.')
+
+// Records each call as one JSON line: argv, stdin, and the interactive PID it was given.
+const cli = path.join(temp, 'c11')
+fs.writeFileSync(cli, `#!/usr/bin/env node
+const args = process.argv.slice(2)
+let stdin = ''
+if (args.includes('--stdin')) stdin = require('node:fs').readFileSync(0, 'utf8')
+require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args.slice(2), stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
+`, { mode: 0o755 })
+
+// Enough of a terminal to say what is on screen: printing, wrapping, CR, LF, erase below, autowrap.
+class Terminal {
+  constructor(cols) { this.cols = cols; this.rows = ['']; this.x = 0; this.y = 0; this.wrap = true; this.bytes = '' }
+  write(text) {
+    this.bytes += text
+    for (let i = 0; i < text.length;) {
+      const esc = /^\x1b(?:\[([0-9;?]*)([A-Za-z])|\][^\x07]*\x07)/.exec(text.slice(i))
+      if (esc) {
+        i += esc[0].length
+        if (esc[2] === 'J') { this.rows.length = this.y + 1; this.rows[this.y] = this.rows[this.y].slice(0, this.x) }
+        else if (esc[1] === '?7') this.wrap = esc[2] === 'h'
+        else if (esc[2] && !esc[1].startsWith('?')) assert.fail(`the console moved the cursor: ${JSON.stringify(esc[0])}`)
+        continue
+      }
+      const char = String.fromCodePoint(text.codePointAt(i))
+      i += char.length
+      if (char === '\r') this.x = 0
+      else if (char === '\n') { this.y++; this.x = 0; this.rows[this.y] ??= '' }
+      else {
+        if (this.x >= this.cols) {
+          if (!this.wrap) continue
+          this.y++; this.x = 0; this.rows[this.y] ??= ''
+        }
+        this.rows[this.y] = this.rows[this.y].padEnd(this.x).slice(0, this.x) + char
+        this.x++
+      }
+    }
+    return true
+  }
+  get last() { return this.rows.at(-1) }
+  get text() { return this.rows.join('\n') }
+}
+
+let runs = 0
+async function boot({ cols = 80, env = {}, controller = {}, terminal = true } = {}) {
+  const log = path.join(temp, `calls-${++runs}.log`)
+  for (const key of ['C11_DSH_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED']) delete process.env[key]
+  Object.assign(process.env, {
+    C11_AGENT_HOOK_CLI: cli, C11_SOCKET_PATH: '/fake.sock', FAKE_C11_LOG: log, C11_AGENT_INTERACTIVE_PID: '1',
+    C11_PANEL_ID: 'PANEL', C11_TAB_ID: 'PANEL', C11_WORKSPACE_ID: 'WORKSPACE', DSH_HOME: path.join(temp, `home-${runs}`), ...env,
+  })
+  const term = new Terminal(cols)
+  const stdin = Object.assign(new EventEmitter(), {
+    isTTY: terminal, isRaw: false, setRawMode(on) { this.isRaw = on }, resume() {}, pause() {},
+  })
+  const stdout = Object.assign(new EventEmitter(), { isTTY: terminal, columns: cols, write: text => term.write(text) })
+  const stderr = { isTTY: false, write: text => { stray.push(text); return true } }
+  const stray = []
+  for (const [key, value] of Object.entries({ stdin, stdout, stderr })) Object.defineProperty(process, key, { value, configurable: true })
+  const listeners = {}
+  const fire = (event, ...args) => (listeners[event] ?? []).map(({ fn }) => fn(...args))
+  const calls = { create: [], resolve: [], prompt: [], cancel: [], select: [], sections: [] }
+  const agents = {}
+  const agentFor = id => (agents[id] ??= {
+    id, status: 'idle', session: { id, header: { id, cwd: '/work' } },
+    model: { current: () => ({ provider: 'mock', model: 'default' }), select: choice => calls.select.push(choice) },
+  })
+  let dispose = () => {}
+  const services = {
+    webServer: { port: 5151 },
+    webApp: { getAdvertisedUrl: () => 'http://127.0.0.1:5151/' },
+    loader: { await: async () => {} },
+    llm: { resolveCallConfig: async choice => { if (choice.model === 'missing') throw new Error('unknown model') } },
+    systemPrompt: { section: section => calls.sections.push(section) },
+    sessionPersistence: { locate: ({ id }) => ({ path: path.join(temp, 'sessions', id, 'log.jsonl.zstd') }) },
+  }
+  const ctx = {
+    ...services,
+    on: (event, fn, options) => { (listeners[event] ??= []).push({ fn, options }) },
+    emit: (_scope, event, ...args) => fire(event, ...args),
+    get: key => services[key],
+    inject: (_names, fn) => fn(ctx),
+    effect: fn => { dispose = fn() },
+    sessionController: {
+      create: async request => { calls.create.push(request); return { sessionId: 'session-new' } },
+      resolveAgent: async id => { calls.resolve.push(id); return { agent: agentFor(id) } },
+      prompt: async request => { calls.prompt.push(request); return { accepted: true } },
+      cancel: request => { calls.cancel.push(request); return { accepted: true } },
+      selectModel: () => assert.fail('selectModel also saves the operator\'s default model'),
+      ...controller,
+    },
+  }
+  const token = 'SECRETsecretSECRETsecretSECRETsecretSECRET1'
+  const url = `http://127.0.0.1:5151/?token=${token}`
+  listeners['webserver/entry-url'] = [{ fn: (_base, entries) => entries.push({ label: 'dsh web', url, open: true }) }]
+  delete globalThis[Symbol.for('com.stage11.c11.dsh')]
+  const module = await import(`${plugin}?run=${runs}`)
+  const writers = [stdout.write, stderr.write]
+  module.apply(ctx)
+  const session = { id: 'session-new', header: { id: 'session-new', cwd: '/work' } }
+  return {
+    term, stdin, stdout, stderr, stray, calls, fire, listeners, url, token, writers, agentFor, session,
+    internals: module.internals,
+    type: text => stdin.emit('data', Buffer.from(text)),
+    event: (type, data, from = session) => fire('session/event', from, { type, data }),
+    status: (status, id = 'session-new') => fire('agent/status', { agent: agentFor(id), status }),
+    reports: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []),
+    kinds: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+      .map(({ args, stdin }) => (stdin ? JSON.parse(stdin).native_event : args.slice(0, 2).join(' '))),
+    stop: () => dispose(),
+  }
+}
+const store = id => fs.mkdirSync(path.join(temp, 'sessions', id), { recursive: true })
+const reply = text => ({ message: { content: [{ type: 'text', text }], source: { provider: 'mock', model: 'm1' } }, usage: { inputTokens: 11, outputTokens: 7, cacheReadTokens: 5 } })
+
+const tests = {
+  async 'the prompt row matches the shared fixtures'() {
+    const dsh = await boot()
+    for (const { name, cols, draft, row } of fixtures.prompt) {
+      assert.equal(dsh.internals.promptRow(draft, cols), row, name)
+      assert.ok(dsh.internals.textWidth(row) < cols, `${name} reaches the last column`)
+    }
+    dsh.stop()
+  },
+
+  async 'a brief runs and the finished screen matches the fixture'() {
+    store('session-new')
+    const dsh = await boot({ env: { C11_AGENT_PROMPT: 'do the thing', C11_DSH_MODEL: 'mock/vendor/m1' } })
+    assert.deepEqual([process.env.C11_AGENT_PROMPT, process.env.C11_DSH_MODEL], [undefined, undefined])
+    await until('the brief', () => dsh.calls.prompt.length === 1)
+    assert.equal(dsh.calls.prompt[0].content[0].text, 'do the thing')
+    assert.deepEqual(dsh.calls.select, [{ provider: 'mock', model: 'vendor/m1' }])
+    assert.match(dsh.calls.sections[0].text, /Run c11 guide first/)
+    dsh.status('running')
+    dsh.event('turn/start', { turn: 1 })
+    dsh.event('request/context', { provider: 'mock', model: 'm1' })
+    dsh.event('tool/call', { name: 'bash', arguments: '{"command":"npm test"}' })
+    dsh.event('assistant/message', reply('All tests pass.\n\nNeeds you: nothing'))
+    dsh.event('turn/end', { reason: { kind: 'completed' } })
+    dsh.status('idle')
+    await until('the turn-end notice', () => dsh.kinds().includes('notify --turn-end'))
+    const wanted = fixtures.replies.find(({ name }) => name === 'done').lines.slice(2)
+    assert.deepEqual(dsh.term.rows.slice(-wanted.length), wanted)
+    const kinds = dsh.kinds().filter(kind => !/^(set-agent|rpc|conversation)/.test(kind))
+    assert.deepEqual(kinds, ['session.created', 'agent-hook idle', 'agent-hook working', 'turn.started', 'turn.completed', 'agent-hook idle', 'notify --turn-end'])
+    const reports = dsh.reports()
+    assert.ok(reports.every(({ pid }) => pid === String(process.pid)), 'reports carry dsh\'s own PID')
+    assert.ok(reports.some(({ args }) => args.join(' ') === 'set-agent --type dsh --model mock/m1'))
+    const push = reports.find(({ args }) => args[0] === 'conversation').args
+    assert.deepEqual(push.slice(0, 6), ['conversation', 'push', '--kind', 'dsh', '--id', 'session-new'])
+    assert.deepEqual(JSON.parse(push.at(-1)), { session_directory_path: path.join(temp, 'sessions/session-new') })
+    const cache = JSON.parse(reports.find(({ args }) => args[1] === 'agent.prompt_cache.report').args[2])
+    assert.deepEqual([cache.request.input_tokens, cache.request.cache_read_tokens, cache.request.model], [11, 5, 'm1'])
+    assert.doesNotMatch(JSON.stringify(reports), /All tests pass|npm test|do the thing/)
+    dsh.stop()
+  },
+
+  async 'resume reopens the named session and never creates one'() {
+    store('session-old')
+    const dsh = await boot({ env: { C11_DSH_SESSION: 'session-old' } })
+    await until('the push', () => dsh.kinds().includes('conversation push'))
+    assert.deepEqual([dsh.calls.create, dsh.calls.resolve], [[], ['session-old']])
+    assert.equal(process.env.C11_DSH_SESSION, undefined)
+    dsh.stop()
+  },
+
+  async 'a session that cannot be reopened is said, and its stored id is not replaced'() {
+    const dsh = await boot({
+      env: { C11_DSH_SESSION: 'session-gone' },
+      controller: { resolveAgent: async id => (id === 'session-gone' ? { error: new Error('not found') } : { agent: dsh.agentFor(id) }) },
+    })
+    await until('the new session', () => dsh.kinds().includes('session.created'))
+    assert.match(dsh.term.text, /session-gone could not be reopened: not found/)
+    assert.ok(!dsh.kinds().includes('conversation push'))
+    dsh.stop()
+  },
+
+  async 'the sign-in token stays off the screen until /url'() {
+    const dsh = await boot({ cols: 200 })
+    dsh.stdout.write(`dsh web: ${dsh.url.slice(0, 40)}`)
+    await sleep(200)
+    dsh.stdout.write(`${dsh.url.slice(40)}\n`)
+    dsh.stderr.write(`bare ${dsh.token}\n`)
+    await until('the address line', () => dsh.term.text.includes('on port 5151'))
+    dsh.event('assistant/message', reply(`see ${dsh.url}`))
+    await sleep(20)
+    assert.match(dsh.term.text, /dsh web: http:\/\/127\.0\.0\.1:5151\/\?token=\[withheld\]/)
+    assert.ok(!dsh.term.bytes.includes('SECRET'), 'token reached the terminal')
+    dsh.type('/url\r')
+    await until('/url', () => dsh.term.bytes.includes(dsh.token))
+    assert.equal(dsh.calls.prompt.length, 0)
+    dsh.stop()
+  },
+
+  async 'a paste split anywhere is one message, and a draft survives a burst of output'() {
+    const dsh = await boot({ cols: 40 })
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    for (const byte of Buffer.from('\x1b[200~line one\r\nligne deux é\x1b[201~')) dsh.stdin.emit('data', Buffer.from([byte]))
+    await sleep(20)
+    assert.equal(dsh.term.last, '› line one⏎ligne deux é')
+    for (let i = 0; i < 500; i++) {
+      const line = `out ${String(i).padStart(3, '0')}`
+      const stream = i % 2 ? dsh.stdout : dsh.stderr
+      stream.write(line.slice(0, 5)); stream.write(line.slice(5) + '\n')
+    }
+    await sleep(30)
+    assert.equal(dsh.term.rows.filter(row => /^out \d{3}$/.test(row)).length, 500)
+    assert.equal(dsh.term.last, '› line one⏎ligne deux é')
+    assert.equal(dsh.stray.length, 0)
+    dsh.type('\r')
+    await until('the prompt', () => dsh.calls.prompt.length === 1)
+    assert.equal(dsh.calls.prompt[0].content[0].text, 'line one\nligne deux é')
+    await sleep(20)
+    assert.equal(dsh.term.last, '› ')
+    dsh.stop()
+  },
+
+  async 'a narrower panel redraws the draft without wrapping it'() {
+    const dsh = await boot()
+    dsh.type('c11 mail waiting: run c11 mailbox recv --ack')
+    await sleep(20)
+    dsh.term.cols = dsh.stdout.columns = 40
+    dsh.stdout.emit('resize')
+    await sleep(20)
+    assert.equal(dsh.term.last, '› …11…iting: run c11 mailbox recv --ack')
+    // Drawn before the resize was heard of: cut at the edge, on one row.
+    const rows = dsh.term.rows.length
+    dsh.stdout.columns = 80
+    dsh.stdout.write('late line\n')
+    await sleep(20)
+    assert.equal(dsh.term.rows.length, rows + 1)
+    dsh.stop()
+  },
+
+  async 'the row is marked as a prompt and output is not'() {
+    const dsh = await boot()
+    await sleep(30)
+    dsh.stdout.write('hello\n')
+    await sleep(20)
+    assert.ok(dsh.term.bytes.includes('\r\x1b[J\x1b]133;C\x07hello\n\x1b]133;P;k=i\x07\x1b[?7l› \x1b[?7h'))
+    dsh.stop()
+  },
+
+  async 'interrupts cancel a turn, then stop dsh, and an interrupted turn is no turn end'() {
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    const signals = []
+    const { kill } = process
+    process.kill = (pid, signal) => { signals.push([pid, signal]) }
+    try {
+      dsh.status('running')
+      dsh.type('\x03')
+      assert.deepEqual(dsh.calls.cancel, [{ sessionId: 'session-new' }])
+      dsh.event('turn/end', { reason: { kind: 'aborted', reason: { kind: 'user' } } })
+      dsh.status('idle')
+      dsh.type('\x03')
+      assert.deepEqual(signals, [])
+      dsh.type('\x03')
+      assert.deepEqual(signals, [[process.pid, 'SIGTERM']])
+      process.emit('SIGHUP'); process.emit('SIGHUP')
+      assert.equal(signals.length, 2, 'a hangup is forwarded once')
+    } finally { process.kill = kill }
+    await until('the interrupt', () => dsh.kinds().filter(kind => kind === 'agent-hook idle').length === 2)
+    await sleep(50)
+    assert.ok(dsh.kinds().includes('turn.interrupted'))
+    assert.ok(!dsh.kinds().includes('notify --turn-end'))
+    assert.match(dsh.term.text, /^■ Conversation interrupted$/m)
+    dsh.stop()
+  },
+
+  async 'waits are reported and never answered'() {
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.event('approval/asked', { id: 'quick', toolName: 'bash' })
+    dsh.event('approval/decided', { id: 'quick', outcome: 'rejected' })
+    dsh.event('approval/asked', { id: 'slow', toolName: 'bash' })
+    await until('the approval', () => dsh.kinds().includes('notify --needs-you'))
+    dsh.event('approval/decided', { id: 'slow', outcome: 'allowed-once' })
+    const answer = { answers: [] }
+    let answered
+    const question = dsh.listeners['user-questions/request'][0]
+    assert.deepEqual(question.options, { global: true, prepend: true })
+    const returned = question.fn({ agent: { id: 'session-new' }, questions: [{ question: 'Which one?' }] }, () => new Promise(resolve => { answered = resolve }))
+    await until('the question', () => dsh.kinds().includes('question.asked'))
+    answered(answer)
+    assert.equal(await returned, answer)
+    await until('the answer', () => dsh.kinds().includes('question.replied'))
+    const ids = dsh.reports().filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin)).filter(({ native_event: event }) => event.startsWith('permission'))
+    assert.deepEqual(ids.map(({ request_id: id }) => id), ['slow', 'slow'])
+    dsh.stop()
+  },
+
+  async 'other sessions on the server leave the panel alone'() {
+    const dsh = await boot()
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    const before = dsh.kinds().length
+    dsh.status('running', 'session-other')
+    dsh.event('assistant/message', reply('not mine'), { id: 'session-other' })
+    dsh.event('turn/end', { reason: { kind: 'completed' } }, { id: 'session-other' })
+    await sleep(100)
+    assert.equal(dsh.kinds().length, before)
+    assert.doesNotMatch(dsh.term.text, /not mine/)
+    dsh.stop()
+  },
+
+  async 'switched off or without a terminal, there is no console and reports still flow'() {
+    for (const options of [{ env: { C11_DSH_CONSOLE_DISABLED: '1' } }, { terminal: false }]) {
+      const dsh = await boot(options)
+      await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+      assert.equal(dsh.term.bytes, '')
+      assert.equal(dsh.stdout.write, dsh.writers[0])
+      assert.equal(dsh.stdin.isRaw, false)
+      dsh.stop()
+    }
+  },
+
+  async 'nothing dsh or c11 does wrong escapes a callback'() {
+    const dsh = await boot({
+      env: { C11_AGENT_HOOK_CLI: '/nonexistent/c11' },
+      controller: { prompt: async () => { throw new Error('no such model') }, cancel: () => { throw new Error('gone') } },
+    })
+    await sleep(50)
+    dsh.type('hello\r')
+    await until('the failure', () => /^✗ dsh: no such model$/m.test(dsh.term.text))
+    for (const type of ['turn/end', 'assistant/message', 'tool/call', 'model/selection', 'approval/asked', 'approval/decided', 'user/message', 'request/context', 'unknown/event']) dsh.event(type, undefined)
+    dsh.fire('session/event', undefined, undefined)
+    dsh.status('running')
+    dsh.type('\x03')
+    await sleep(500)
+    dsh.stop()
+  },
+
+  async 'stopping gives the terminal back'() {
+    const dsh = await boot()
+    await sleep(20)
+    dsh.stop()
+    assert.deepEqual([dsh.stdout.write, dsh.stderr.write], dsh.writers)
+    assert.equal(dsh.stdin.isRaw, false)
+    assert.equal(dsh.stdin.listenerCount('data'), 0)
+    assert.ok(dsh.term.bytes.endsWith('\x1b[?2004l\x1b[?7h'))
+  },
+}
+
+const escaped = []
+process.on('uncaughtException', error => escaped.push(error))
+process.on('unhandledRejection', error => escaped.push(error))
+let failed = 0
+for (const [title, test] of Object.entries(tests)) {
+  if (process.argv[2] && !title.includes(process.argv[2])) continue
+  try {
+    await test()
+    if (escaped.length) throw escaped.splice(0)[0]
+    fs.writeSync(1, `ok   ${title}\n`)
+  } catch (error) {
+    failed++
+    fs.writeSync(1, `FAIL ${title}\n${error?.stack ?? error}\n`)
+  }
+}
+process.exit(failed ? 1 : 0)

@@ -206,10 +206,11 @@ Reconciliation first respects evidence strength: causal `runtimeEnv`/hook identi
 | `omp` | Exact, causal after persistence | Wrapper watches OMP's tty pointer and, once the first message creates its JSONL, pushes the exact UUID, effective cwd, and path. The cwd scraper remains a legacy fallback. Empty sessions stay placeholders. | `omp --auto-approve --resume='<id>'` (specific id) |
 | `opencode` | Exact displayed root | v1 plugin pushes the exact root; 2.0.25 TUI plugin reads its own displayed route and session row, then captures directly from the reserved foreground TUI process over c11's socket. Route changes first unbind the old identity; child and unresolved routes remain placeholders. The v2 claim is socket-worker dispatched for literal panel UUIDs and binds the TUI PID plus process start time, so an exited or reused PID cannot keep owning a session. Final panel close clears its ref; moves and app termination preserve it. Inherited tool-subprocess panel variables are not route proof. Crash recovery checks the exact requested ID in supported `session_v2` or legacy `session` tables, honoring `OPENCODE_DB` absolute and data-directory-relative overrides; `:memory:` is unverifiable. Disabling native mail still loads exact identity capture. Busy native mail stays buffered until the route becomes ready; typed fallback rereads identity immediately before input. Unknown versions keep baseline lifecycle tracking but receive no version-specific plugin injection. | `cd '<dir>' && opencode --auto -s <id>` — `.skip` for placeholders |
 | `grok` | Exact after persistence | PATH wrapper injects a UUID, then pushes it with the exact session directory after the first message persists. Empty sessions remain uncaptured. | `grok --always-approve --resume '<id>'` |
+| `dsh` | Exact after the first message | The bundled plugin pushes the session id and its directory once dsh has written the session's first event, so it reads its own process and no file scan is needed. An unused session stays a placeholder. | `cd '<dir>' && DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='<id>' dsh web --no-open --port 0`; the plugin reopens that session |
 | `kimi` | Fresh-launch only | Wrapper-claim placeholder | `kimi --auto` (process launch) — `.skip` for placeholders |
 | `github-copilot` | Fresh-launch only | Wrapper-claim placeholder | `copilot --allow-all --autopilot` (process launch) — `.skip` for placeholders |
 
-Every resume line carries its agent's auto-approve flag, the same one its launch command uses (`AgentAutoApprove` in `Sources/AgentManifest.swift`). A resumed agent has the permission posture of a freshly launched one. `pi` is the exception: its CLI has no auto-approve-all flag, so it prompts on launch and on resume alike.
+Every resume line carries its agent's auto-approve flag (dsh: its environment assignment), the same one its launch command uses (`AgentAutoApprove` in `Sources/AgentManifest.swift`). A resumed agent has the permission posture of a freshly launched one. `pi` is the exception: its CLI has no auto-approve-all flag, so it prompts on launch and on resume alike.
 
 ## Crash recovery — what it guarantees per kind
 
@@ -227,7 +228,7 @@ The contract: after a crash, **every conversation either resumes exactly per its
 
 - **claude-code** — resumes when the hook-captured (or scrape-recovered) id has a transcript on disk; otherwise `transcript not found`.
 - **codex / pi** — the scraper resolves the placeholder to the real id at restore, then reclassify verifies it. A panel whose session file is absent stays a placeholder and simply skips (no wrong resume).
-- **omp / grok** — their PATH wrappers publish exact causal identity only after the first message creates the durable JSONL/session directory. Dirty restore stats that exact payload path. An empty session never reaches this tier and skips.
+- **omp / grok / dsh** — their PATH wrappers (dsh: the plugin its wrapper loads) publish exact causal identity only after the first message creates the durable JSONL/session directory. Dirty restore stats that exact payload path. An empty session never reaches this tier and skips.
 - **opencode** — the client-owned TUI process captures the exact root; the socket peer PID must match a fresh, in-memory wrapper claim. A wrapper claim retries only startup `not_ready` responses within a bounded window. Generic pushes cannot forge the reserved TUI PID/recovery keys or replace an authenticated v2 route. Route mutations carry a per-TUI generation, so c11 rejects delayed writes from older routes. The typed gate reads a lock-backed projection and closes as soon as a verified claim or route transition begins. Route changes retry their unbind write until accepted; with native mail enabled, a provisional stream rejects delivery until the new root binds. Binding the exact root schedules a fresh gate read for buffered typed mail. The claim records that launch's `HOME`, `XDG_DATA_HOME`, and `OPENCODE_DB`; restore verifies the exact ID in that same store. Invalid, empty, `:memory:`, or unsupported stores remain unverifiable, with no fallback to c11's own database; c11 never substitutes the newest same-directory session.
 - **kimi / github-copilot** — no exact-resume rail; a fresh launch is the honest outcome (placeholders skip).
 
@@ -243,7 +244,7 @@ The per-panel **activity floor** (`SurfaceActivityTracker`, persisted in the sna
 ## Wrapper-claim flow (TUI integrators)
 
 ```bash
-# Pseudo-shape; real wrappers stay bash. See Resources/bin/{claude,codex,pi,omp,grok}.
+# Pseudo-shape; real wrappers stay bash. See Resources/bin/{claude,codex,pi,omp,grok,dsh}.
 1. Detect c11 environment (C11_PANEL_ID + live socket). Pass through if absent.
 2. For Codex, synchronously run `conversation claim ... --ttl-ms <short-bound>`.
    The server checks the absolute expiry at the store mutation boundary.

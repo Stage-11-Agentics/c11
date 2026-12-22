@@ -18,7 +18,9 @@ c11 is collapsing the per-agent switches into a single manifest. `Sources/AgentM
 - `Sources/SkillInstaller.swift` + `Sources/AgentSkillsView.swift` — config root + onboarding opt-in, only if the agent reads c11 skills from a known dir.
 - A `ConversationStrategy` + scraper (`Sources/Conversation/{Strategies,Scrapers}/`) — only for *exact-session* resume. The manifest's `ResumeSpec` already covers best-effort restart without them.
 - Translations for the new `displayName` (the English default is the fallback).
-- `Resources/bin/<name>` wrapper — only if the TUI needs PATH-scoped session capture (most don't).
+- `Resources/bin/<name>` wrapper — only if the TUI needs PATH-scoped session capture (most don't). Bundled files go in the Copy CLI phase, and any variable the wrapper exports joins `AgentWrapperEnvironmentKey`.
+- An agent with no terminal UI needs a screen c11 can read before `send`, mail and Waiting work. `dsh` is the example: its wrapper loads a plugin that draws a line prompt, and the plugin and c11's screen readers share `tests/fixtures/dsh-console-screens.json` (`docs/dsh-native-coverage-plan.md`).
+- `scripts/sandbox-agent.sh` kind and `scripts/sync-installed-skills.sh` root, so the agent can be proven in a guest and its skills stay current.
 
 The checklist below is the pre-registry worked example; the surfaces called out as "already registry-driven" above no longer need per-agent edits.
 
@@ -27,7 +29,7 @@ The checklist below is the pre-registry worked example; the surfaces called out 
 Before editing code, capture three facts about the new agent:
 
 1. **Binary name.** What runs on PATH (`grok`, `aider`, `cursor-cli`, …).
-2. **Auto-approve flag.** The CLI flag that bypasses per-tool confirmation prompts — c11 launches agents in that mode by default (parallel to `claude --dangerously-skip-permissions`, `codex --yolo`, `grok --always-approve`). Record it in `AgentAutoApprove.byKind` (`Sources/AgentManifest.swift`): that one table feeds the factory command **and** every resume rail, so a resumed agent keeps the permission posture its launch had. If the agent has no such mode, leave it out of the table and update `testKindsWithoutAutoApproveFlagsAreDeliberate`, which locks the uncovered list so "no flag" is always a decision rather than an oversight.
+2. **Auto-approve flag.** The CLI flag that bypasses per-tool confirmation prompts — c11 launches agents in that mode by default (parallel to `claude --dangerously-skip-permissions`, `codex --yolo`, `grok --always-approve`). Record it in `AgentAutoApprove.byKind` (`Sources/AgentManifest.swift`): that one table feeds the factory command **and** every resume rail, so a resumed agent keeps the permission posture its launch had. An agent that takes the mode from its environment (dsh, `DSH_PERMISSION_MODE=…`) goes in the table too, and in `environmentKinds`, which puts it in front of the command. If the agent has no such mode, leave it out of the table and update `testKindsWithoutAutoApproveFlagsAreDeliberate`, which locks the uncovered list so "no flag" is always a decision rather than an oversight.
 3. **Resume command.** How the agent picks up its most recent session. `grok --resume`, `codex resume --last`, etc. If there's no stable resume flag, the restart registry launches fresh — best-effort, same as Kimi/OpenCode today. Whatever the shape, compose it through `withAutoApprove(_:)` so it carries the flag from (2).
 
 **Verify both flags against the installed CLI's `--help`, not from memory.** These CLIs rename and hide flags between releases, and several (opencode's yargs, notably) silently *ignore* unknown flags rather than erroring — so a stale spelling fails open into exactly the approval prompts you were trying to avoid.

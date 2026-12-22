@@ -32,7 +32,7 @@ sha256 1cdcb7e426a863528a41ae8f9f6b65470b8395ddd48937229b01299ddc1085f0  .../ope
 credentials=none
 ```
 
-**Which agents run in a guest.** Claude Code runs on the injected Bravo token. OpenCode runs with no credential at all, against the synthetic local provider c11's OpenCode proofs use (`scripts/stage-opencode-mail-proof.sh`); it never receives the Bravo token, which is a Claude Code OAuth token. omp is not in the image: its no-credential mode needs a bundle built on the host plus Bun, which `scripts/sandbox-agent.sh <run> stage omp` still stages into these guests. Codex rows do not run in guests. They run on the laptop through the Lead.
+**Which agents run in a guest.** Claude Code runs on the injected Bravo token. OpenCode runs with no credential at all, against the synthetic local provider c11's OpenCode proofs use (`scripts/stage-opencode-mail-proof.sh`); it never receives the Bravo token, which is a Claude Code OAuth token. omp is not in the image: its no-credential mode needs a bundle built on the host plus Bun, which `scripts/sandbox-agent.sh <run> stage omp` still stages into these guests. dsh is not in the image either: `stage dsh` brings its own Node, because dsh needs `^24.22.3 || >=26.13.1`, and a scripted model with no credential. Codex rows do not run in guests. They run on the laptop through the Lead.
 
 ## How a guest is leased from it
 

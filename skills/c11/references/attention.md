@@ -8,7 +8,7 @@ Your panel's mark shows your lifecycle — working, needs attention (waiting), i
 Cold means you are still at your prompt but your next message starts cold. Where c11 knows
 the prompt cache, cold follows it: a **dark blue** line once it expires. c11 reads it from
 transcripts (Claude Code, Codex, Grok Build, Kimi Code), from its own runtime plugins
-(OpenCode, Pi, omp), or exactly from the operator's opt-in Claude statusline tap; Codex,
+(OpenCode, Pi, omp, dsh), or exactly from the operator's opt-in Claude statusline tap; Codex,
 Grok, Kimi and non-Anthropic providers are estimates, and a `/model` switch, an `/effort`
 change or a compaction resets it at once. A journal-backed agent (hooks or plugin
 lifecycle) never goes cold without cache data; any other agent goes to a gray line after

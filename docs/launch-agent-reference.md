@@ -60,7 +60,7 @@ of these facts (`AgentRegistry`, `DefaultAgentConfigStore`,
 ### Agent kind (`--type`, required)
 
 One of the built-in kinds — `claude-code`, `codex`, `grok`, `kimi`, `opencode`,
-`github-copilot`, `pi`, `omp` — or any kebab-case custom kind with a user launch
+`github-copilot`, `pi`, `omp`, `dsh` — or any kebab-case custom kind with a user launch
 template on disk (see [Custom kinds](#custom-kinds)). An unknown kind with no
 template is an error (`unknown_agent_type`), never a guess.
 
@@ -233,6 +233,8 @@ characters and shell-quotes it with the rest:
   pi, omp).
 - `flag <name>` appends the quoted instruction through the template's flag
   (opencode `--prompt`).
+- `env <NAME>` puts `NAME='<instruction>'` in front of the command (dsh
+  `C11_AGENT_PROMPT`); c11's bundled plugin submits it as the first message.
 - `post-boot` waits until the launcher has actually received its Return, then
   waits 2.5 seconds before submitting the instruction (kimi, github-copilot).
   An unattached terminal never queues both submissions into one buffer. The TUI
@@ -386,6 +388,7 @@ struct AgentLaunchTemplate {
 enum AgentLaunchArgStyle {
     case flag(String)       // "--model" → `--model <v>`
     case configKV(String)   // "model_reasoning_effort" → `-c k=<v>`
+    case env(String)        // "C11_DSH_MODEL" → `C11_DSH_MODEL=<v>` before the command
 }
 struct AgentSystemPromptArg {
     let appendFlag: String?   // append mode → `<appendFlag> '<text>'`
@@ -405,6 +408,7 @@ struct AgentSystemPromptArg {
 | `github-copilot` | `--model` | — | | — | post-boot |
 | `pi` | `--model` | `--thinking` | off, minimal, low, medium, high, xhigh | — | positional |
 | `omp` | `--model` | `--thinking` | off, minimal, low, medium, high, xhigh | — | positional |
+| `dsh` | `C11_DSH_MODEL=` (provider/model) | — | | — | `C11_AGENT_PROMPT=` |
 
 The system-prompt axis is claude-code-only in v1 (other harnesses map to their
 equivalent flag in a later phase, the same way effort was staged); a non-inherit

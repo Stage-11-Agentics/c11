@@ -119,7 +119,7 @@ final class DshAgentTests: XCTestCase {
             XCTAssertEqual(AgentDetector.classify(comm: "node", args: "node " + args), "dsh", args)
         }
         XCTAssertEqual(AgentDetector.classify(comm: "/Users/x/claude/", args: "/Users/x/claude/bin/node \(package) web"), "dsh")
-        for args in ["/opt/bin/npm install -g @deepseek-ai/dsh", "build.js /src/dsh web", "\(package) headless", "\(package) plugin web",
+        for args in ["/opt/bin/npm install -g @deepseek-ai/dsh", "build.js /src/dsh web", "/src/build.js web /src/dsh", "\(package) headless", "\(package) plugin web",
                      "/opt/homebrew/bin/dsh", "/opt/homebrew/bin/dsh --profile acp web", "-e 1 /opt/homebrew/bin/dsh web",
                      "/src/@deepseek-ai/dsh/build.js web"] {
             XCTAssertEqual(AgentDetector.classify(comm: "node", args: "node " + args), "unknown", args)

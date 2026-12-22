@@ -2,12 +2,6 @@ import Foundation
 import CryptoKit
 import Darwin
 import SQLite3
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
-#if canImport(Security)
-import Security
-#endif
 #if canImport(Sentry)
 import Sentry
 #endif

@@ -34,12 +34,12 @@ enum JournalCommand {
         do {
             try client.connect()
             if authenticatedClient == nil {
-                // File/Keychain lookup may outlive a stalled security service. Only
-                // the bounded result is used; late results never send anything.
+                // The password file read may outlive a stalled disk. Only the
+                // bounded result is used; late results never send anything.
                 let read = PasswordRead()
                 let done = DispatchSemaphore(value: 0)
                 DispatchQueue.global(qos: .utility).async {
-                    read.set(SocketPasswordResolver.resolve(explicit: explicitPassword, socketPath: socketPath))
+                    read.set(SocketPasswordResolver.resolve(explicit: explicitPassword))
                     done.signal()
                 }
                 let remaining = max(0, SocketClient.processDeadline?.timeIntervalSinceNow ?? 0)

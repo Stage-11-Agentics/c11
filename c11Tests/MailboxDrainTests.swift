@@ -1644,7 +1644,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
             environment[MailboxStateRoot.stampEnvironmentKey] = state.path
         }
-        // Never let the CLI read the operator's socket password file or keychain.
+        // Never let the CLI read the operator's socket password file.
         environment["CMUX_SOCKET_PASSWORD"] = "c11-40-test-only"
         environment["C11_WORKSPACE_ID"] = workspace.uuidString
         environment.merge(extraEnvironment) { _, new in new }

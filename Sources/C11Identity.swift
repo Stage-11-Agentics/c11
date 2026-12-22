@@ -17,7 +17,6 @@ enum C11Identity {
     static let passwordDirectoryName = "c11"
 
     static let lastSocketPathFile = "/tmp/c11-last-socket-path"
-    static let keychainService = "com.stage11.c11.socket-control"
 
     static let themesReloadNotificationName = "com.stage11.c11.themes.reload-config"
     static let userNotificationCategoryIdentifier = "com.stage11.c11.userNotification"
@@ -401,7 +400,6 @@ enum C11Identity {
         static let logsDirectoryName = "c11h" // c11-2.0:legacy
         static let stableSocketFileName = "c11h.sock" // c11-2.0:legacy
         static let lastSocketPathFile = "/tmp/c11h-last-socket-path" // c11-2.0:legacy
-        static let keychainService = "com.stage11.c11h.socket-control" // c11-2.0:legacy
         static let snapshotDirectoryName = ".c11h-snapshots" // c11-2.0:legacy
         static let runtimeDirectoryName = ".c11h" // c11-2.0:legacy
         static let configDirectoryName = "c11h" // c11-2.0:legacy (~/.config/c11h)

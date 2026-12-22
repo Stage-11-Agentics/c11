@@ -3,12 +3,6 @@ import Foundation
 import CryptoKit
 import Darwin
 import SQLite3
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
-#if canImport(Security)
-import Security
-#endif
 #if canImport(Sentry)
 import Sentry
 #endif
@@ -37,7 +31,7 @@ extension CMUXCLI {
           Suppress that line with C11_QUIET_DISCOVERY=1.
 
         Socket Auth:
-          --password takes precedence, then CMUX_SOCKET_PASSWORD env var, then password saved in Settings.
+          --password takes precedence, then the C11_SOCKET_PASSWORD env var, then the password saved in Settings.
 
         Commands:
           welcome

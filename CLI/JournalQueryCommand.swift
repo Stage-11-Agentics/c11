@@ -304,7 +304,7 @@ enum JournalQueryCommand {
         let client = SocketClient(path: socketPath)
         do {
             try client.connect()
-            if let password = SocketPasswordResolver.resolve(explicit: explicitPassword, socketPath: socketPath) {
+            if let password = SocketPasswordResolver.resolve(explicit: explicitPassword) {
                 let response = try client.send(command: "auth \(password)")
                 if response.hasPrefix("ERROR:") && !response.contains("Unknown command 'auth'") {
                     throw CLIError(message: response)

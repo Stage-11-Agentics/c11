@@ -94,6 +94,21 @@ struct MailboxStdinBuffer {
     /// (`C11_AGENT_INTERACTIVE_PID`). A ring types only while this process's
     /// group owns the panel's terminal.
     private var agentPids: [UUID: AgentProcess] = [:]
+    /// C11-751: panels whose last turn ended with a prompt queued in it (`noteTurnEndedWithQueuedPrompt`).
+    private var queuedTurnEnds: [UUID: QueuedTurnEnd] = [:]
+
+    /// C11-751: the end of a turn that had a prompt queued in it. Claude Code either handed that prompt to
+    /// the turn (the agent is now idle) or starts a turn for it now, with no report until that turn's first
+    /// tool call. Nothing tells the two apart at the turn's end, so the agent is not at its prompt on that
+    /// end's word: the gate is closed until `until`, and after it the turn is unknown, so a ring needs a
+    /// screen that shows the agent idle. The agent's next reported turn edge ends this.
+    struct QueuedTurnEnd: Equatable {
+        var endedAt: Date
+        var until: Date
+    }
+
+    /// How long after such a turn's end the gate stays closed whatever the screen shows.
+    static let queuedTurnSettle: TimeInterval = 10
 
     /// Runtime state follows the same terminal through a workspace move.
     /// Keeping the submit and report clocks prevents a move from opening a
@@ -105,13 +120,15 @@ struct MailboxStdinBuffer {
         var lastReported: Date?
         var attached: Date?
         var process: AgentProcess?
+        var queuedTurnEnd: QueuedTurnEnd? = nil
     }
 
     mutating func takePanel(_ surfaceId: UUID) -> PanelState {
         let state = PanelState(
             queue: queuedEntries(surfaceId: surfaceId), turn: turns[surfaceId],
             lastSubmit: lastSubmitAt[surfaceId], lastReported: lastReportedAt[surfaceId],
-            attached: attachedAt[surfaceId], process: agentPids[surfaceId]
+            attached: attachedAt[surfaceId], process: agentPids[surfaceId],
+            queuedTurnEnd: queuedTurnEnds[surfaceId]
         )
         removeSurface(surfaceId)
         return state
@@ -124,6 +141,7 @@ struct MailboxStdinBuffer {
         lastReportedAt[surfaceId] = state.lastReported
         attachedAt[surfaceId] = state.attached
         agentPids[surfaceId] = state.process
+        queuedTurnEnds[surfaceId] = state.queuedTurnEnd
     }
 
     /// An interactive agent process, pinned by its start time so a later
@@ -171,6 +189,12 @@ struct MailboxStdinBuffer {
     /// When an unsupported working edge or submit stops holding the gate.
     /// Nil when there is none. The caller looks again at this time.
     func workingDecayDeadline(surfaceId: UUID) -> Date? {
+        // C11-751: after a turn that ended with a prompt queued in it, that end's own window decides, and a
+        // submit since the end holds as any submit does. The end itself is not a working edge to decay.
+        if let ended = queuedTurnEnds[surfaceId] {
+            guard let submit = lastSubmitAt[surfaceId], submit > ended.endedAt else { return ended.until }
+            return max(ended.until, submit.addingTimeInterval(Self.unsupportedWorkingDecay))
+        }
         var newest = lastSubmitAt[surfaceId]
         if let turn = turns[surfaceId], !turn.atPrompt {
             newest = max(newest ?? turn.since, turn.since)
@@ -191,8 +215,24 @@ struct MailboxStdinBuffer {
     /// here; hook and wrapper edges are stamped when c11 receives them.
     mutating func noteAgentTurn(surfaceId: UUID, atPrompt: Bool, at now: Date) {
         lastReportedAt[surfaceId] = max(lastReportedAt[surfaceId] ?? now, now)
+        // C11-751: the agent's own next turn edge says where it is again.
+        queuedTurnEnds.removeValue(forKey: surfaceId)
         setTurn(surfaceId: surfaceId, atPrompt: atPrompt, at: now)
     }
+
+    /// C11-751: a turn that had a prompt queued in it at `queuedAt` ended at `endedAt` (`QueuedTurnEnd`).
+    /// The end opens a new working period, so mail that waits through it is a new ring period. The gate is
+    /// closed for the decay window from when the prompt was queued, and for at least `queuedTurnSettle`
+    /// from the end; after that the turn is unknown and never reads as at its prompt, whatever hc reports,
+    /// until the agent's next turn edge.
+    mutating func noteTurnEndedWithQueuedPrompt(surfaceId: UUID, queuedAt: Date, endedAt: Date) {
+        lastReportedAt[surfaceId] = max(lastReportedAt[surfaceId] ?? endedAt, endedAt)
+        turns[surfaceId] = AgentTurn(atPrompt: false, since: endedAt)
+        queuedTurnEnds[surfaceId] = QueuedTurnEnd(endedAt: endedAt, until: max(
+            queuedAt.addingTimeInterval(Self.unsupportedWorkingDecay), endedAt.addingTimeInterval(Self.queuedTurnSettle)))
+    }
+
+    func queuedTurnEnd(surfaceId: UUID) -> QueuedTurnEnd? { queuedTurnEnds[surfaceId] }
 
     private mutating func setTurn(surfaceId: UUID, atPrompt: Bool, at now: Date) {
         if atPrompt, let lastSubmit = lastSubmitAt[surfaceId], now < lastSubmit { return }
@@ -208,6 +248,9 @@ struct MailboxStdinBuffer {
     /// agent's attach is stale and ignored. True when the turn changed.
     @discardableResult
     mutating func noteHCStatusEdge(surfaceId: UUID, atPrompt: Bool, at stamp: Date) -> Bool {
+        // C11-751: hc reports idle at the end of every turn, including one whose queued prompt Claude is
+        // about to start. After such an end its idle is no evidence of where the agent is.
+        if atPrompt, queuedTurnEnds[surfaceId] != nil { return false }
         if let turn = turns[surfaceId], turn.atPrompt == atPrompt || stamp < turn.since { return false }
         if let attached = attachedAt[surfaceId], stamp < attached { return false }
         if let submit = lastSubmitAt[surfaceId], stamp < submit { return false }
@@ -291,6 +334,7 @@ struct MailboxStdinBuffer {
         if let submit = lastSubmitAt[surfaceId], submit <= at {
             lastSubmitAt.removeValue(forKey: surfaceId)
         }
+        queuedTurnEnds.removeValue(forKey: surfaceId)
     }
 
     /// The panel's shell is back at its prompt: whatever agent ran there has
@@ -300,6 +344,7 @@ struct MailboxStdinBuffer {
         lastReportedAt.removeValue(forKey: surfaceId)
         attachedAt.removeValue(forKey: surfaceId)
         agentPids.removeValue(forKey: surfaceId)
+        queuedTurnEnds.removeValue(forKey: surfaceId)
     }
 
     /// Record (or clear, with `nil`) the interactive agent process behind
@@ -400,6 +445,7 @@ struct MailboxStdinBuffer {
         lastReportedAt.removeValue(forKey: surfaceId)
         attachedAt.removeValue(forKey: surfaceId)
         agentPids.removeValue(forKey: surfaceId)
+        queuedTurnEnds.removeValue(forKey: surfaceId)
         return queues.removeValue(forKey: surfaceId) ?? []
     }
 
@@ -409,6 +455,7 @@ struct MailboxStdinBuffer {
         turns = turns.filter { surfaceIds.contains($0.key) }
         lastSubmitAt = lastSubmitAt.filter { surfaceIds.contains($0.key) }
         lastReportedAt = lastReportedAt.filter { surfaceIds.contains($0.key) }
+        queuedTurnEnds = queuedTurnEnds.filter { surfaceIds.contains($0.key) }
         attachedAt = attachedAt.filter { surfaceIds.contains($0.key) }
         agentPids = agentPids.filter { surfaceIds.contains($0.key) }
     }
@@ -526,7 +573,7 @@ enum MailboxStdinDelivery {
         var surfaceAttached: Bool = true
         /// The journal is live and its phase is working or blocked.
         var journalTurnOpen: Bool = false
-        /// C11-751: the journal is live and its phase is blocked (`journalAskOpen`).
+        /// C11-751: the journal is live and blocked on a question or a plan review (`journalAskOpen`).
         var journalAskOpen: Bool = false
         /// C11H-237: a terminal on another machine whose core says its agent
         /// is working or blocked, and since when it has said so.
@@ -658,9 +705,9 @@ enum MailboxStdinDelivery {
     ///
     /// A permission prompt is not named here. No hook reports its answer, so
     /// the journal keeps an approved tool blocked until its turn ends; that
-    /// wait is a turn in progress (`journalTurnOpen`, which holds every write
-    /// the same way), and its prompt is named `dialog` by the screen read
-    /// while it is on screen.
+    /// wait is a turn in progress (`journalTurnOpen`, which refuses the ring's
+    /// line and its Return the same way), and its prompt is named `dialog` by
+    /// the screen read while it is on screen.
     static func journalAskOpen(_ snapshot: JournalSnapshot?) -> Bool {
         guard let snapshot, !snapshot.isHistorical, snapshot.phase == .blocked else { return false }
         return snapshot.reason == .question || snapshot.reason == .planReview

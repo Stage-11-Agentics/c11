@@ -730,7 +730,7 @@ struct JournalMailboxBoundary: Sendable {
             return Self(working: state.phase == .working, pid: pid,
                         at: Date(timeIntervalSince1970: Double(atMs) / 1000),
                         headless: pid == nil,
-                        queuedPromptAt: draft.kind == .turnCompleted ? ClaudeQueuedPrompt.queuedAt(state) : nil)
+                        queuedPromptAt: draft.kind == .turnStarted ? nil : ClaudeQueuedPrompt.queuedAt(state))
         case .keypress:
             // C11H-123: the composer showed that the Return which started a
             // remote Codex's turn submitted nothing. The reducer applies that
@@ -749,7 +749,7 @@ struct JournalMailboxBoundary: Sendable {
             // stamp the gate in the future.
             return Self(working: false, pid: nil,
                         at: Date(timeIntervalSince1970: Double(min(endedAtMs, committedAtMs)) / 1000),
-                        headless: false)
+                        headless: false, queuedPromptAt: ClaudeQueuedPrompt.queuedAt(state))
         default:
             return nil
         }

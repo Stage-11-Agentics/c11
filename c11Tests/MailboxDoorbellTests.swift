@@ -5021,6 +5021,85 @@ final class MailboxOpenDialogTests: XCTestCase {
         XCTAssertNil(JournalMailboxBoundary.make(draft: plain, result: plainResult, historical: false, pid: 1)?.queuedPromptAt)
     }
 
+    /// The turn clock after a turn that had a prompt queued in it ends. Closed for the settle time from the
+    /// end (and for the decay window from when the prompt was queued), then unknown: never open, so a ring
+    /// always needs a screen that shows the agent idle. hc's idle does not open it. The agent's next turn
+    /// edge ends it.
+    func testAfterATurnWithAQueuedPromptTheGateIsNeverOpenOnThatEndsWord() {
+        var buffer = MailboxStdinBuffer()
+        let panel = UUID()
+        let start = Date(timeIntervalSince1970: 10_000)
+        func gate(_ at: Date) -> MailboxStdinBuffer.PromptGate {
+            buffer.promptGate(surfaceId: panel, isAgentKind: true, agentOwnsTerminal: true, journalTurnOpen: false, now: at)
+        }
+        buffer.noteAgentTurn(surfaceId: panel, atPrompt: false, at: start)
+        // A prompt queued early in a five-minute turn: its decay window is long over when the turn ends.
+        let end = start.addingTimeInterval(300)
+        buffer.noteTurnEndedWithQueuedPrompt(surfaceId: panel, queuedAt: start.addingTimeInterval(10), endedAt: end)
+        XCTAssertEqual(gate(end), .closed, "the turn's end is not rung on")
+        XCTAssertEqual(buffer.workingDecayDeadline(surfaceId: panel), end.addingTimeInterval(MailboxStdinBuffer.queuedTurnSettle))
+        XCTAssertEqual(gate(end.addingTimeInterval(9)), .closed)
+        XCTAssertEqual(gate(end.addingTimeInterval(11)), .unknown, "then only an idle screen is rung")
+        XCTAssertNotEqual(buffer.ringEpoch(surfaceId: panel),
+                          MailboxDoorbell.promptEpoch(since: start, atPrompt: false), "a new ring period")
+        // hc reports idle at every turn's end, and again later.
+        XCTAssertFalse(buffer.noteHCStatusEdge(surfaceId: panel, atPrompt: true, at: end.addingTimeInterval(1)))
+        XCTAssertFalse(buffer.noteHCStatusEdge(surfaceId: panel, atPrompt: true, at: end.addingTimeInterval(60)))
+        XCTAssertEqual(gate(end.addingTimeInterval(61)), .unknown)
+        // A submit after the end holds as any submit does.
+        buffer.noteSubmit(surfaceId: panel, at: end.addingTimeInterval(70))
+        XCTAssertEqual(gate(end.addingTimeInterval(80)), .closed)
+        XCTAssertEqual(gate(end.addingTimeInterval(70 + MailboxStdinBuffer.unsupportedWorkingDecay + 1)), .unknown)
+        // The agent's own next edges say where it is again.
+        buffer.noteAgentTurn(surfaceId: panel, atPrompt: false, at: end.addingTimeInterval(300))
+        buffer.noteAgentTurn(surfaceId: panel, atPrompt: true, at: end.addingTimeInterval(400))
+        XCTAssertEqual(gate(end.addingTimeInterval(401)), .open)
+        XCTAssertNil(buffer.queuedTurnEnd(surfaceId: panel))
+
+        // A prompt queued just before the end: the decay window from when it was queued is the longer one.
+        var late = MailboxStdinBuffer()
+        late.noteAgentTurn(surfaceId: panel, atPrompt: false, at: start)
+        late.noteTurnEndedWithQueuedPrompt(surfaceId: panel, queuedAt: start.addingTimeInterval(295), endedAt: end)
+        XCTAssertEqual(late.workingDecayDeadline(surfaceId: panel),
+                       start.addingTimeInterval(295 + MailboxStdinBuffer.unsupportedWorkingDecay))
+        // The state follows the panel to another workspace.
+        let moved = late.takePanel(panel)
+        var other = MailboxStdinBuffer()
+        other.restorePanel(panel, state: moved)
+        XCTAssertEqual(other.queuedTurnEnd(surfaceId: panel)?.endedAt, end)
+    }
+
+    /// Two prompts queued in one turn: the first turn Claude starts on its own takes one, and that turn's end
+    /// is still not an idle edge. A failed turn carries the mark as a completed one does.
+    func testEachQueuedPromptKeepsTheNextTurnsEndFromBeingAnIdleEdge() {
+        func boundary(_ journal: Journal, _ draft: JournalDraft) -> JournalMailboxBoundary? {
+            let folded = journal.fold(draft)
+            let result = JournalAppendResult(receipt: JournalReceipt(eventID: draft.eventID, sequence: journal.seq,
+                committedAtMs: draft.emittedAtMs + 1, replayed: false, projectionEffect: folded.effect),
+                changedSnapshot: folded.snapshot)
+            return JournalMailboxBoundary.make(draft: draft, result: result, historical: false, pid: 1)
+        }
+        let journal = Journal()
+        journal.fold(hook(.turnStarted, turn: "a", at: 1_000))
+        journal.fold(hook(.turnStarted, turn: "a", at: 1_100))
+        journal.fold(hook(.turnStarted, turn: "a", at: 1_200))
+        XCTAssertNotNil(boundary(journal, hook(.turnCompleted, turn: "a", at: 1_400))?.queuedPromptAt)
+        journal.fold(hook(.stateChanged, turn: "b", at: 1_500))
+        XCTAssertNotNil(boundary(journal, hook(.turnCompleted, turn: "b", at: 1_600))?.queuedPromptAt,
+                        "a second queued prompt is still to run")
+        journal.fold(hook(.stateChanged, turn: "c", at: 1_700))
+        let last = boundary(journal, hook(.turnCompleted, turn: "c", at: 1_800))
+        XCTAssertNotNil(last)
+        XCTAssertNil(last?.queuedPromptAt, "both have run: an ordinary idle edge")
+
+        let failed = Journal()
+        failed.fold(hook(.turnStarted, turn: "a", at: 1_000))
+        failed.fold(hook(.turnStarted, turn: "a", at: 1_100))
+        var failure = hook(.errorReported, turn: "a", at: 1_400, native: "StopFailure")
+        failure.reasonCode = .sessionFailure
+        XCTAssertNotNil(boundary(failed, failure)?.queuedPromptAt)
+    }
+
     /// What must not start a turn: a hook emitted before the newest event the journal holds, a hook with no
     /// prompt id (a subagent's, as `ClaudeHookMapping` maps it), and anything drained from the spool.
     func testALateHookASubagentsHookAndADrainedHookStartNoTurn() {
@@ -5151,9 +5230,16 @@ extension MailboxStrandedLineTests {
         seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in screen }
         try claudeHook(seat, "prompt-submit", ["prompt_id": "p2"], secondsAgo: 300)
         try claudeHook(seat, "prompt-submit", ["prompt_id": "p2"], secondsAgo: 290)
-        try claudeHook(seat, "stop", ["prompt_id": "p2"])
+        try claudeHook(seat, "stop", ["prompt_id": "p2"], secondsAgo: 30)
         XCTAssertEqual(seat.workspace.mailboxDoorbellGateState(surfaceId: seat.panel)?.promptGate, .unknown,
                        "not at its prompt on the journal's word: a queued message may have started a turn")
+        // hc reports idle at every turn's end. That is no evidence here either.
+        seat.workspace.noteHCLocalMailbox(panelId: seat.panel, record: HCTerminalRecord(
+            key: key, state: .running, machineAvailability: .local, pid: 4242,
+            foreground: HCForeground(pid: agentPID, name: "claude", argv: ["claude"]),
+            status: "idle", statusTimestampMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), turn: 3,
+            tty: "/dev/ttys048"))
+        XCTAssertEqual(seat.workspace.mailboxDoorbellGateState(surfaceId: seat.panel)?.promptGate, .unknown)
         seat.screen = .empty
         mail(seat, "01MOPENDIALOG0000000000005")
         XCTAssertEqual(seat.rings, 0, "the screen shows a live turn")

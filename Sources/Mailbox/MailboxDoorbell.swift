@@ -310,10 +310,9 @@ enum MailboxDoorbell {
            !MailboxDoorbellSequence.unreadIsCovered(unreadIds: input.unreadIds, coveredIds: input.coveredIds) {
             return .skip(reason: MailboxDoorbellRecovery.pausedHold)
         }
-        // C11-751: an open question, plan review or permission prompt takes what is typed as its answer. The
-        // journal knows it is open from the tool call that opened it, so this needs no screen read and comes
-        // before every check that reads one. A native route types nothing; mail a ring already covered asks
-        // for no ring.
+        // C11-751: an open question or plan review takes what is typed as its answer. The journal knows it is
+        // open from the tool call that opened it, so this needs no screen read and comes before every check
+        // that reads one. A native route types nothing; mail a ring already covered asks for no ring.
         if input.journalAsk, !input.nativeRoute,
            !MailboxDoorbellSequence.unreadIsCovered(unreadIds: input.unreadIds, coveredIds: input.coveredIds) {
             return .skip(reason: dialogHold)

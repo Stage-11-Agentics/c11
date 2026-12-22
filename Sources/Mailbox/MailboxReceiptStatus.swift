@@ -447,10 +447,11 @@ enum MailboxReceiptStatus {
             // "waiting for the next idle prompt" it would hide that while the agent sits idle (C11-742). A rescan
             // queues the mail again for an agent that has just arrived, so it starts over.
             if recipient.delivery == .notRung, reason != "inbox_rescan" { break }
-            // C11-751: nor does it hide a hold the skip before it named. A dialog the agent's journal holds
+            // C11-751: nor does it hide a dialog the skip before it named. A dialog the agent's journal holds
             // open writes no further row until it closes, so this row would otherwise have the last word and
-            // the mail would read as waiting for an idle prompt for as long as the dialog stays open.
-            if recipient.delivery == .held, reason != "inbox_rescan" { break }
+            // the mail would read as waiting for an idle prompt for as long as the dialog stays open. Any
+            // other hold is looked at again within seconds, and that look's row names it.
+            if recipient.delivery == .held, recipient.deliveryReason == "dialog", reason != "inbox_rescan" { break }
             // A queue row keeps the reason the skip before it named.
             let kept = recipient.delivery == .pending ? recipient.waitReason : nil
             let keptSince = recipient.waitSince

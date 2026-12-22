@@ -305,11 +305,19 @@ final class MailboxReceiptStatusTests: XCTestCase {
         row = try XCTUnwrap(try status(id).recipients.first)
         XCTAssertEqual(row.delivery, .pending)
         XCTAssertEqual(row.waitReason, "journal_turn")
-        // Any other hold keeps its name over a later closed gate, as before.
-        try writeLog(dispatched(id, at: t) + [line(stdin(id, .doorbellSkipped, "draft"), t), line(answered, t.addingTimeInterval(120))])
+        // Any other hold reads as it did: the queue row after it is the mail waiting for an idle prompt, and
+        // the row of the turn that then begins names that turn.
+        let draft = MailboxDispatchLog.Event.doorbellRecheck(id: id, recipient: "lead", reason: "draft",
+            nextMs: 5000, recipientPanel: recipient, hold: nil, holdSince: nil)
+        let drafted = [line(stdin(id, .doorbellSkipped, "draft"), t), line(draft, t), line(stdin(id, .buffered, nil), t)]
+        try writeLog(dispatched(id, at: t) + drafted)
         row = try XCTUnwrap(try status(id).recipients.first)
-        XCTAssertEqual(row.delivery, .held)
-        XCTAssertEqual(row.waitReason, "draft")
+        XCTAssertEqual(row.delivery, .pending)
+        XCTAssertEqual(row.waitReason, "waiting_for_idle")
+        try writeLog(dispatched(id, at: t) + drafted + [line(answered, t.addingTimeInterval(120))])
+        row = try XCTUnwrap(try status(id).recipients.first)
+        XCTAssertEqual(row.delivery, .pending)
+        XCTAssertEqual(row.waitReason, "journal_turn")
     }
 
     /// The journal turn closed and the doorbell looked again: that is the

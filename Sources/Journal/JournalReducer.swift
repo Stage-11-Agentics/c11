@@ -82,7 +82,8 @@ enum JournalReducer {
             s.reason = nil
             s.terminalBarrier = false
             s.terminalRank = 0
-            s.nativeWatermarks.removeValue(forKey: ClaudeQueuedPrompt.key)
+            ClaudeQueuedPrompt.started(in: &s)
+            s.nativeWatermarks.removeValue(forKey: ClaudeAskNotice.key)
         }
         // C11H-123: when Codex's own signal ended a turn, on the Codex's clock.
         func noteCodexTurnEnd(_ snapshot: inout JournalSnapshot) {
@@ -151,7 +152,7 @@ enum JournalReducer {
                 s.reason = nil
                 s.terminalBarrier = false
                 s.terminalRank = 0
-                s.nativeWatermarks.removeValue(forKey: ClaudeQueuedPrompt.key)
+                ClaudeQueuedPrompt.clear(in: &s)
                 if newProcess {
                     // Teardown evidence belongs to the newly verified process
                     // (C11H-271), never to the launch before it.
@@ -184,7 +185,7 @@ enum JournalReducer {
             }
             // C11-751: a prompt sent while this turn runs is queued; the mark outlives the turn's end.
             let queuedPrompt = ClaudeQueuedPrompt.isOne(d, in: s, historical: context.historical)
-            if queuedPrompt { s.nativeWatermarks[ClaudeQueuedPrompt.key] = d.emittedAtMs }
+            if queuedPrompt { ClaudeQueuedPrompt.mark(at: d.emittedAtMs, in: &s) }
             if s.phase == .blocked {
                 // The existing native submission boundary is positive continuation;
                 // tool/status activity is not. Missing IDs remain explicitly missing.
@@ -206,7 +207,7 @@ enum JournalReducer {
             if s.phase == .working && (d.turnID == nil || d.turnID == s.turnID) {
                 return duplicate("turn_already_working")
             }
-            if !queuedPrompt { s.nativeWatermarks.removeValue(forKey: ClaudeQueuedPrompt.key) }
+            if !queuedPrompt { ClaudeQueuedPrompt.clear(in: &s) }
             s.phase = .working
             s.turnID = d.turnID
             s.turnOutcome = nil
@@ -233,6 +234,7 @@ enum JournalReducer {
                 s.nativeWatermarks[ClaudeAskNotice.key] = d.emittedAtMs
                 return duplicate("request_already_blocked")
             }
+            s.nativeWatermarks.removeValue(forKey: ClaudeAskNotice.key)
             s.phase = .blocked
             s.reason = requestReason
             s.requestID = d.requestID
@@ -560,10 +562,28 @@ enum ClaudeAskNotice {
 /// ends, with no hook until that turn's first tool call or question (`ClaudeSelfStartedTurn`). So the end
 /// of a turn that had a prompt queued in it does not show the agent at its prompt. The mark records when
 /// the prompt was queued; the mailbox reads it at the turn's end (`JournalMailboxBoundary.queuedPromptAt`)
-/// and holds that prompt as a submit no turn has answered yet, instead of ringing into what may be the
-/// first second of the next turn. The agent's next turn start ends the mark.
+/// and does not take that end for the agent being at its prompt, instead of ringing into what may be the
+/// first second of the next turn. The mark counts the prompts queued: each turn Claude starts on its own
+/// takes one, and a turn start the journal is told of ends the mark.
 enum ClaudeQueuedPrompt {
     static let key = "claude-queued-prompt"
+    static let countKey = "claude-queued-prompts"
+
+    static func mark(at emittedAtMs: Int64, in snapshot: inout JournalSnapshot) {
+        snapshot.nativeWatermarks[key] = emittedAtMs
+        snapshot.nativeWatermarks[countKey] = (snapshot.nativeWatermarks[countKey] ?? 0) + 1
+    }
+
+    static func clear(in snapshot: inout JournalSnapshot) {
+        snapshot.nativeWatermarks.removeValue(forKey: key)
+        snapshot.nativeWatermarks.removeValue(forKey: countKey)
+    }
+
+    /// One queued prompt has become a turn of its own.
+    static func started(in snapshot: inout JournalSnapshot) {
+        let left = (snapshot.nativeWatermarks[countKey] ?? 0) - 1
+        if left > 0 { snapshot.nativeWatermarks[countKey] = left } else { clear(in: &snapshot) }
+    }
 
     static func isOne(_ draft: JournalDraft, in snapshot: JournalSnapshot, historical: Bool) -> Bool {
         !historical && !draft.isChild && draft.kind == .turnStarted && draft.source == .hook

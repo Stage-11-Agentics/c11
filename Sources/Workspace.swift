@@ -11076,7 +11076,8 @@ final class Workspace: Identifiable, ObservableObject {
     /// edges never carry a PID. A turn edge the journal accepted for a Codex
     /// there (its turn end, relayed under the panel's hc owner) is that
     /// Codex's own report, not a headless run.
-    /// True when it applied an idle edge (the edge's own flush looked at the mail).
+    /// True when the edge looked at the waiting mail: an idle edge's own flush, or the end of a turn with a
+    /// prompt queued in it.
     @discardableResult
     func noteMailboxBoundary(_ boundary: JournalMailboxBoundary, panelID: UUID) -> Bool {
         if boundary.attached {
@@ -11091,12 +11092,17 @@ final class Workspace: Identifiable, ObservableObject {
         let remoteStart = remotePanel && boundary.working
         let source: AgentLifecycleSource = boundary.headless && !remoteCodex && !remoteStart ? .headless : .reported
         // C11-751: the end of a turn that had a prompt queued in it is not an idle edge. Claude may already be
-        // in that prompt's own turn, which sends no hook until its first tool call. The prompt counts as a
-        // submit no turn has answered: the gate stays closed for the decay window from when it was queued,
-        // then the mail rings only on a screen that shows the agent idle. A turn the journal then learns of
-        // holds the mail in the usual way, and its end rings it.
+        // in that prompt's own turn, which sends no hook until its first tool call. The gate stays closed for
+        // a settle time from the end, then the mail rings only on a screen that shows the agent idle
+        // (`MailboxStdinBuffer.QueuedTurnEnd`). A turn the journal then learns of holds the mail in the usual
+        // way, and its end rings it. The look here names the hold and arms its re-look.
         if source == .reported, !boundary.working, let queuedAt = boundary.queuedPromptAt, panels[panelID] != nil {
-            mailboxStdinState.buffer.noteSubmit(surfaceId: panelID, at: queuedAt)
+            if let pid = boundary.pid {
+                mailboxStdinState.buffer.noteAgentProcess(surfaceId: panelID, process: .init(
+                    pid: pid, startTime: MailboxAgentForeground.processTerminalInfo(pid: pid)?.startTime))
+            }
+            mailboxStdinState.buffer.noteTurnEndedWithQueuedPrompt(surfaceId: panelID, queuedAt: queuedAt,
+                                                                   endedAt: boundary.at)
             ringMailboxDoorbellIfStillBuffered(surfaceId: panelID)
             return true
         }

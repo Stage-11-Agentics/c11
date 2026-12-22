@@ -297,9 +297,9 @@ enum PromptInputClassifier {
             return Analysis(classification: .init(state: .dialog, draftLength: nil, dialogKind: kind), composerText: nil)
         }
         // C11-751: Claude Code's question and plan dialogs, before any composer is read: one of their forms
-        // keeps the composer on screen under the dialog. A chooser c11 already names keeps its own reader and
-        // its name.
-        if isClaude(harness), supportedChooserKind(lines, cursorY: region.cursorY) == nil {
+        // keeps the composer on screen under the dialog. A dialog this cannot name carries no kind, so a
+        // chooser c11 already names (`supportedChooserKind`) is still named by its own reader.
+        if isClaude(harness) {
             let cursorWindow = PromptRegionRows(complete: region.complete, rows: region.rows, cells: region.cells,
                                                 text: region.text, wrapFlags: region.wrapFlags)
             let found = [captured.screenBottom.flatMap(claudeOpenDialog), claudeOpenDialog(cursorWindow)].compactMap { $0 }

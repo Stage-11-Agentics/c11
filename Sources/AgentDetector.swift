@@ -604,7 +604,7 @@ final class AgentDetector: @unchecked Sendable {
             let rest = operand.dropFirst(prefix.count)
             let name = String(rest.prefix(while: { !$0.isWhitespace }))
             guard !name.isEmpty, !name.contains("/") else { continue }
-            if AgentRegistry.shared.all.contains(where: { $0.detectComms.contains(name) }) { return true }
+            if AgentRegistry.shared.all.contains(where: { $0.kind == name || $0.detectComms.contains(name) }) { return true }
         }
         return false
     }

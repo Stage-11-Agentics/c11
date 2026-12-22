@@ -144,7 +144,7 @@ extension CMUXCLI {
                                          ones, from the tool.
                   [--home PATH] [--force]  Local copies are kept unless --force.
 
-        Tools: claude, codex, grok, kimi, opencode, copilot, pi, omp.
+        Tools: claude, codex, grok, kimi, opencode, copilot, pi, omp, dsh.
 
         Principle:
           Claude Code is the default active install (grandfathered exception).

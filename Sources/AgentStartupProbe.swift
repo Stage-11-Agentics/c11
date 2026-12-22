@@ -135,6 +135,8 @@ enum AgentStartupProbe {
         "github-copilot": ["copilot"],
         "pi": ["pi"],
         "omp": ["omp"],
+        // Always under node; the bare name `dsh` is also another tool's.
+        "dsh": [],
     ]
 
     private static func basename(_ path: String) -> String {
@@ -168,6 +170,9 @@ enum AgentStartupProbe {
             return entry.hasSuffix("/@earendil-works/pi/dist/cli.js")
         case "omp":
             return entry.hasSuffix("/@oh-my-pi/pi-coding-agent/dist/cli.js")
+        case "dsh":
+            // The package's entry file, or the installer's `dsh` symlink to it.
+            return entry.hasSuffix("/@deepseek-ai/dsh/lib/bin.js") || basename(entry) == "dsh"
         default:
             // Codex's JS entrypoint is a launcher; wait for its native child.
             // Unknown interpreter forms conservatively remain pending.

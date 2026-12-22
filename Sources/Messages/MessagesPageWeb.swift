@@ -292,7 +292,7 @@ enum MessagesPageWeb {
       const HOT_MS = 15 * 60 * 1000;
       const WINDOWS = { "1h": 3600e3, "6h": 6 * 3600e3, "24h": 86400e3, "7d": 7 * 86400e3, all: Infinity };
       const GENERIC = new Set(["Terminal", "Shell", "zsh", "bash", "Browser", "Markdown", "~"]);
-      const AGENTS = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", opencode: "OpenCode", grok: "Grok", pi: "Pi", omp: "omp", kimi: "Kimi", copilot: "Copilot" };
+      const AGENTS = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", opencode: "OpenCode", grok: "Grok", pi: "Pi", omp: "omp", dsh: "DeepSeek Harness", kimi: "Kimi", copilot: "Copilot" };
       const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
       // A subtitle's first line that says something: never its Lineage line.
       const noLineage = (l) => l.replace(/\s*Lineage:.*$/i, "").trim();

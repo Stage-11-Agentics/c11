@@ -1084,8 +1084,8 @@ extension CMUXCLI {
 
             Flags:
               --type <kind>            Required. Built-in: claude-code, codex, grok,
-                                       kimi, opencode, github-copilot, pi, omp — or a
-                                       kebab-case custom kind backed by
+                                       kimi, opencode, github-copilot, pi, omp, dsh —
+                                       or a kebab-case custom kind backed by
                                        ~/.config/c11/agents/<kind>.json
               --model <id>             Model to pin (rendered per the kind's template)
               --effort <tier>          Effort/thinking tier (errors if the kind has none)
@@ -2054,7 +2054,7 @@ extension CMUXCLI {
 
             Subcommands:
               get                              Print the configured default agent type.
-              set <type>                       Set the default agent (claude-code | codex | kimi | opencode | github-copilot | custom).
+              set <type>                       Set the default agent (claude-code | codex | grok | kimi | opencode | github-copilot | pi | omp | dsh | custom).
               launch [flags]                   Launch the default (or --agent <type>) agent.
 
             launch flags:

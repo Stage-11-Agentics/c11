@@ -369,11 +369,12 @@ enum DefaultAgentResolver {
         let command = config.command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty else { return "" }
         var result = command
-        if let flag = modelFlag(agent: agent, config: config, command: command) {
-            result += " \(flag)"
+        let launch = AgentRegistry.shared.manifest(for: agent)?.launch
+        if let arg = launch?.modelArg, let flag = modelFlag(agent: agent, config: config, command: command) {
+            result = arg.placing(flag, in: result)
         }
-        if let flag = effortFlag(agent: agent, config: config, command: command) {
-            result += " \(flag)"
+        if let arg = launch?.effortArg, let flag = effortFlag(agent: agent, config: config, command: command) {
+            result = arg.placing(flag, in: result)
         }
         // System-prompt flag rides after model/effort but before claude-code's
         // initial prompt (staged by the launch caller), matching the launch
@@ -662,7 +663,7 @@ enum AgentLaunchPlanner {
                     warnings.append("configured command already pins a model; --model \(requestedModel!) ignored")
                 }
             } else if !value.isEmpty {
-                line += " \(arg.render(value))"
+                line = arg.placing(arg.render(value), in: line)
                 resolvedModel = value
             }
         }
@@ -684,7 +685,7 @@ enum AgentLaunchPlanner {
                 if !template.effortValues.isEmpty, !template.effortValues.contains(value) {
                     return .failure(.invalidEffort(value: value, allowed: template.effortValues))
                 }
-                line += " \(arg.render(value))"
+                line = arg.placing(arg.render(value), in: line)
                 resolvedEffort = value
             }
         }

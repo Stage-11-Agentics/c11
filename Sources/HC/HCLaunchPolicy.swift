@@ -282,6 +282,7 @@ enum HCLaunchEnvironmentScrub {
         "CLAUDE_WRAPPER_REENTRY", "CODEX_WRAPPER_REENTRY", "AGENT_INTERACTIVE_PID", "AGENT_HOOK_CLI", "CLAUDE_PID",
         "OPENCODE_EXPECTED_RESUME_ID", "OPENCODE_TUI_CLAIMED", "OPENCODE_RESUME_RESERVED",
         "OPENCODE_TUI_CLAIM_FAILED", "OPENCODE_RESUME_RESERVATION_FAILED",
+        "DSH_SESSION", "DSH_MODEL", "DSH_OWNER_PID", "DSH_NEW_SESSION", "DSH_STORAGE_ROOT", "AGENT_PROMPT",
         "HC_SESSION", "HC_SOCKET",
         "DEFAULT_AGENT_LAUNCH", "DEFAULT_AGENT_SEED_PROMPT",
     ])
@@ -694,6 +695,12 @@ enum AgentWrapperEnvironmentKey: String, CaseIterable {
     case opencodeResumeReserved = "C11_OPENCODE_RESUME_RESERVED"
     case opencodeTuiClaimFailed = "C11_OPENCODE_TUI_CLAIM_FAILED"
     case opencodeResumeReservationFailed = "C11_OPENCODE_RESUME_RESERVATION_FAILED"
+    case dshSession = "C11_DSH_SESSION"
+    case dshModel = "C11_DSH_MODEL"
+    case dshOwnerPid = "C11_DSH_OWNER_PID"
+    case dshNewSession = "C11_DSH_NEW_SESSION"
+    case dshStorageRoot = "C11_DSH_STORAGE_ROOT"
+    case agentPrompt = "C11_AGENT_PROMPT"
 }
 
 

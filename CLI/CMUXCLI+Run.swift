@@ -1168,7 +1168,7 @@ extension CMUXCLI {
             // quirks, identity-at-birth, and machine-readable refs. Thin
             // client over `agent.launch` (docs/launch-agent-reference.md).
             guard let agentKind = optionValue(commandArgs, name: "--type") else {
-                throw CLIError(message: "launch-agent requires --type <kind> (built-in: claude-code, codex, grok, kimi, opencode, github-copilot, pi, omp; or a kebab-case custom kind with ~/.config/c11/agents/<kind>.json)")
+                throw CLIError(message: "launch-agent requires --type <kind> (built-in: claude-code, codex, grok, kimi, opencode, github-copilot, pi, omp, dsh; or a kebab-case custom kind with ~/.config/c11/agents/<kind>.json)")
             }
             let launchNewWorkspace = commandArgs.contains("--new-workspace")
             let launchPaneRaw = optionValue(commandArgs, name: "--area")

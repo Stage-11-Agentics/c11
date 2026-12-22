@@ -679,6 +679,11 @@
 		C1F1E00002A1B2C3D4E5F719 /* pi in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1F1E00001A1B2C3D4E5F719 /* pi */; };
 		C1F1E00004A1B2C3D4E5F719 /* pi-lifecycle.ts in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1F1E00003A1B2C3D4E5F719 /* pi-lifecycle.ts */; };
 		C1F2E00002A1B2C3D4E5F719 /* omp in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1F2E00001A1B2C3D4E5F719 /* omp */; };
+		C1175300000000000000A002 /* dsh in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A001 /* dsh */; };
+		C1175300000000000000A004 /* dsh-c11.mjs in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A003 /* dsh-c11.mjs */; };
+		C1175300000000000000A006 /* dsh-c11.patch.yml in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A005 /* dsh-c11.patch.yml */; };
+		C1175300000000000000A012 /* Dsh.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A011 /* Dsh.swift */; };
+		C1175300000000000000A022 /* DshAgentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1175300000000000000A021 /* DshAgentTests.swift */; };
 		C1F3E00002A1B2C3D4E5F719 /* grok in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1F3E00001A1B2C3D4E5F719 /* grok */; };
 		C1F4E00002A1B2C3D4E5F719 /* opencode in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1F4E00001A1B2C3D4E5F719 /* opencode */; };
 		C1F4E00005A1B2C3D4E5F721 /* opencode-v2-config.py in Copy CLI */ = {isa = PBXBuildFile; fileRef = C1F4E00004A1B2C3D4E5F721 /* opencode-v2-config.py */; };
@@ -1081,6 +1086,9 @@
 				C11H3502A1B2C3D4E5F60004 /* c11-agent-note.sh in Copy CLI */,
 				C11H3502A1B2C3D4E5F60002 /* c11-agent-note.txt in Copy CLI */,
 				C1F2E00002A1B2C3D4E5F719 /* omp in Copy CLI */,
+				C1175300000000000000A002 /* dsh in Copy CLI */,
+				C1175300000000000000A004 /* dsh-c11.mjs in Copy CLI */,
+				C1175300000000000000A006 /* dsh-c11.patch.yml in Copy CLI */,
 				C1F3E00002A1B2C3D4E5F719 /* grok in Copy CLI */,
 				C1F4E00002A1B2C3D4E5F719 /* opencode in Copy CLI */,
 				C1F4E00005A1B2C3D4E5F721 /* opencode-v2-config.py in Copy CLI */,
@@ -1670,6 +1678,11 @@
 		C1F1E00001A1B2C3D4E5F719 /* pi */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = Resources/bin/pi; sourceTree = SOURCE_ROOT; };
 		C1F1E00003A1B2C3D4E5F719 /* pi-lifecycle.ts */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.typescript; path = "Resources/bin/pi-lifecycle.ts"; sourceTree = SOURCE_ROOT; };
 		C1F2E00001A1B2C3D4E5F719 /* omp */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = Resources/bin/omp; sourceTree = SOURCE_ROOT; };
+		C1175300000000000000A001 /* dsh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = Resources/bin/dsh; sourceTree = SOURCE_ROOT; };
+		C1175300000000000000A003 /* dsh-c11.mjs */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "Resources/bin/dsh-c11.mjs"; sourceTree = SOURCE_ROOT; };
+		C1175300000000000000A005 /* dsh-c11.patch.yml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; path = "Resources/bin/dsh-c11.patch.yml"; sourceTree = SOURCE_ROOT; };
+		C1175300000000000000A011 /* Dsh.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Dsh.swift; path = Conversation/Strategies/Dsh.swift; sourceTree = "<group>"; };
+		C1175300000000000000A021 /* DshAgentTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = DshAgentTests.swift; path = DshAgentTests.swift; sourceTree = "<group>"; };
 		C1F3E00001A1B2C3D4E5F719 /* grok */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = Resources/bin/grok; sourceTree = SOURCE_ROOT; };
 		C1F4E00001A1B2C3D4E5F719 /* opencode */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = Resources/bin/opencode; sourceTree = SOURCE_ROOT; };
 		C1F4E00004A1B2C3D4E5F721 /* opencode-v2-config.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "Resources/bin/opencode-v2-config.py"; sourceTree = SOURCE_ROOT; };
@@ -2094,6 +2107,9 @@
 				C11H3502A1B2C3D4E5F60003 /* c11-agent-note.sh */,
 				C11H3502A1B2C3D4E5F60001 /* c11-agent-note.txt */,
 				C1F2E00001A1B2C3D4E5F719 /* omp */,
+				C1175300000000000000A001 /* dsh */,
+				C1175300000000000000A003 /* dsh-c11.mjs */,
+				C1175300000000000000A005 /* dsh-c11.patch.yml */,
 				C1F3E00001A1B2C3D4E5F719 /* grok */,
 				C1F4E00001A1B2C3D4E5F719 /* opencode */,
 				C1F4E00004A1B2C3D4E5F721 /* opencode-v2-config.py */,
@@ -2578,6 +2594,7 @@
 				AE86A069B4ECE7503CE20B95 /* Pi.swift */,
 				E1B94CA7E57E1FD8FFF1217B /* OmpScraper.swift */,
 				287F0DED724227677C7B8512 /* Omp.swift */,
+				C1175300000000000000A011 /* Dsh.swift */,
 				AFF4D6855F4A429608E3903C /* SocketHandlers */,
 				AD620989DD74DB741570F7B6 /* Sidebar */,
 				490D9000BC1B0741D6E2CF06 /* SidebarStalenessSettings.swift */,
@@ -3033,6 +3050,7 @@
 				C585662B5CFF4AFB27E65C1E /* OpencodeResumeTests.swift */,
 				6B79605DD09AE47DB4B228AD /* PiConversationTests.swift */,
 				8D79AA02822FFBE8B15FA2B6 /* OmpConversationTests.swift */,
+				C1175300000000000000A021 /* DshAgentTests.swift */,
 				C1151800A1B2C3D4E5F60704 /* SessionFinderTests.swift */,
 				5722C355F6B94E193AEC96B1 /* MetadataSourceTimestampTests.swift */,
 				20BC9700748D344154CAF30D /* PanelLivenessDeriverTests.swift */,
@@ -3552,6 +3570,7 @@
 				7FFBFB92E1EA4343FB71DCA8 /* OpencodeResumeTests.swift in Sources */,
 				E123B16B00B33A73F7527FF1 /* PiConversationTests.swift in Sources */,
 				D49911F30C44874C90103A16 /* OmpConversationTests.swift in Sources */,
+				C1175300000000000000A022 /* DshAgentTests.swift in Sources */,
 				C1151800A1B2C3D4E5F60705 /* SessionFinderTests.swift in Sources */,
 				74E85E0F622B71329F48271F /* MetadataSourceTimestampTests.swift in Sources */,
 				184473838C930BCC99D9E3FB /* PanelLivenessDeriverTests.swift in Sources */,
@@ -4046,6 +4065,7 @@
 				E883012FE2EFF094545647F6 /* Pi.swift in Sources */,
 				24E7BF80A6D38962748D9509 /* OmpScraper.swift in Sources */,
 				88C381A879AAF75295A60C34 /* Omp.swift in Sources */,
+				C1175300000000000000A012 /* Dsh.swift in Sources */,
 				92F2476565CF0E718D736491 /* WindowHandlers.swift in Sources */,
 				19E1216099A4642E9C4CB820 /* ThemeHandlers.swift in Sources */,
 				82D7B8ADB44136F9322856B7 /* SystemHandlers.swift in Sources */,

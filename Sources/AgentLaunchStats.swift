@@ -220,7 +220,7 @@ public enum AgentLaunchStats {
         case "grok": return "xai"
         case "kimi": return "moonshot"
         case "github-copilot": return "github"
-        case "opencode", "pi", "omp":
+        case "opencode", "pi", "omp", "dsh":
             guard let m = nilIfBlank(model), let slash = m.firstIndex(of: "/") else { return nil }
             let prefix = String(m[..<slash])
             return nilIfBlank(prefix)

@@ -156,6 +156,15 @@ nonisolated public func isValidOpencodeSessionId(_ candidate: String) -> Bool {
     return opencodeSessionIdPattern.firstMatch(in: candidate, options: [], range: range) != nil
 }
 
+/// A dsh (DeepSeek Harness) session id: `session-` and a UUID.
+/// Shared by the conversation strategy and the CLI's `state verify`.
+nonisolated public func isValidDshSessionId(_ candidate: String) -> Bool {
+    candidate.range(
+        of: "\\Asession-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z",
+        options: .regularExpression
+    ) != nil
+}
+
 /// Path grammar for `opencode.session_project_dir`. Identical to
 /// `claude.session_project_dir` (absolute POSIX path, no NUL/newline/
 /// carriage-return/single-quote, ≤4096). Delegates to the shared

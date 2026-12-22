@@ -55,6 +55,9 @@ enum LaunchPromptDelivery {
             return Plan(launchLine: command + " " + DefaultAgentResolver.shellQuote(instruction), delayedPrompt: nil)
         case .flag(let name):
             return Plan(launchLine: command + " " + name + " " + DefaultAgentResolver.shellQuote(instruction), delayedPrompt: nil)
+        case .env(let name):
+            let assignment = name + "=" + DefaultAgentResolver.shellQuote(instruction)
+            return Plan(launchLine: LaunchEnvironmentPrefix.inserting(assignment, into: command), delayedPrompt: nil)
         case .postBoot:
             return Plan(launchLine: command, delayedPrompt: instruction)
         }

@@ -41,7 +41,8 @@ struct ConversationStrategyRegistry: Sendable {
             KimiStrategy(),
             GitHubCopilotStrategy(),
             PiStrategy(),
-            OmpStrategy()
+            OmpStrategy(),
+            DshStrategy()
         ])
     }()
 }

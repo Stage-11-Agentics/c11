@@ -41,6 +41,7 @@ enum JournalAdapter: String, Codable, Sendable {
     /// Root OSC 7501 facts retained by the owning hc, not a provider transcript.
     case hcStatus = "hc_status"
     case claudeHook = "claude_hook", opencodePlugin = "opencode_plugin", piPlugin = "pi_plugin"
+    case dshPlugin = "dsh_plugin"
     case codexNotify = "codex_notify", codexTranscript = "codex_transcript", grokTranscript = "grok_transcript"
     /// Claude's transcript supplies Esc interrupts and recorded terminal usage limits.
     case claudeTranscript = "claude_transcript"
@@ -48,7 +49,7 @@ enum JournalAdapter: String, Codable, Sendable {
     var source: JournalSource {
         switch self {
         case .claudeHook, .codexNotify: return .hook
-        case .opencodePlugin, .piPlugin, .hcStatus: return .plugin
+        case .opencodePlugin, .piPlugin, .dshPlugin, .hcStatus: return .plugin
         case .codexTranscript, .grokTranscript, .claudeTranscript: return .transcript
         case .shell: return .shell
         case .keypress: return .keypress
@@ -60,6 +61,7 @@ enum JournalAdapter: String, Codable, Sendable {
         switch self {
         case .claudeHook: return ["session", "turn", "blocked", "error"]
         case .opencodePlugin: return ["session", "turn", "blocked", "error"]
+        case .dshPlugin: return ["session", "turn", "interrupt", "blocked", "error"]
         case .hcStatus: return ["turn", "blocked", "error"]
         case .piPlugin, .codexNotify: return ["turn"]
         case .codexTranscript: return ["turn", "interrupt"]

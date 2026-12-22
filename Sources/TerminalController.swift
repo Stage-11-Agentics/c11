@@ -222,9 +222,16 @@ enum DefaultAgentLaunchComposition: Equatable {
             line += "cd \(DefaultAgentResolver.shellQuote(cwd)) && "
         }
         line += bareCommand
+        let delivery: AgentPromptDelivery
+        if case .env(let name)? = AgentRegistry.shared.manifest(for: agent)?.launch.promptDelivery {
+            // Read from the environment at boot, so there is no ready state to wait for.
+            delivery = .env(name)
+        } else {
+            delivery = agent == .claudeCode ? .positional : .postBoot
+        }
         return LaunchPromptDelivery.compose(
             command: line,
-            delivery: agent == .claudeCode ? .positional : .postBoot,
+            delivery: delivery,
             promptFilePath: promptFilePath
         )
     }

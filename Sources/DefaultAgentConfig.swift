@@ -12,6 +12,7 @@ enum AgentType: String, Codable, CaseIterable, Identifiable {
     case githubCopilot = "github-copilot"
     case pi
     case omp
+    case dsh
     case custom
 
     var id: String { rawValue }
@@ -36,6 +37,8 @@ enum AgentType: String, Codable, CaseIterable, Identifiable {
             return String(localized: "agentType.pi", defaultValue: "Pi")
         case .omp:
             return String(localized: "agentType.omp", defaultValue: "oh-my-pi")
+        case .dsh:
+            return String(localized: "agentType.dsh", defaultValue: "DeepSeek Harness")
         case .custom:
             return String(localized: "agentType.custom", defaultValue: "Custom")
         }

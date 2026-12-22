@@ -479,7 +479,7 @@ final class AgentConfigEditorModelTests: XCTestCase {
     }
 
     func testSaveIsAllowedForEveryHarnessThatShipsItsOwnCommand() {
-        for harness in ["claude-code", "codex", "kimi", "grok", "opencode", "pi", "omp"] {
+        for harness in ["claude-code", "codex", "kimi", "grok", "opencode", "pi", "omp", "dsh"] {
             XCTAssertNil(AgentConfigAxes.saveRefusal(for: AgentLaunchConfig(harness: harness)),
                          "\(harness) inherits a factory command")
         }

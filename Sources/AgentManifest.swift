@@ -102,13 +102,18 @@ enum AgentLaunchArgStyle: Sendable, Equatable {
     /// `.configKV("model_reasoning_effort")` → `-c model_reasoning_effort=<value>`
     /// (codex's config-override syntax).
     case configKV(String)
+    /// `.env("C11_DSH_MODEL")` → `C11_DSH_MODEL=<value>` in front of the
+    /// command, for a CLI that takes the value from its environment.
+    case env(String)
 
     /// Substring whose presence in the operator's configured command means the
     /// value is already hardcoded there — c11 must not inject it twice.
+    /// Lowercase: callers search the lowercased command.
     var detectToken: String {
         switch self {
         case .flag(let name): return name
         case .configKV(let key): return key
+        case .env(let name): return name.lowercased()
         }
     }
 
@@ -120,7 +125,79 @@ enum AgentLaunchArgStyle: Sendable, Equatable {
         switch self {
         case .flag(let name): return "\(name) \(quoted)"
         case .configKV(let key): return "-c \(key)=\(quoted)"
+        case .env(let name): return "\(name)=\(quoted)"
         }
+    }
+
+    /// `command` with a rendered argument where this style puts it: flags
+    /// after the command, an environment assignment in front of it.
+    func placing(_ rendered: String, in command: String) -> String {
+        switch self {
+        case .flag, .configKV: return "\(command) \(rendered)"
+        case .env: return LaunchEnvironmentPrefix.inserting(rendered, into: command)
+        }
+    }
+}
+
+/// Puts a `NAME=value` assignment in front of the program a launch line runs.
+enum LaunchEnvironmentPrefix {
+    /// `assignment` goes after any assignments already in front of the last
+    /// command in the line, so `cd '/x' && A=1 dsh web` becomes
+    /// `cd '/x' && A=1 B=2 dsh web`. `assignment` is already shell-quoted.
+    static func inserting(_ assignment: String, into command: String) -> String {
+        let index = programStart(in: command)
+        return command[..<index] + "\(assignment) " + command[index...]
+    }
+
+    /// Where the last command's program name starts: past the last unquoted
+    /// `&&`, `||`, `;` or newline, and past that command's own assignments.
+    private static func programStart(in command: String) -> String.Index {
+        var start = command.startIndex
+        var index = command.startIndex
+        while index < command.endIndex {
+            let next = command.index(after: index)
+            switch command[index] {
+            case ";", "\n":
+                start = next
+                index = next
+            case "&", "|":
+                if next < command.endIndex, command[next] == command[index] {
+                    start = command.index(after: next)
+                    index = start
+                } else {
+                    index = next
+                }
+            default:
+                index = skippingShellUnit(in: command, from: index)
+            }
+        }
+        while true {
+            while start < command.endIndex, command[start].isWhitespace { start = command.index(after: start) }
+            var wordEnd = start
+            while wordEnd < command.endIndex, !command[wordEnd].isWhitespace {
+                wordEnd = skippingShellUnit(in: command, from: wordEnd)
+            }
+            guard wordEnd < command.endIndex,
+                  command[start..<wordEnd].range(
+                    of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) != nil else { return start }
+            start = wordEnd
+        }
+    }
+
+    /// Past one character, one backslash escape or one whole quoted run.
+    private static func skippingShellUnit(in text: String, from index: String.Index) -> String.Index {
+        let quote = text[index]
+        var cursor = text.index(after: index)
+        if quote == "\\" { return cursor < text.endIndex ? text.index(after: cursor) : cursor }
+        guard quote == "'" || quote == "\"" else { return cursor }
+        while cursor < text.endIndex, text[cursor] != quote {
+            if quote == "\"", text[cursor] == "\\" {
+                cursor = text.index(after: cursor)
+                guard cursor < text.endIndex else { return cursor }
+            }
+            cursor = text.index(after: cursor)
+        }
+        return cursor < text.endIndex ? text.index(after: cursor) : cursor
     }
 }
 
@@ -174,6 +251,9 @@ enum AgentPromptDelivery: Sendable, Equatable {
     /// Appended as `<flag> '<prompt>'` for TUIs whose initial prompt only
     /// rides a named flag.
     case flag(String)
+    /// `NAME='<prompt>'` in front of the command, for a CLI that c11's bundled
+    /// plugin hands its first message from the environment (dsh).
+    case env(String)
     /// Typed into the TUI after a fixed post-launch delay. Best-effort and
     /// racy by nature; used only for agents with no argv delivery.
     case postBoot
@@ -236,7 +316,13 @@ enum AgentAutoApprove {
         "opencode": "--auto",
         "github-copilot": "--allow-all --autopilot",
         "omp": "--auto-approve",
+        // dsh takes its permission mode from the environment, not a flag.
+        "dsh": "DSH_PERMISSION_MODE=danger-full-access",
     ]
+
+    /// Kinds whose entry above is an environment assignment, which goes in
+    /// front of the command.
+    private static let environmentKinds: Set<String> = ["dsh"]
 
     static func flags(forKind kind: String) -> String? { byKind[kind] }
 
@@ -244,7 +330,11 @@ enum AgentAutoApprove {
     /// auto-approve flag or the command already carries it.
     static func applying(toCommand command: String, kind: String) -> String {
         guard let flags = byKind[kind], !command.contains(flags) else { return command }
-        return "\(command) \(flags)"
+        guard environmentKinds.contains(kind) else { return "\(command) \(flags)" }
+        // A mode the operator set in the command is theirs.
+        let name = flags.prefix(while: { $0 != "=" })
+        guard !command.contains("\(name)=") else { return command }
+        return LaunchEnvironmentPrefix.inserting(flags, into: command)
     }
 }
 
@@ -546,6 +636,34 @@ struct AgentRegistry: Sendable {
                 effortArg: .flag("--thinking"),
                 effortValues: ["off", "minimal", "low", "medium", "high", "xhigh"],
                 promptDelivery: .positional,
+                systemPromptArg: nil
+            ),
+            isCanonicalTerminalType: true,
+            hasConversationStrategy: true
+        ),
+        AgentManifest(
+            kind: "dsh",
+            agentType: .dsh,
+            displayName: "DeepSeek Harness",
+            // The browser app without its browser: `Resources/bin/dsh` draws
+            // the session in the panel.
+            factoryCommand: "DSH_PERMISSION_MODE=danger-full-access dsh web --no-open --port 0",
+            factoryInitialPrompt: c11OrientPrompt,
+            // `dsh` is also the name of an unrelated distributed shell, so the
+            // bare process name is no evidence. The harness runs under node,
+            // by its package path or through the `dsh` symlink.
+            detectComms: [],
+            detectNodeArgsSubstrings: ["@deepseek-ai/dsh", "/dsh web"],
+            iconAsset: nil,
+            sfSymbolFallback: "d.circle",
+            // Exact-session resume via the conversation rail: the plugin
+            // pushes the session id and `DshStrategy` names it.
+            resume: .none,
+            launch: AgentLaunchTemplate(
+                modelArg: .env("C11_DSH_MODEL"),
+                effortArg: nil,
+                effortValues: [],
+                promptDelivery: .env("C11_AGENT_PROMPT"),
                 systemPromptArg: nil
             ),
             isCanonicalTerminalType: true,

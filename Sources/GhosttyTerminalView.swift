@@ -1330,7 +1330,7 @@ class GhosttyApp {
                    let manager = app.workspaceManagerFor(workspaceId: callbackWorkspaceId) ?? app.workspaceManager,
                    let workspace = manager.workspaces.first(where: { $0.id == callbackWorkspaceId }),
                    workspace.panels[callbackSurfaceId] != nil {
-                    if needsConfirmClose {
+                    if needsConfirmClose || workspace.liveAgentDrawsShellPrompt(panelId: callbackSurfaceId) {
                         manager.closeRuntimeSurfaceWithConfirmation(
                             workspaceId: callbackWorkspaceId,
                             surfaceId: callbackSurfaceId

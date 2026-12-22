@@ -160,11 +160,13 @@ function makeReporter(sessionID) {
   // Through the relay the event has no session id: c11 knows that panel's agent by its terminal, and
   // an event that names another owner is dropped.
   // The turn's id lets c11 see a turn that began and ended between two of its looks.
+  // Not through the relay: there c11 numbers the turns itself, from the terminal's own status, and
+  // drops a question that names any other turn.
   const event = (kind, nativeEvent, extra) => JSON.stringify({
     schema_version: 1, event_id: randomUUID(), kind, emitted_at_ms: Date.now(),
     tab_id: panel && workspace ? panel : null, workspace_id: panel && workspace ? workspace : null,
     session_id: relay ? null : sessionID(), agent_kind: 'dsh', source: 'plugin', adapter: 'dsh_plugin',
-    native_event: nativeEvent, ...(state.turn && !kind.startsWith('agent.session') ? { turn_id: state.turn } : {}), ...extra,
+    native_event: nativeEvent, ...(state.turn && !relay && !kind.startsWith('agent.session') ? { turn_id: state.turn } : {}), ...extra,
   })
   return {
     run, event, panel, relay,

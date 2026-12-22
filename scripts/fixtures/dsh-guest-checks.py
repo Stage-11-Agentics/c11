@@ -251,8 +251,8 @@ def mailed(panel, body):
         found = []
         for log in glob.glob(HOME + "/Library/Application Support/c11*/**/_dispatch.log", recursive=True):
             with open(log, errors="replace") as f:
-                found += [json.loads(line) for line in f if '"event":"doorbell' in line.replace(" ", "")]
-        return found
+                found += [json.loads(line) for line in f if '"outcome":"doorbell"' in line.replace(" ", "")]
+        return [r for r in found if r.get("reason") != "started"]  # each ring is logged as it starts, then as it goes in
 
     before = len(rows())
     shell(f"c11 mailbox send --to {name} --body '{body}'")

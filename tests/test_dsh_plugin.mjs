@@ -663,6 +663,7 @@ const tests = {
     const events = calls.filter(({ stdin }) => stdin).map(({ stdin }) => JSON.parse(stdin))
     assert.deepEqual(events.map(({ native_event: name }) => name), ['session.created', 'turn.started', 'permission.asked', 'permission.replied', 'turn.completed'])
     assert.ok(events.every(({ session_id: id, tab_id: tab }) => id === null && tab === 'PANEL'), 'c11 names the owner itself')
+    assert.ok(events.every(event => !('turn_id' in event)), 'c11 numbers the turns itself, and drops a wait that names another')
     const verbs = new Set(calls.map(({ args }) => args[0]))
     assert.deepEqual([...verbs].sort(), ['agent-event', 'notify', 'set-metadata'], 'nothing the relay refuses is sent')
     dsh.stop()

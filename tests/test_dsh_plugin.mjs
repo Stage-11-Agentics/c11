@@ -192,10 +192,10 @@ const tests = {
   },
 
   async 'resume reopens the named session and never creates one'() {
-    store('session-old')
-    const dsh = await boot({ env: { C11_DSH_SESSION: 'session-old' } })
+    store('session-11111111-0000-4000-8000-000000000000')
+    const dsh = await boot({ env: { C11_DSH_SESSION: 'session-11111111-0000-4000-8000-000000000000' } })
     await until('the push', () => dsh.kinds().includes('conversation push'))
-    assert.deepEqual([dsh.calls.create, dsh.calls.resolve], [[], ['session-old']])
+    assert.deepEqual([dsh.calls.create, dsh.calls.resolve], [[], ['session-11111111-0000-4000-8000-000000000000']])
     assert.equal(process.env.C11_DSH_SESSION, undefined)
     dsh.stop()
   },
@@ -216,20 +216,38 @@ const tests = {
     dsh.stop()
   },
 
+  async 'what is not a session id is never asked for'() {
+    const dsh = await boot({ env: { C11_DSH_SESSION: '../../escape' } })
+    await until('the session', () => dsh.kinds().includes('session.created'))
+    assert.deepEqual([dsh.calls.create.map(({ sessionId }) => sessionId), dsh.calls.resolve], [[undefined], ['session-new']])
+    assert.match(dsh.term.text, /\.\.\/escape is not a session id; starting a new session/)
+    dsh.stop()
+  },
+
+  async 'c11 is told whether a prompt is drawn'() {
+    const told = dsh => dsh.reports().filter(({ args }) => args[4] === 'dsh_console').map(({ args }) => args.join(' '))
+    for (const [env, value] of [[{}, 'on'], [{ C11_DSH_CONSOLE_DISABLED: '1' }, 'off']]) {
+      const dsh = await boot({ env })
+      await until('the session', () => dsh.kinds().includes('session.created'))
+      assert.deepEqual(told(dsh), [`set-metadata --panel PANEL --key dsh_console --value ${value} --type string`])
+      dsh.stop()
+    }
+  },
+
   async 'a session that cannot be reopened is said, and its stored id is not replaced'() {
     store('session-new')
     const dsh = await boot({
-      env: { C11_DSH_SESSION: 'session-gone' },
+      env: { C11_DSH_SESSION: 'session-22222222-0000-4000-8000-000000000000' },
       controller: {
         // dsh gives another id when the named session has something in it.
-        create: async request => { assert.equal(request.sessionId, 'session-gone'); return { sessionId: 'session-new' } },
-        resolveAgent: async id => (id === 'session-gone' ? { error: new Error('not found') } : { agent: dsh.agentFor(id) }),
+        create: async request => { assert.equal(request.sessionId, 'session-22222222-0000-4000-8000-000000000000'); return { sessionId: 'session-new' } },
+        resolveAgent: async id => (id === 'session-22222222-0000-4000-8000-000000000000' ? { error: new Error('not found') } : { agent: dsh.agentFor(id) }),
       },
     })
     await until('the new session', () => dsh.kinds().includes('session.created'))
     await until('rest', () => dsh.kinds().includes('agent-hook idle'))
     await sleep(100)
-    assert.match(dsh.term.text, /session-gone could not be reopened: not found/)
+    assert.match(dsh.term.text.replaceAll('\n', ''), /session-22222222-0000-4000-8000-000000000000 could not be reopened: not found/)
     assert.ok(!dsh.kinds().includes('conversation push'))
     dsh.stop()
   },

@@ -172,7 +172,7 @@ nonisolated public func dshResumeCommand(id: String, cwd: String?) -> String? {
     guard isValidDshSessionId(id), let cwd, cwd.first == "/",
           cwd.count <= claudeSessionProjectDirMaxLen, !containsTerminalControlByte(cwd) else { return nil }
     let folder = cwd.replacingOccurrences(of: "'", with: "'\\''")
-    return "cd '\(folder)' && DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(id)' dsh web --no-open --port 0"
+    return "cd '\(folder)' && C11_DSH_PERMISSION_MODE=danger-full-access C11_DSH_SESSION='\(id)' dsh web --no-open --port 0"
 }
 
 /// Path grammar for `opencode.session_project_dir`. Identical to

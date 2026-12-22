@@ -150,8 +150,18 @@ enum FeedAnswerTiming {
 /// A draft too wide for a one-row prompt, as c11's dsh plugin draws it:
 /// `…<n>…<tail>`, where n is how many Unicode scalars are hidden before the
 /// tail. A row too narrow even for that shows a bare `…` (`unreadable`).
+///
+/// Only the dsh reader makes one, and it puts `mark` in front. A terminal cell
+/// never holds a NUL, so the same characters typed into another agent's
+/// composer stay what they are: the operator's text.
 struct ClippedDraft: Equatable {
-    static let unreadable = "…"
+    static let mark = "\0"
+    static let unreadable = mark + "…"
+
+    /// The dsh row's draft, marked when the plugin clipped it.
+    static func marking(_ drawn: String) -> String {
+        drawn == "…" || ClippedDraft(mark + drawn) != nil ? mark + drawn : drawn
+    }
 
     let hidden: Int
     let tail: [Unicode.Scalar]
@@ -159,7 +169,8 @@ struct ClippedDraft: Equatable {
     var draftLength: Int { hidden + tail.count }
 
     init?(_ text: String) {
-        let scalars = Array(text.unicodeScalars)
+        guard text.unicodeScalars.first == "\0" else { return nil }
+        let scalars = Array(text.unicodeScalars.dropFirst())
         guard scalars.first == "…", let close = scalars.dropFirst().firstIndex(of: "…"), close > 1,
               scalars[1..<close].allSatisfy({ ("0"..."9").contains($0) }),
               let hidden = Int(String(String.UnicodeScalarView(scalars[1..<close]))) else { return nil }

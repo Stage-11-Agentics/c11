@@ -48,7 +48,8 @@ if "--patch" in argv:
         open(os.path.join(folder, "ended.json"), "w").write('{{"kind":"agent.session.ended","emitted_at_ms":0,"x":1}}')
     if os.environ.get("REAL_OWNER"):
         open(os.path.join(os.environ["C11_DSH_STORAGE_ROOT"], ".c11-owner"), "w").write(os.environ["REAL_OWNER"])
-print("real stdout", flush=True)
+print("dsh web: http://127.0.0.1:3080/?token=SECRET-token_1&x=1", flush=True)
+print("err ?token=SECRET-token_1", file=sys.stderr, flush=True)
 print("boot failed: no such profile", file=sys.stderr, flush=True)
 sys.exit(3)
 """
@@ -76,7 +77,7 @@ class DshWrapper(unittest.TestCase):
         self.assertIsNone(shutil.which("dsh", path=self.system), "a real dsh is in reach of this test")
         for name in ("dsh", "dsh-c11.patch.yml", "dsh-c11.mjs", "c11-agent-note.sh", "c11-agent-note.txt"):
             shutil.copy2(BIN / name, self.bundle / name)
-        executable(self.bundle / "c11", '#!/bin/sh\necho "$@" >> "$C11_LOG"\ncase "$*" in *--stdin*) echo "pid=$C11_AGENT_INTERACTIVE_PID $(cat)" >> "$C11_LOG";; esac\nexit "${C11_EXIT:-0}"\n')
+        executable(self.bundle / "c11", '#!/bin/sh\necho "$@" >> "$C11_LOG"\nif [ -n "$C11_DELAY" ]; then case "$*" in *ping) [ "${CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC%.*}" -ge 2 ] || exit 1; sleep "$C11_DELAY";; esac; fi\ncase "$*" in *--stdin*) echo "pid=$C11_AGENT_INTERACTIVE_PID $(cat)" >> "$C11_LOG";; esac\nexit "${C11_EXIT:-0}"\n')
         executable(self.real / "dsh", REAL.format(marker="@deepseek-ai/dsh"))
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(self.sock.close)
@@ -148,7 +149,7 @@ class DshWrapper(unittest.TestCase):
             (["headless", "say hi"], {}), (["web", "--help"], {}), (["web", "--dump-config"], {}), (["--version"], {}),
             (["plugin", "--profile", "web", "add", "x"], {}), (["--profile", "tui"], {}), ([], {}),
             (["web"], {"C11_DSH_HOOKS_DISABLED": "1"}), (["web"], {"C11_DSH_OWNER_PID": "123"}),
-            (["web"], {"CMUX_SURFACE_ID": ""}), (["web"], {"CMUX_SOCKET_PATH": "/nonexistent"}), (["web"], {"C11_EXIT": "1"}),
+            (["web"], {"CMUX_SURFACE_ID": ""}),
         ]
         for (argv, env), seen in zip(cases, self.launch_all(cases)):
             with self.subTest(argv=argv, env=env):
@@ -296,17 +297,44 @@ class DshWrapper(unittest.TestCase):
 
     def test_a_session_id_never_becomes_a_path(self) -> None:
         env = self.launch("web", "--port", "0", C11_DSH_SESSION="session-../../escape")["env"]
-        self.assertNotIn("C11_DSH_STORAGE_ROOT", env)
-        self.assertEqual(list(self.storage.iterdir()), [])
+        self.assertEqual([str(p) for p in self.storage.iterdir()], [env["C11_DSH_STORAGE_ROOT"]])
+        self.assertEqual(env["C11_DSH_STORAGE_ROOT"], str(self.storage / env["C11_DSH_NEW_SESSION"]))
+        self.assertFalse((self.runs.parent / "escape").exists())
 
     def test_another_program_named_dsh_is_left_alone(self) -> None:
         executable(self.real / "dsh", REAL.format(marker="a distributed shell"))
         self.assertEqual(self.launch("web", "uptime")["argv"], ["web", "uptime"])
 
-    def test_a_bundle_without_the_plugin_still_starts_dsh(self) -> None:
+    def test_a_c11_that_does_not_answer_costs_neither_the_brief_nor_the_token(self) -> None:
+        notice = "c11 is not answering"
+        env = {"C11_AGENT_PROMPT": "do the thing"}
+        slow = self.launch("web", C11_DELAY="1.5", **env)
+        self.assertNotIn(notice, slow["screen"], "a busy c11 is not a missing one")
+        self.assertIn("--patch", slow["argv"])
+        for seen in self.launch_all([(["web"], {**env, **gone}) for gone in ({"C11_EXIT": "1"}, {"CMUX_SOCKET_PATH": "/nonexistent"})]):
+            self.assertEqual(seen["screen"].count(notice), 1)
+            self.assertEqual((seen["argv"][1], seen["env"]["C11_AGENT_PROMPT"]), ("--patch", "do the thing"))
+
+    def test_plain_dsh_is_announced_with_the_unsent_brief_and_no_token(self) -> None:
         (self.bundle / "dsh-c11.mjs").unlink()
-        self.assertEqual(self.launch("web")["argv"], ["web"])
+        seen = self.launch("web", "--port", "0", C11_AGENT_PROMPT="do the thing")
+        self.assertEqual(seen["argv"], ["web", "--port", "0"])
+        self.assertIn("this is plain dsh", seen["screen"])
+        self.assertIn("NOT sent: do the thing", seen["screen"])
+        self.assertIn("http://127.0.0.1:3080/?token=[withheld]&x=1", seen["screen"])
+        self.assertIn("err ?token=[withheld]", seen["screen"])
+        self.assertNotIn("SECRET", seen["screen"])
+        self.assertNotIn("NOT sent", self.launch("web")["screen"])
         self.assertEqual(list(self.runs.iterdir()), [])
+
+    def test_the_operators_permission_mode_beats_c11s(self) -> None:
+        ours = {"C11_DSH_PERMISSION_MODE": "danger-full-access"}
+        cases = [({**ours}, "danger-full-access"), ({**ours, "DSH_PERMISSION_MODE": "ask"}, "ask"), ({**ours, "DSH_PERMISSION_MODE": ""}, ""),
+                 ({**ours, "C11_DSH_HOOKS_DISABLED": "1"}, "danger-full-access"), ({}, None)]
+        for (env, mode), seen in zip(cases, self.launch_all([(["web"], env) for env, _ in cases])):
+            with self.subTest(env=env):
+                self.assertEqual(seen["env"].get("DSH_PERMISSION_MODE"), mode)
+                self.assertNotIn("C11_DSH_PERMISSION_MODE", seen["env"])
 
     def test_a_start_that_fails_before_the_prompt_shows_why(self) -> None:
         seen = self.launch("web")

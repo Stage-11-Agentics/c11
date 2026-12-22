@@ -392,7 +392,10 @@ const tests = {
       assert.equal(signals.length, 2, 'a hangup is forwarded once')
     } finally { process.kill = kill }
     await until('the interrupt', () => dsh.kinds().filter(kind => kind === 'agent-hook idle').length === 2)
-    await sleep(50)
+    // Reports go out one at a time, so a notice for this turn would arrive before this one.
+    const sent = dsh.kinds().filter(kind => kind.startsWith('set-metadata')).length
+    dsh.event('request/context', { provider: 'mock', model: 'after' })
+    await until('a later report', () => dsh.kinds().filter(kind => kind.startsWith('set-metadata')).length > sent)
     assert.ok(dsh.kinds().includes('turn.interrupted'))
     assert.ok(!dsh.kinds().includes('notify --turn-end'))
     assert.match(dsh.term.text, /^■ Conversation interrupted$/m)

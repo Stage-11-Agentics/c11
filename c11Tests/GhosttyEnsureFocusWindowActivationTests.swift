@@ -100,9 +100,8 @@ final class IdleSpinDebounceTests: XCTestCase {
 
 final class ScrollbarRightEdgeInsetTests: XCTestCase {
     func testLegacyScrollerWidthIsNonZero() {
-        // The Pick 9 fix subtracts NSScroller.scrollerWidth(for:.regular, scrollerStyle:.legacy)
-        // from the surface width when the scroll view is in legacy mode. This test verifies
-        // that the AppKit API returns a positive value so the inset arithmetic makes sense.
+        // A terminal ends where an always-visible scroller begins (terminalSize()), which
+        // means something only while AppKit's scroller has a width.
         let gutterWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         XCTAssertGreaterThan(gutterWidth, 0, "Legacy scroller gutter width must be positive")
     }

@@ -560,6 +560,7 @@ final class NestedSplitFirstSizeTests: XCTestCase {
     private final class ProbeView: NSView {
         var seen: (CGFloat) -> Void = { _ in }
         override func layout() { super.layout(); if bounds.height > 0 { seen(bounds.height) } }
+        override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); if size.height > 0 { seen(size.height) } }
     }
     private struct Probe: NSViewRepresentable {
         let pane: PaneID, heights: Heights
@@ -573,7 +574,7 @@ final class NestedSplitFirstSizeTests: XCTestCase {
 
     private func mount(_ controller: BonsplitController) throws -> [PaneID: [CGFloat]] {
         let heights = Heights()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless],
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 1600), styleMask: [.borderless],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: BonsplitView(controller: controller) { _, pane in
@@ -588,27 +589,40 @@ final class NestedSplitFirstSizeTests: XCTestCase {
         return heights.byPane
     }
 
-    func testAPaneInANestedSplitNeverSeesAnotherSize() throws {
+    /// Three splits, each inside the one before it: the second in its first half, the third in its second.
+    private func check(ratios: [CGFloat], file: StaticString = #filePath, line: UInt = #line) throws {
         let controller = BonsplitController(configuration: BonsplitConfiguration(
             appearance: .init(enableAnimations: false)))
-        _ = controller.createTab(title: "top")
-        let top = try XCTUnwrap(controller.focusedPaneId)
-        _ = try XCTUnwrap(controller.splitPane(top, orientation: .vertical, withTab: Tab(title: "bottom")))
-        let middle = try XCTUnwrap(controller.splitPane(top, orientation: .vertical, withTab: Tab(title: "middle")))
+        _ = controller.createTab(title: "a")
+        let a = try XCTUnwrap(controller.focusedPaneId)
+        _ = try XCTUnwrap(controller.splitPane(a, orientation: .vertical, withTab: Tab(title: "d")))
+        let b = try XCTUnwrap(controller.splitPane(a, orientation: .vertical, withTab: Tab(title: "b")))
+        _ = try XCTUnwrap(controller.splitPane(b, orientation: .vertical, withTab: Tab(title: "c")))
         _ = try mount(controller) // A new split's first showing places its own divider in the middle.
-        guard case .split(let outer) = controller.treeSnapshot(), case .split(let nested) = outer.first else {
-            return XCTFail("control: a split inside a split")
+        func splits(_ node: ExternalTreeNode) -> [String] {
+            guard case .split(let split) = node else { return [] }
+            return [split.id] + splits(split.first) + splits(split.second)
         }
-        XCTAssertTrue(controller.setDividerPosition(0.7, forSplit: try XCTUnwrap(UUID(uuidString: outer.id))))
-        XCTAssertTrue(controller.setDividerPosition(0.3, forSplit: try XCTUnwrap(UUID(uuidString: nested.id))))
+        let ids = splits(controller.treeSnapshot())
+        XCTAssertEqual(ids.count, ratios.count, "control: a split inside a split inside a split", file: file, line: line)
+        for (id, ratio) in zip(ids, ratios) {
+            XCTAssertTrue(controller.setDividerPosition(ratio, forSplit: try XCTUnwrap(UUID(uuidString: id))))
+        }
 
         let seen = try mount(controller)
-        XCTAssertEqual(seen.count, 3, "control: every pane was laid out")
+        XCTAssertEqual(seen.count, 4, "control: every pane was laid out", file: file, line: line)
         for (pane, heights) in seen {
             let own = try XCTUnwrap(heights.last)
-            XCTAssertTrue(heights.allSatisfy { abs($0 - own) <= 1 }, "pane \(pane) saw \(heights)")
+            XCTAssertTrue(heights.allSatisfy { abs($0 - own) <= 1 }, "pane \(pane) saw \(heights)", file: file, line: line)
         }
-        let (short, tall) = (try XCTUnwrap(seen[top]?.last), try XCTUnwrap(seen[middle]?.last))
-        XCTAssertGreaterThan(tall - short, 100, "control: the nested split is uneven")
+    }
+
+    func testAPaneInANestedSplitNeverSeesAnotherSize() throws {
+        try check(ratios: [0.7, 0.3, 0.35])
+    }
+
+    /// Too close to the middle for bonsplit's 1% tolerance to correct, and still a row of text.
+    func testADividerJustOffTheMiddleIsPlacedOnce() throws {
+        try check(ratios: [0.509, 0.491, 0.509])
     }
 }

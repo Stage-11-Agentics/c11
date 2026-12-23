@@ -594,7 +594,7 @@ final class NestedSplitFirstSizeTests: XCTestCase {
         _ = controller.createTab(title: "top")
         let top = try XCTUnwrap(controller.focusedPaneId)
         _ = try XCTUnwrap(controller.splitPane(top, orientation: .vertical, withTab: Tab(title: "bottom")))
-        _ = try XCTUnwrap(controller.splitPane(top, orientation: .vertical, withTab: Tab(title: "middle")))
+        let middle = try XCTUnwrap(controller.splitPane(top, orientation: .vertical, withTab: Tab(title: "middle")))
         _ = try mount(controller) // A new split's first showing places its own divider in the middle.
         guard case .split(let outer) = controller.treeSnapshot(), case .split(let nested) = outer.first else {
             return XCTFail("control: a split inside a split")
@@ -608,7 +608,7 @@ final class NestedSplitFirstSizeTests: XCTestCase {
             let own = try XCTUnwrap(heights.last)
             XCTAssertTrue(heights.allSatisfy { abs($0 - own) <= 1 }, "pane \(pane) saw \(heights)")
         }
-        let own = seen.values.compactMap(\.last).sorted()
-        XCTAssertGreaterThan(own[1] - own[0], 100, "control: the nested split is uneven")
+        let (short, tall) = (try XCTUnwrap(seen[top]?.last), try XCTUnwrap(seen[middle]?.last))
+        XCTAssertGreaterThan(tall - short, 100, "control: the nested split is uneven")
     }
 }

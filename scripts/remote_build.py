@@ -31,6 +31,10 @@ EXCLUDED = (".git", ".lattice", ".etch", "DerivedData", "build", "build-*",
 # Spotlight skips a folder whose name ends in .noindex, so every folder a build writes
 # thousands of files into on the build host carries it.
 NOINDEX = ".noindex"
+# The build host is shared with other workloads. Everything a seat's request starts there runs
+# niced; a release cut keeps normal priority and caps xcodebuild at half the host's cores.
+SEAT_NICE = 10
+RELEASE_JOBS = 12
 # The build host's free-space floor for a new tag lives in atlas_build_slots.py (--tag-floor).
 # This variable replaces the floor for one deliberate build; every use is logged.
 FLOOR_OVERRIDE_ENV = "C11_BUILD_HOST_FLOOR_GIB"
@@ -263,6 +267,7 @@ def snapshot(root, payload, args, held=None):
                 "slug": slug(args.tag), "mode": args.mode, "extra": args.extra,
                 "test_args": test_args, "test_scheme": test_scheme,
                 "host_test_quarantine": host_quarantine,
+                "release_cut": args.release_cut,
                 "release_options": [f"--{k}" for k in ("clean", "wmo", "universal") if getattr(args, k)],
                 "developer_dir": os.environ.get("C11_REMOTE_DEVELOPER_DIR", "/Applications/Xcode-26.3.app/Contents/Developer"),
                 "zig_dir": os.environ.get("C11_REMOTE_ZIG_DIR", "")}
@@ -675,8 +680,11 @@ def remote(payload, locked=False):
         slot_record_path = artifacts / "slot.json"
         slot_env = os.environ.copy()
         slot_env["C11_ATLAS_SLOT_RECORD_PATH"] = str(slot_record_path)
+        # The prefix sits inside admission, so waiting for a slot is unaffected and every process
+        # after it (source preparation, compilers, tests, mutation proofs) inherits the priority.
+        priority = [] if manifest.get("release_cut") else ["nice", "-n", str(SEAT_NICE)]
         try:
-            code = subprocess.call([sys.executable, payload / "atlas_build_slots.py", manifest["slug"],
+            code = subprocess.call([sys.executable, payload / "atlas_build_slots.py", manifest["slug"], *priority,
                                     payload / "with-build-lock.sh", sys.executable,
                                     runner, "--remote-locked", payload], env=slot_env)
         except OSError as error:
@@ -778,6 +786,8 @@ def remote(payload, locked=False):
                 derived = noindex_folder(base / "derived-release")
                 command = [source / "scripts/reloads.sh", "--tag", tag, "--no-launch", "--derived-data", derived,
                            *manifest["release_options"]]
+                if manifest.get("release_cut"):
+                    command += ["--jobs", str(RELEASE_JOBS)]
                 app = derived / "Build/Products/Release" / ("c11 STAGING " + tag + ".app")
         log_path = artifacts / "build.log"
         with log_path.open("w") as log:
@@ -990,6 +1000,9 @@ def main():
     parser.add_argument("--launch", action="store_true", help="launch a returned Debug app with QA fresh")
     for option in ("clean", "wmo", "universal"):
         parser.add_argument("--" + option, action="store_true")
+    parser.add_argument("--release-cut", action="store_true",
+                        help="the release build itself: normal priority with xcodebuild capped at "
+                             f"-jobs {RELEASE_JOBS}, where every other build runs at nice {SEAT_NICE}")
     parser.add_argument("extra", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.extra and args.extra[0] == "--":
@@ -1006,8 +1019,8 @@ def main():
         parser.error("--launch requires --mode debug")
     if args.extra and args.mode != "test":
         parser.error("extra arguments require --mode test")
-    if args.mode != "release" and (args.clean or args.wmo or args.universal):
-        parser.error("--clean/--wmo/--universal require --mode release")
+    if args.mode != "release" and (args.clean or args.wmo or args.universal or args.release_cut):
+        parser.error("--clean/--wmo/--universal/--release-cut require --mode release")
     # Refuse a host-app selector before client() stages or sends anything.
     apply_host_test_policy(args)
     try:

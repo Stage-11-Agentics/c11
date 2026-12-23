@@ -63,7 +63,8 @@ class RoutingTests(unittest.TestCase):
         self.payload = self.base / "payload"
         self.payload.mkdir()
         self.args = argparse.Namespace(tag="fixture", mode="debug", extra=[], clean=False, wmo=False, universal=False,
-                                      launch=False, host="studio", no_host_quarantine=False)
+                                      launch=False, host="studio", no_host_quarantine=False,
+                                      release_cut=False)
 
     def test_worktree_bundles_overlay_bytes_deletion_mode_and_symlink(self):
         self.assertTrue((self.worktree / ".git").read_text().startswith("gitdir:"))
@@ -733,7 +734,7 @@ class RoutingTests(unittest.TestCase):
         load.write_text("0")
         env = {
             "HOME": str(home),
-            "PATH": os.environ["PATH"],
+            "PATH": str(self._recording_nice()) + ":" + os.environ["PATH"],
             "C11_ATLAS_SLOTS_DIR": str(slots),
             "C11_ATLAS_LOAD_FILE": str(load),
             "C11_ATLAS_SLOT_POLL_SECONDS": "0.02",
@@ -770,6 +771,83 @@ class RoutingTests(unittest.TestCase):
         self.assertGreaterEqual(gate["build_seconds"], 0.0)
         self.assertGreaterEqual(gate["slot_wait_seconds"], 0.0)
         self.assertEqual(result["test_seconds"], gate["test_seconds"])
+        # The whole admitted child, tests included, started once under nice -n 10.
+        niced = (self.base / "nice-calls").read_text().splitlines()
+        self.assertEqual(len(niced), 1, niced)
+        self.assertRegex(niced[0], r"^-n 10 \S+/with-build-lock\.sh .*--remote-locked ")
+
+    def _recording_nice(self):
+        """A `nice` for PATH that records its arguments, then really runs the command under them."""
+        folder = self.base / "nice-bin"
+        folder.mkdir()
+        (folder / "nice").write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + str(self.base / "nice-calls") +
+                                     "'\nexec " + shutil.which("nice") + " \"$@\"\n")
+        (folder / "nice").chmod(0o755)
+        return folder
+
+    def test_only_a_release_cut_keeps_normal_priority_and_it_caps_xcodebuild(self):
+        scripts = self.worktree / "scripts"
+        scripts.mkdir()
+        (scripts / "host-test-quarantine.tsv").write_text("")
+        (scripts / "reloads.sh").write_text(
+            "#!/bin/sh\necho \"reloads: $*\"\n"
+            "while [ $# -gt 0 ]; do [ \"$1\" = --derived-data ] && derived=\"$2\"; shift; done\n"
+            "app=\"$derived/Build/Products/Release/c11 STAGING fixture.app\"\n"
+            "mkdir -p \"$app/Contents/MacOS\" && echo binary > \"$app/Contents/MacOS/c11\"\n")
+        (scripts / "reloads.sh").chmod(0o755)
+        fake = self.base / "tools"
+        fake.mkdir()
+        for name, version in (("xcodebuild", "Xcode 26.3"), ("zig", "0.15.2")):
+            (fake / name).write_text("#!/bin/sh\necho '" + version + "'\n")
+            (fake / name).chmod(0o755)
+        home = self.base / "home"
+        home.mkdir()
+        env = {"HOME": str(home), "PATH": str(self._recording_nice()) + ":" + os.environ["PATH"],
+               "C11_ATLAS_SLOTS_DIR": str(self.base / "slots"), "C11_ATLAS_SLOT_POLL_SECONDS": "0.02",
+               "C11_BUILD_LOCK_TIMEOUT": "3"}
+        self.args.mode = "release"
+        for release_cut, niced in ((False, 1), (True, 0)):
+            with self.subTest(release_cut=release_cut):
+                calls = self.base / "nice-calls"
+                calls.write_text("")
+                self.args.release_cut = release_cut
+                payload = Path(tempfile.mkdtemp(dir=self.base))
+                manifest = remote.snapshot(self.worktree, payload, self.args)
+                manifest["zig_dir"] = str(fake)
+                (payload / "identity.json").write_text(json.dumps(manifest))
+                for name in ("atlas_build_slots.py", "with-build-lock.sh"):
+                    shutil.copy2(ROOT / "scripts" / name, payload / name)
+                with patch.dict(os.environ, env):
+                    self.assertEqual(remote.remote(payload), 0)
+                self.assertEqual(len(calls.read_text().splitlines()), niced)
+                artifacts = home / remote.BUILD_DIR / "fixture/artifacts" / manifest["invocation"]
+                log = (artifacts / "build.log").read_text()
+                self.assertEqual(" --jobs 12" in log, release_cut, log)
+
+    def test_reloads_hands_its_jobs_cap_to_xcodebuild(self):
+        root = self.base / "reloads"
+        shutil.copytree(ROOT / "scripts" / "lib", root / "scripts/lib")
+        for name in ("reloads.sh", "with-build-lock.sh"):
+            shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
+        (root / "scripts/assert-ghosttykit.sh").write_text("#!/bin/sh\nexit 0\n")
+        (root / "scripts/assert-ghosttykit.sh").chmod(0o755)
+        fake = self.base / "fake-xcode"
+        fake.mkdir()
+        capture = self.base / "xcodebuild-args"
+        # Exit 29 ends the script at the build step, before it looks for a product.
+        (fake / "xcodebuild").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\nexit 29\n")
+        (fake / "xcodebuild").chmod(0o755)
+        home = self.base / "home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), PATH=str(fake) + ":" + os.environ["PATH"], C11_BUILD_LOCK="0",
+                   CAPTURE=str(capture))
+        for extra in ([], ["--jobs", "12"]):
+            result = subprocess.run([str(root / "scripts/reloads.sh"), "--tag", "fixture", "--no-launch",
+                                     "--derived-data", str(self.base / "derived"), *extra],
+                                    cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 29, result.stdout + result.stderr)
+            args = capture.read_text().splitlines()
+            self.assertEqual(args[args.index("-jobs") + 1] if "-jobs" in args else None, extra[1] if extra else None)
 
     def test_xcresult_zero_executed_tests_is_failure(self):
         bundle = self.base / "Empty.xcresult"

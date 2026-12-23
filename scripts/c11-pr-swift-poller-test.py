@@ -2680,6 +2680,7 @@ class RuntimeIntegrationTests(RuntimeHarness):
         self.assertFalse(any(argument.startswith("-only-testing:") for argument in argv))
         self.assertEqual(argv[argv.index("-parallel-testing-enabled") + 1], "YES")
         self.assertEqual(argv[argv.index("-parallel-testing-worker-count") + 1], "8")
+        self.assertEqual(argv[argv.index("-jobs") + 1], "12")
         command_record = next(item for item in _decisions(self.root)
                               if item.get("decision") == "xcodebuild-command")
         self.assertEqual(command_record["skipped_test_ids"], [

@@ -169,7 +169,8 @@ def gate(root, repo, sha, attempt):
     record(root, "quarantine", sha=sha, rows=rows)
     skips = ["-skip-testing:" + row["test_id"] for row in rows]
     common = ["-project", "GhosttyTabs.xcodeproj", "-configuration", "Debug", "-destination",
-              "platform=macOS", "-derivedDataPath", str(derived), "COMPILER_INDEX_STORE_ENABLE=NO"]
+              "platform=macOS", "-derivedDataPath", str(derived), "-jobs", poller.XCODEBUILD_JOBS,
+              "COMPILER_INDEX_STORE_ENABLE=NO"]
     stages = [("app", [str(repo / "scripts/with-build-lock.sh"), poller.XCODEBUILD,
                        *common, "-scheme", "c11", "build"], None, {})]
     for name, scheme, selectors, overrides in (
@@ -178,6 +179,7 @@ def gate(root, repo, sha, attempt):
     ):
         result = attempt / (name + ".xcresult")
         stages.append((name, [str(repo / "scripts/test-unit-local.sh"), *selectors, *skips,
+                              "-jobs", poller.XCODEBUILD_JOBS,
                               "-resultBundlePath", str(result), "COMPILER_INDEX_STORE_ENABLE=NO"],
                        result, {"C11_TEST_SCHEME": scheme, **overrides}))
     cli = derived / "Build/Products/Debug/c11"

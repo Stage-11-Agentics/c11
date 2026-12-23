@@ -396,7 +396,8 @@ final class OperatorOnlyHoldTests: XCTestCase {
         posix_spawn_file_actions_addopen(&actions, 0, name, O_RDWR, 0)
         posix_spawn_file_actions_adddup2(&actions, 0, 1); posix_spawn_file_actions_adddup2(&actions, 0, 2)
         var shell: pid_t = 0
-        let argv = ["/bin/sh", "-c", "set -m; /bin/sh -c '/bin/sleep 30; :' & wait"].map { strdup($0) } + [nil]
+        let words: [String] = ["/bin/sh", "-c", "set -m; /bin/sh -c '/bin/sleep 30; :' & wait"]
+        let argv: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
         XCTAssertEqual(posix_spawn(&shell, "/bin/sh", &actions, &attributes, argv, nil), 0)
         func child(of pid: pid_t) throws -> pid_t {
@@ -541,7 +542,7 @@ final class OperatorOnlyHoldTests: XCTestCase {
             XCTAssertEqual(OperatorOnlyBrowsers.shared.panels(of: room.owner), [])
 
             let held = try page(room, in: room.workspace)
-            func origin() -> String? { room.workspace.browserPanel(for: held)?.operatorOnly?.origin }
+            @MainActor func origin() -> String? { room.workspace.browserPanel(for: held)?.operatorOnly?.origin }
             for (what, more) in [("a re-point", [:]), ("another address there", ["url": "http://127.0.0.1:9/other?token=x"]),
                                  ("storage", ["local_storage": ["k": "v"], "if_open": true]), ("a close", ["close": true])] as [(String, [String: Any])] {
                 for handle in [nil, other] {

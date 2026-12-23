@@ -133,20 +133,13 @@ is_html_extension() {
     return 1
 }
 
-is_explicit_local_path() {
-    local value="$1"
-    case "$value" in
-        /*|./*|../*|~|~/*)
-            return 0
-            ;;
-    esac
-    return 1
-}
-
+# True for a file URL naming an HTML file that exists. Anything else keeps the
+# system open's own handling, its "does not exist" error included.
 file_url_points_to_html() {
     local value="$1"
     if [[ -n "$PYTHON3_BIN" ]]; then
         "$PYTHON3_BIN" - "$value" <<'PY' >/dev/null 2>&1
+import os
 import sys
 from urllib.parse import unquote, urlsplit
 
@@ -157,7 +150,7 @@ if not value:
 parts = urlsplit(value)
 path = unquote(parts.path or "")
 lower = path.lower()
-if lower.endswith(".html") or lower.endswith(".htm"):
+if (lower.endswith(".html") or lower.endswith(".htm")) and os.path.isfile(path):
     raise SystemExit(0)
 raise SystemExit(1)
 PY
@@ -185,7 +178,10 @@ PY
         return 1
     fi
 
-    is_html_extension "$path_part"
+    # Percent-decode; a literal backslash is kept from printf's %b.
+    path_part="${path_part//\\/\\\\}"
+    path_part="$(printf '%b' "${path_part//%/\\x}")"
+    is_html_extension "$path_part" && [[ -f "$path_part" ]]
 }
 
 path_to_file_url_without_python() {
@@ -222,10 +218,11 @@ path_to_file_url_without_python() {
         fi
     fi
 
+    # Bytes, not characters: the length is taken under the C locale too.
+    local LC_ALL=C
     local encoded=""
     local length=${#absolute}
-    local index char hex
-    local LC_ALL=C
+    local index char hex code
     for ((index = 0; index < length; index++)); do
         char="${absolute:index:1}"
         case "$char" in
@@ -233,7 +230,9 @@ path_to_file_url_without_python() {
                 encoded+="$char"
                 ;;
             *)
-                printf -v hex '%02X' "'$char"
+                # bash 3.2 reads a byte above 0x7F as a negative number.
+                printf -v code '%d' "'$char"
+                printf -v hex '%02X' "$((code & 255))"
                 encoded+="%$hex"
                 ;;
         esac
@@ -404,7 +403,8 @@ for arg in "$@"; do
             elif has_uri_scheme "$arg"; then
                 passthrough_args+=("$arg")
             elif is_html_extension "$arg"; then
-                if is_explicit_local_path "$arg" || [[ -e "$arg" ]]; then
+                # A missing file or a folder named *.html is the system open's to handle.
+                if [[ -f "$arg" ]]; then
                     if local_file_url="$(path_to_file_url "$arg")"; then
                         c11_targets+=("$local_file_url")
                     else
@@ -460,7 +460,20 @@ for url in "${c11_targets[@]}"; do
         failed_urls+=("$url")
         continue
     fi
-    C11_RESPECT_EXTERNAL_OPEN_RULES=1 "$C11_CLI" browser open "$url" 2>/dev/null || failed_urls+=("$url")
+    # `open` prints nothing on success, so c11's receipt is kept off stdout.
+    if ! receipt="$(C11_RESPECT_EXTERNAL_OPEN_RULES=1 "$C11_CLI" browser open "$url" 2>/dev/null)"; then
+        failed_urls+=("$url")
+        continue
+    fi
+    case "$receipt" in
+        *"(insecure-http navigation to "*)
+            # c11 blocked a plain-HTTP page with no window to ask in: nothing loaded.
+            failed_urls+=("$url")
+            ;;
+        *"(insecure-http prompt pending "*)
+            printf 'open: %s\n' "$receipt" >&2
+            ;;
+    esac
 done
 
 # Fall back to system open for unmatched args and URLs that failed.

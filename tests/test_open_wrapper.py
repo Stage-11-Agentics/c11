@@ -43,9 +43,12 @@ def run_wrapper(
     external_patterns: str | None = None,
     fail_urls: list[str] | None = None,
     local_files: list[str] | None = None,
+    file_url_for: str | None = None,
     python_bin: str | None = None,
     env_prefix: str | None = "C11",
     cli_name: str | None = "c11",
+    receipt: str = "OK panel=panel:1 area=area:1 placement=split_right",
+    stdout_log: list[str] | None = None,
 ) -> tuple[list[str], list[str], int, str]:
     with tempfile.TemporaryDirectory(prefix="c11-open-wrapper-test-") as td:
         tmp = Path(td)
@@ -130,6 +133,7 @@ if [[ -n "${FAKE_C11_FAIL_URLS:-}" ]]; then
     fi
   done
 fi
+printf '%s\\n' "$FAKE_C11_RECEIPT"
 exit 0
 """,
             )
@@ -139,6 +143,9 @@ exit 0
                 target = tmp / relative_path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("<!doctype html><title>fixture</title>", encoding="utf-8")
+
+        if file_url_for is not None:
+            args = [*args, (tmp.resolve() / file_url_for).as_uri()]
 
         env = os.environ.copy()
         for prefix in ("C11", "CMUX"):
@@ -160,6 +167,7 @@ exit 0
         ]
         env["FAKE_OPEN_LOG"] = str(open_log)
         env["FAKE_C11_LOG"] = str(c11_log)
+        env["FAKE_C11_RECEIPT"] = receipt
         if python_bin is not None:
             env["C11_OPEN_WRAPPER_PYTHON3"] = python_bin
 
@@ -197,6 +205,8 @@ exit 0
             check=False,
         )
 
+        if stdout_log is not None:
+            stdout_log.append(result.stdout)
         return read_log(open_log), read_log(c11_log), result.returncode, result.stderr.strip()
 
 
@@ -444,40 +454,44 @@ def test_local_html_file_routes_to_c11(failures: list[str]) -> None:
 
 
 def test_file_url_html_routes_to_c11(failures: list[str]) -> None:
-    url = "file:///tmp/c11-open-wrapper-fixture.html"
+    filename = "fixtures/file url 100% é.html"
     open_log, c11_log, code, stderr = run_wrapper(
-        args=[url],
+        args=[],
         intercept_setting="1",
         whitelist="",
+        local_files=[filename],
+        file_url_for=filename,
     )
     expect(code == 0, f"file url html: wrapper exited {code}: {stderr}", failures)
     expect(open_log == [], f"file url html: system open should not be called, got {open_log}", failures)
-    expect(c11_log == [f"browser open {url}"], f"file url html: unexpected c11 log {c11_log}", failures)
+    expect(
+        len(c11_log) == 1 and c11_log[0].endswith("/fixtures/file%20url%20100%25%20%C3%A9.html"),
+        f"file url html: unexpected c11 log {c11_log}",
+        failures,
+    )
 
 
 def test_file_url_html_routes_to_c11_without_python_binary(failures: list[str]) -> None:
-    url = "file:///tmp/c11-open-wrapper-fixture.html"
+    filename = "fixtures/file url 100% é.html"
     open_log, c11_log, code, stderr = run_wrapper(
-        args=[url],
+        args=[],
         intercept_setting="1",
         whitelist="",
+        local_files=[filename],
+        file_url_for=filename,
         python_bin="/definitely/missing/python3",
     )
     expect(code == 0, f"file url html no-python fallback: wrapper exited {code}: {stderr}", failures)
+    expect(open_log == [], f"file url html no-python fallback: system open should not be called, got {open_log}", failures)
     expect(
-        open_log == [],
-        f"file url html no-python fallback: system open should not be called, got {open_log}",
-        failures,
-    )
-    expect(
-        c11_log == [f"browser open {url}"],
+        len(c11_log) == 1 and c11_log[0].endswith("/fixtures/file%20url%20100%25%20%C3%A9.html"),
         f"file url html no-python fallback: unexpected c11 log {c11_log}",
         failures,
     )
 
 
 def test_local_html_file_routes_to_c11_without_python_binary(failures: list[str]) -> None:
-    filename = "fixtures/no python fallback.html"
+    filename = "fixtures/no python é.html"
     open_log, c11_log, code, stderr = run_wrapper(
         args=[filename],
         intercept_setting="1",
@@ -499,7 +513,7 @@ def test_local_html_file_routes_to_c11_without_python_binary(failures: list[str]
             failures,
         )
         expect(
-            "no%20python%20fallback.html" in c11_log[0],
+            "no%20python%20%C3%A9.html" in c11_log[0],
             f"local html no-python fallback: expected URL-encoded filename, got {c11_log[0]}",
             failures,
         )
@@ -632,6 +646,51 @@ def test_missing_cli_passthrough(failures: list[str]) -> None:
     expect(open_log == [url], f"missing cli: expected system open [{url}], got {open_log}", failures)
 
 
+def test_missing_html_and_folders_passthrough(failures: list[str]) -> None:
+    for python_bin in (None, "/definitely/missing/python3"):
+        for arg in ("./typo.html", "/nonexistent/typo.html", "file:///nonexistent/typo.html", "folder.html"):
+            open_log, c11_log, _, _ = run_wrapper(
+                args=[arg],
+                intercept_setting="1",
+                whitelist="",
+                local_files=["folder.html/inside.txt"],
+                python_bin=python_bin,
+            )
+            expect(c11_log == [], f"missing html {arg}: c11 should not be called, got {c11_log}", failures)
+            expect(open_log == [arg], f"missing html {arg}: expected system open, got {open_log}", failures)
+
+
+def test_mixed_file_and_url_split(failures: list[str]) -> None:
+    url = "https://example.com"
+    open_log, c11_log, code, stderr = run_wrapper(
+        args=["notes.txt", url], intercept_setting="1", whitelist="", local_files=["notes.txt"]
+    )
+    expect(code == 0, f"mixed: wrapper exited {code}: {stderr}", failures)
+    expect(c11_log == [f"browser open {url}"], f"mixed: unexpected c11 log {c11_log}", failures)
+    expect(open_log == ["notes.txt"], f"mixed: expected system open of the file only, got {open_log}", failures)
+
+
+def test_receipt_stays_off_stdout(failures: list[str]) -> None:
+    stdout_log: list[str] = []
+    _, _, _, stderr = run_wrapper(
+        args=["https://example.com"], intercept_setting="1", whitelist="", stdout_log=stdout_log
+    )
+    expect(stdout_log == [""] and stderr == "", f"receipt: got stdout {stdout_log}, stderr {stderr!r}", failures)
+
+
+def test_plain_http_receipts(failures: list[str]) -> None:
+    url = "http://intranet.test"
+    base = "OK panel=panel:1 area=area:1 placement=split_right"
+    pending = f"{base} (insecure-http prompt pending for intranet.test; a human must answer it, or retry with --allow-insecure-http)"
+    open_log, _, code, stderr = run_wrapper(args=[url], intercept_setting="1", whitelist="", receipt=pending)
+    expect(code == 0 and open_log == [], f"http prompt: exit {code}, system open {open_log}", failures)
+    expect("prompt pending for intranet.test" in stderr, f"http prompt: not reported, stderr {stderr!r}", failures)
+
+    blocked = f"{base} (insecure-http navigation to intranet.test was blocked: no window available to prompt; retry with --allow-insecure-http)"
+    open_log, _, _, _ = run_wrapper(args=[url], intercept_setting="1", whitelist="", receipt=blocked)
+    expect(open_log == [url], f"http blocked: expected system open [{url}], got {open_log}", failures)
+
+
 def test_explicit_flag_passthrough(failures: list[str]) -> None:
     args = ["-a", "Safari", "https://example.com"]
     open_log, c11_log, code, stderr = run_wrapper(args=args, intercept_setting="1", whitelist="")
@@ -647,6 +706,10 @@ def main() -> int:
     test_outside_c11_passthrough(failures)
     test_missing_cli_passthrough(failures)
     test_explicit_flag_passthrough(failures)
+    test_missing_html_and_folders_passthrough(failures)
+    test_mixed_file_and_url_split(failures)
+    test_receipt_stays_off_stdout(failures)
+    test_plain_http_receipts(failures)
     test_toggle_disabled_passthrough(failures)
     test_toggle_disabled_case_insensitive_passthrough(failures)
     test_whitelist_miss_passthrough(failures)

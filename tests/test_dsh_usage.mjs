@@ -66,6 +66,14 @@ function read(root, ...args) {
   }
 }
 const tests = {
+  // tests/test_cli_activity_analysis.py feeds this same output to `c11 usage` in place of a node.
+  'prints exactly the rows c11 usage is tested with'() {
+    const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/dsh-usage')
+    const root = path.join(fixture, 'sessions')
+    read(root)
+    const run = spawnSync(process.execPath, [reader, '--root', root], { encoding: 'utf8', timeout: 20_000 })
+    assert.equal(run.stdout, fs.readFileSync(path.join(fixture, 'reader-output.ndjson'), 'utf8'))
+  },
   'counts messages, failed attempts and compaction once each, in dsh\'s disjoint counts'() {
     const root = newRoot()
     const rows = log([

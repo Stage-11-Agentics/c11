@@ -5073,6 +5073,9 @@ final class TerminalSurface: Identifiable, ObservableObject {
 #endif
     }
 
+    /// hc is told of the new grid once it settles.
+    @MainActor func gridMayHaveChanged() { hcNativeBridge?.rendering.surfaceSizeChanged() }
+
     @discardableResult
     func updateSize(
         width: CGFloat,
@@ -6360,6 +6363,10 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     private var lastScrollEventTime: CFTimeInterval = 0
     private var visibleInUI: Bool = true
     private var pendingSurfaceSize: CGSize?
+#if DEBUG
+    /// Every size asked for since a test set this to an empty list. Nil, and free, otherwise.
+    var debugSurfaceSizeRequests: [CGSize]?
+#endif
     private var deferredSurfaceSizeRetryQueued = false
     private var lastDrawableSize: CGSize = .zero
     private var isFindEscapeSuppressionArmed = false
@@ -6727,6 +6734,9 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     private func updateSurfaceSize(size: CGSize? = nil) -> Bool {
         guard let terminalSurface = terminalSurface else { return false }
         let size = resolvedSurfaceSize(preferred: size)
+#if DEBUG
+        debugSurfaceSizeRequests?.append(size)
+#endif
         guard size.width > 0 && size.height > 0 else {
 #if DEBUG
             let signature = "nonPositive-\(Int(size.width))x\(Int(size.height))"
@@ -9868,6 +9878,8 @@ final class GhosttySurfaceScrollView: NSView {
             queue: .main
         ) { [weak self] _ in
             self?.synchronizeScrollView()
+            // A zoom changes the grid and leaves the pixel size alone, so nothing else says so.
+            MainActor.assumeIsolated { self?.surfaceView.terminalSurface?.gridMayHaveChanged() }
         })
     }
 
@@ -9943,7 +9955,7 @@ final class GhosttySurfaceScrollView: NSView {
 #if DEBUG
         logLayoutDuringActiveDrag(targetSize: targetSize)
 #endif
-        let targetSurfaceFrame = CGRect(origin: surfaceView.frame.origin, size: targetSize)
+        let targetSurfaceFrame = CGRect(origin: surfaceView.frame.origin, size: terminalSize())
         _ = setFrameIfNeeded(surfaceView, to: targetSurfaceFrame)
         let targetDocumentFrame = CGRect(
             origin: documentView.frame.origin,
@@ -9989,7 +10001,7 @@ final class GhosttySurfaceScrollView: NSView {
         synchronizeScrollView()
         synchronizeSurfaceView()
         let didCoreSurfaceChange = synchronizeCoreSurface()
-        return !sizeApproximatelyEqual(previousSurfaceSize, targetSize) || didCoreSurfaceChange
+        return !sizeApproximatelyEqual(previousSurfaceSize, targetSurfaceFrame.size) || didCoreSurfaceChange
     }
 
     private func flagBannerFrame() -> CGRect {
@@ -11977,26 +11989,30 @@ final class GhosttySurfaceScrollView: NSView {
         surfaceView.frame.origin = visibleRect.origin
     }
 
-    /// Match upstream Ghostty behavior: use content area width (excluding non-content
-    /// regions such as scrollbar space) when telling libghostty the terminal size.
+    /// The one size this terminal has: the scroll view's area without the gutter an always-visible
+    /// (`.legacy`) scroller takes. macOS can switch a scroll view to that style at any time, whatever
+    /// style it was made with. Overlay scrollers take no gutter, so there it is the whole area.
+    ///
+    /// The surface view's frame and the size pushed to libghostty both come from here. The surface
+    /// view also pushes its own bounds when it lays out, so if the two differ, every layout pass
+    /// sends the terminal through a size it does not have (C11-762). It is worked out from the bounds
+    /// because `contentSize` can lag until the scroll view's own layout pass.
+    private func terminalSize() -> CGSize {
+        NSScrollView.contentSize(
+            forFrameSize: scrollView.bounds.size,
+            horizontalScrollerClass: nil,
+            verticalScrollerClass: NSScroller.self,
+            borderType: .noBorder,
+            controlSize: .regular,
+            scrollerStyle: scrollView.scrollerStyle
+        )
+    }
+
     @discardableResult
     private func synchronizeCoreSurface() -> Bool {
-        // Reserving extra overlay-scroller gutter here causes AppKit and libghostty to fight
-        // over terminal columns during split churn. The width can flap by one scrollbar gutter,
-        // which redraws the shell prompt multiple times on Cmd+D. Favor stable columns.
-        var width = max(0, scrollView.contentSize.width)
-        // When the system uses legacy (always-visible) scrollers, the vertical scrollbar
-        // takes up physical column space not reflected in contentSize because the scroll view
-        // was initialized with .overlay style. Subtract the scroller gutter only in that case
-        // to prevent text from extending under the scrollbar. Do NOT apply in .overlay mode —
-        // that is the prior deliberate decision that prevents the column-flap on split churn.
-        if scrollView.scrollerStyle == .legacy {
-            let gutterWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
-            width = max(0, width - gutterWidth)
-        }
-        let height = surfaceView.frame.height
-        guard width > 0, height > 0 else { return false }
-        return surfaceView.pushTargetSurfaceSize(CGSize(width: width, height: height))
+        let size = CGSize(width: terminalSize().width, height: surfaceView.frame.height)
+        guard size.width > 0, size.height > 0 else { return false }
+        return surfaceView.pushTargetSurfaceSize(size)
     }
 
     private func updateNotificationRingPath() {

@@ -471,3 +471,69 @@ final class HCLiveCompositionRenderingTests: XCTestCase {
         XCTAssertFalse(composition.makeInputEncoder(surface) is HCUnavailableInputEncoder)
     }
 }
+
+/// A terminal has one size. macOS can switch its scroll view to always-visible scrollers, and the
+/// layout pass and the surface view's own layout then disagreed about the gutter: every pass sent
+/// the terminal through a narrower size and back, and a prompt was cleared on the way (C11-762).
+@MainActor
+final class TerminalLayoutSizeTests: XCTestCase {
+    private func sizesAsked(_ style: NSScroller.Style) throws -> (asked: [CGSize], content: CGSize, bounds: CGSize) {
+        let surface = TerminalSurface(workspaceId: UUID(), context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
+                                      configTemplate: nil, workingDirectory: nil)
+        let hosted = surface.hostedView
+        let scroll = try XCTUnwrap(hosted.subviews.compactMap { $0 as? NSScrollView }.first)
+        let view = try XCTUnwrap(scroll.documentView?.subviews.compactMap { $0 as? GhosttyNSView }.first)
+        XCTAssertTrue(view.terminalSurface === surface, "control: the view belongs to the terminal")
+        scroll.scrollerStyle = style
+        view.debugSurfaceSizeRequests = []
+        hosted.frame = CGRect(x: 0, y: 0, width: 920, height: 123)
+        for _ in 0..<3 {
+            hosted.reconcileGeometryNow()
+            view.needsLayout = true
+            view.layoutSubtreeIfNeeded()
+        }
+        return (try XCTUnwrap(view.debugSurfaceSizeRequests), scroll.contentSize, hosted.bounds.size)
+    }
+
+    func testALayoutPassAsksForOneSizeUnderAlwaysVisibleScrollers() throws {
+        let (asked, content, bounds) = try sizesAsked(.legacy)
+        XCTAssertGreaterThan(asked.count, 3, "control: both the pass and the view's own layout asked")
+        XCTAssertEqual(Set(asked.map(\.width)), [content.width], "text ends where the scroller begins")
+        XCTAssertLessThan(content.width, bounds.width, "control: this scroller takes a gutter")
+        XCTAssertEqual(Set(asked.map(\.height)), [bounds.height])
+    }
+
+    /// A zoom leaves the pixel size alone. Ghostty clears the prompt for the new grid, so a program that
+    /// is not told of it never draws the prompt again.
+    func testAZoomReportsItsNewGrid() throws {
+        struct Rendering: HCRenderingAdapter {
+            let reported: @MainActor () -> Void
+            @MainActor func surfaceSizeChanged() { reported() }
+            @MainActor func wrapNewTerminalArgv(_ argv: [String]) -> [String] { argv }
+            func noteRawInput(_ ptr: UnsafeRawPointer, _ len: Int) {}
+            func noteOutput(_ chunk: HCOutputChunk) {}
+            func didParse(_ chunk: HCOutputChunk) {}
+            func claimInBandGrid(columns: UInt16, rows: UInt16) -> Bool { true }
+            @MainActor func displayStateForAttach(attachmentGeneration: UInt64, focused: Bool) -> HCDisplayState? { nil }
+            @MainActor func attached(_ attachment: any HCAttachment) {}
+            @MainActor func detached() {}
+            @MainActor func focusChanged(_ focused: Bool) {}
+            func screenCurrent(after revision: HCDisplayRevision) async -> HCScreenReceipt? { nil }
+        }
+        let surface = TerminalSurface(workspaceId: UUID(), context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
+                                      configTemplate: nil, workingDirectory: nil)
+        let scroll = try XCTUnwrap(surface.hostedView.subviews.compactMap { $0 as? NSScrollView }.first)
+        let view = try XCTUnwrap(scroll.documentView?.subviews.compactMap { $0 as? GhosttyNSView }.first)
+        var reports = 0
+        surface.installNativeBridgeForTesting(HCNativeBridge(panelID: UUID(), rendering: Rendering { reports += 1 },
+                                                             encoder: HCUnavailableInputEncoder(), report: { _ in }))
+        NotificationCenter.default.post(name: .ghosttyDidUpdateCellSize, object: view)
+        XCTAssertEqual(reports, 1)
+    }
+
+    func testAnOverlayScrollerTakesNoWidth() throws {
+        let (asked, _, bounds) = try sizesAsked(.overlay)
+        XCTAssertGreaterThan(asked.count, 3)
+        XCTAssertEqual(Set(asked.map(\.width)), [bounds.width])
+    }
+}

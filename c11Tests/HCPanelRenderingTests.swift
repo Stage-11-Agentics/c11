@@ -590,9 +590,9 @@ final class NestedSplitFirstSizeTests: XCTestCase {
     }
 
     /// Three splits, each inside the one before it: the second in its first half, the third in its second.
-    private func check(ratios: [CGFloat], file: StaticString = #filePath, line: UInt = #line) throws {
+    private func check(ratios: [CGFloat], minimumPaneHeight: CGFloat = 100, file: StaticString = #filePath, line: UInt = #line) throws {
         let controller = BonsplitController(configuration: BonsplitConfiguration(
-            appearance: .init(enableAnimations: false)))
+            appearance: .init(minimumPaneHeight: minimumPaneHeight, enableAnimations: false)))
         _ = controller.createTab(title: "a")
         let a = try XCTUnwrap(controller.focusedPaneId)
         _ = try XCTUnwrap(controller.splitPane(a, orientation: .vertical, withTab: Tab(title: "d")))
@@ -624,5 +624,11 @@ final class NestedSplitFirstSizeTests: XCTestCase {
     /// Too close to the middle for bonsplit's 1% tolerance to correct, and still a row of text.
     func testADividerJustOffTheMiddleIsPlacedOnce() throws {
         try check(ratios: [0.509, 0.491, 0.509])
+    }
+
+    /// The outer divider is held at the smallest pane, not at its ratio. Placing it there lays out the
+    /// splits inside it while bonsplit's re-entrancy guard is up.
+    func testSplitsInsideOneHeldAtItsMinimumArePlacedOnce() throws {
+        try check(ratios: [0.9, 0.3, 0.35], minimumPaneHeight: 250)
     }
 }

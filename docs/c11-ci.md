@@ -62,9 +62,10 @@ The build host runs other workloads beside c11's, so every c11 compile there eit
 | `c11/pr-swift` (`scripts/c11-pr-swift-poller.py`) | normal | `-jobs 12` |
 | `c11/main-atlas` (`scripts/c11-main-backstop.py`): app, logic and host stages | normal | `-jobs 12` |
 | Host-app lane (`scripts/c11-host-tests.py`), and the DeepSeek Harness lane, which builds through it | normal | `-jobs 12` |
+| Perf lane (`scripts/c11-perf-lane.py`), never niced because that would skew its benchmarks | normal | `-jobs 12` |
 | The release build (`scripts/release-local.sh`, through `remote-build.sh --release-cut`) | normal | `-jobs 12` |
 
-`-jobs` limits concurrent build operations, not test workers. The poller, the backstop and the host-app lane run installed copies of their scripts, so a change to a cap reaches each only through its own update procedure; `remote-build.sh` ships its requester's copy.
+`-jobs` limits concurrent build operations. It does not limit test workers, nor the code-generation threads inside one whole-module Swift compile (`-num-threads` stays at the core count), so the release build, the only whole-module one, can still pass 12 cores while it compiles its largest module. The poller, the backstop, the host-app lane and the perf lane run installed copies of their scripts, so a change to a cap reaches each only through its own update procedure; `remote-build.sh` ships its requester's copy.
 
 ## Release heads
 

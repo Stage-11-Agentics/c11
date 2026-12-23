@@ -21,6 +21,9 @@ REPO_URL = "https://github.com/Stage-11-Agentics/c11.git"
 SLOT_RUNNER = Path.home() / "c11-poller" / "bin" / "atlas_build_slots.py"
 DEVELOPER_DIR = "/Applications/Xcode-26.3.app/Contents/Developer"
 TIMEOUT_S = 1800
+# Half the build host's 24 cores, at normal priority: nice would skew the benchmarks. Each record
+# carries it, so a step in the series where it changes reads as the cap, not a regression.
+XCODEBUILD_JOBS = 12
 MAX_FAILED_ATTEMPTS_PER_HEAD = 3
 ARTIFACT_RETENTION_S = 30 * 24 * 60 * 60
 ACQUIRED_SLOT = re.compile(r"\[atlas-slots\] acquired slot=([0-9]+)\b")
@@ -341,6 +344,7 @@ def run_once(root: Path, ref: str, force: bool = False) -> int:
             "-derivedDataPath", str(derived),
             "-clonedSourcePackagesDirPath", str(source_packages),
             "-resultBundlePath", str(result_bundle),
+            "-jobs", str(XCODEBUILD_JOBS),
             "-parallel-testing-enabled", "NO",
             "-test-timeouts-enabled", "YES",
             "-default-test-execution-time-allowance", "60",
@@ -398,6 +402,7 @@ def run_once(root: Path, ref: str, force: bool = False) -> int:
                 "slot_wait_seconds": slot_wait_seconds,
                 "slot": slot,
                 "load_average": load,
+                "xcodebuild_jobs": XCODEBUILD_JOBS,
                 "log": str(log_path),
                 "result_bundle": str(result_bundle) if result_bundle.exists() else None,
             }

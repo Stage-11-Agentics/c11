@@ -80,8 +80,11 @@ private extension Workspace {
 
 @MainActor
 extension NSApplication {
+    /// The bare test runner loads no terminal configuration to read this from.
+    static var appleScriptEnabledForTesting: Bool?
+
     var isAppleScriptEnabled: Bool {
-        GhosttyApp.shared.appleScriptAutomationEnabled()
+        Self.appleScriptEnabledForTesting ?? GhosttyApp.shared.appleScriptAutomationEnabled()
     }
 
     @discardableResult

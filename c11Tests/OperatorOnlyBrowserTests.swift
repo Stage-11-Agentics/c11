@@ -510,7 +510,7 @@ final class OperatorOnlyHoldTests: XCTestCase {
             let held = try page(room, in: away)
             XCTAssertTrue(OperatorOnlyBrowsers.shared.admits(owner: room.owner, hold: hold(mine, me)))
             let area = try XCTUnwrap(away.bonsplitController.allPaneIds.first)
-            let beside = try XCTUnwrap(away.newBrowserSurface(inPane: area, focus: false)).id
+            let beside = try XCTUnwrap(away.newBrowserSurface(inPane: area, focus: false, insertAtEnd: true)).id
             let place = ["workspace_id": away.id.uuidString]
             for (method, params) in [("workspace.close", place),
                                      ("panel.action", ["action": "close_left", "panel_id": beside.uuidString].merging(place) { a, _ in a }),
@@ -554,7 +554,8 @@ final class OperatorOnlyHoldTests: XCTestCase {
             XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, OperatorOnlyHold.errorCode, "\(answer)")
             XCTAssertEqual(room.controller.processCommandUsingSocketExecutionPolicy("close_window \(windowID.uuidString)"),
                            "ERROR: " + OperatorOnlyHold.refusalMessage)
-            XCTAssertTrue(NSApp.isAppleScriptEnabled)
+            NSApplication.appleScriptEnabledForTesting = true
+            defer { NSApplication.appleScriptEnabledForTesting = nil }
             for close in [ScriptWindow(windowId: windowID).handleCloseWindow, ScriptWorkspace(windowId: windowID, tabId: away.id).handleCloseTab] {
                 let command = NSScriptCommand()
                 _ = close(command)

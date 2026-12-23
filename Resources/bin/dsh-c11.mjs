@@ -200,7 +200,7 @@ function makeReporter(sessionID) {
     if (on) spawnSync(cli, ['--socket', socket, ...args], { env: childEnv, input: stdin, stdio: ['pipe', 'ignore', 'ignore'], timeout: 2000 })
   }
   return {
-    run, call, leave, event, panel, relay,
+    run, call, leave, event, panel, relay, on,
     journal: (kind, nativeEvent, extra = {}) => run(['agent-event', 'append', '--stdin'], event(kind, nativeEvent, extra)),
     // The relay refuses these three; there the terminal's own status says when a turn ends.
     activity: value => { if (!relay) run(['agent-hook', value]) },
@@ -373,7 +373,7 @@ function makeConsole({ onSubmit, onInterrupt, guard }) {
 // typed doorbell that follows is the only one. The mail itself never comes this way; the agent reads
 // it with `c11 mailbox recv --ack`. When it is unclear what happened the answer is no: a second
 // invitation finds an empty inbox, while one too few would leave mail unread.
-function nativeMail({ ctx, guard, panel, sessionID, idle, open, prompt }) {
+function nativeMail({ ctx, guard, panel, sessionID, idle, open, prompt, reconnected }) {
   const env = process.env
   const socketPath = env.C11_SOCKET_PATH || env.CMUX_SOCKET_PATH
   let current = null, unsubscribe = null, stopped = false
@@ -418,7 +418,9 @@ function nativeMail({ ctx, guard, panel, sessionID, idle, open, prompt }) {
       if (Number(env.C11_AGENT_INTERACTIVE_PID) !== process.pid) return
       const { subscribeNativeMailbox } = await import('./mailbox-native.mjs').catch(() => ({}))
       if (stopped || unsubscribe || !subscribeNativeMailbox) return
+      let connected = false
       unsubscribe = subscribeNativeMailbox({
+        onRegistered: () => { if (connected) reconnected(); connected = true },
         socketPath, panelID: panel, agentPID: process.pid, sessionID: sessionID(), route: 'dsh_plugin', canQueue: false, deliver,
       })
     },
@@ -443,12 +445,24 @@ const signInToken = () => {
 // ---- the web page in a panel of its own ----
 // c11 owns that panel: one per agent panel, closed with it, and no agent can read or drive it.
 // Here it is opened on request, given each new server's address, and closed when dsh stops.
-// Every call carries the handle. c11 then refuses these calls to everyone else in this terminal while
-// this process lives, from the first one, which is made before the agent gets its first prompt.
+// Every call carries the handle. While this process lives, c11 refuses these calls to everyone else in
+// this terminal. It is told the handle when the plugin starts; the agent's first prompt waits for that,
+// for 2 s at most.
 const SELECTED_SESSION = 'dsh.sessions.current' // where dsh's page keeps the session it shows
 function makeWebPanel({ c11, say, guard }) {
   const web = state.web
-  web.held ??= new Promise(resolve => { web.answered = resolve })
+  web.held ??= new Promise(resolve => { web.take = resolve })
+  // Hands c11 the handle, page or no page, until c11 has it: while nobody holds this panel's page, a
+  // command the agent runs could take it, and this plugin would be refused for as long as dsh lives.
+  const hold = guard((attempt = 0) => {
+    if (c11.relay || !c11.on) { web.take(); return }
+    clearTimeout(web.retry)
+    web.tail = web.tail.then(async () => {
+      const { error } = await c11.call(['--json', 'browser', 'open', '--operator-only', '--hold', '--handle-stdin'], web.handle, () => {})
+      if (!error) web.take()
+      else if (!state.disposed) web.retry = setTimeout(() => hold(attempt + 1), Math.min(60000, 1000 * 2 ** attempt)).unref()
+    }).catch(() => {})
+  })
   // `onlyIfOpen`: this server's address for a panel that is already there; it never opens one.
   const show = guard((onlyIfOpen = false, attempt = 0) => {
     if (c11.relay) { // c11 forwards no port from another machine
@@ -468,7 +482,6 @@ function makeWebPanel({ c11, say, guard }) {
         ...(onlyIfOpen ? ['--if-open'] : []),
       ], `${url}\n${web.handle}\n`, child => { web.call = child; web.mayBeOpen = true })
       web.call = null
-      web.answered()
       if (error) {
         // c11 may still be starting; a panel left on the old address would only show an error.
         if (onlyIfOpen && attempt < 5) setTimeout(() => show(true, attempt + 1), 2000).unref()
@@ -493,9 +506,8 @@ function makeWebPanel({ c11, say, guard }) {
     } catch { /* the agent panel's close still takes it */ }
   })
   web.watched = true
-  // c11 has answered once. A c11 that does not is not waited for.
-  const held = () => c11.relay ? undefined : Promise.race([web.held, new Promise(resolve => { setTimeout(resolve, 2000).unref() })])
-  return { show, held }
+  const held = () => Promise.race([web.held, new Promise(resolve => { setTimeout(resolve, 2000).unref() })])
+  return { show, hold, held }
 }
 
 export function apply(ctx) {
@@ -531,6 +543,7 @@ function start(ctx) {
 
   const c11 = makeReporter(() => state.sessionId)
   const web = makeWebPanel({ c11, say, guard })
+  web.hold()
   let running = false, lastInterrupt = 0, cancelledAt = 0
   let model = null, pushed = false, interrupted = false
   const ownRequests = new Set()
@@ -547,6 +560,9 @@ function start(ctx) {
       process.kill(process.pid, 'SIGTERM')
     })
     for (const stream of [process.stdin, process.stdout]) stream.on('error', () => {})
+    // Without a listener this signal opens Node's debugger to every program on this machine, and with it
+    // the sign-in token and the page's handle.
+    if (!process.listenerCount('SIGUSR1')) process.on('SIGUSR1', () => {})
   }
 
   // ---- submitting ----
@@ -810,6 +826,7 @@ function start(ctx) {
   }, { global: true, prepend: true })
 
   const mail = nativeMail({
+    reconnected: () => web.hold(), // a c11 that started again may have lost it
     ctx, guard, panel: c11.panel, sessionID: () => state.sessionId, open: () => reopen(state.sessionId), prompt,
     idle: () => ready && !running && !sending && !state.waiting.length && !waits.size && !stopped,
   })

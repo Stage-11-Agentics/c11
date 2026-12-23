@@ -410,8 +410,12 @@ extension TerminalController {
         guard let windowId = v2UUID(params, "window_id") else {
             return .err(code: "invalid_params", message: "Missing or invalid window_id", data: nil)
         }
-        if let refusal = v2MainSync({ heldPageRefusal(closingWindow: windowId) }) { return refusal }
-        let result = v2MainSync { AppDelegate.shared?.closeMainWindow(windowId: windowId) ?? .notFound }
+        var refusal: V2CallResult?
+        let result = v2MainSync {
+            refusal = heldPageRefusal(closingWindow: windowId)
+            return refusal == nil ? AppDelegate.shared?.closeMainWindow(windowId: windowId) ?? .notFound : .invalidState
+        }
+        if let refusal { return refusal }
         switch result {
         case .closed:
             return .ok([

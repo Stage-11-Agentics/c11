@@ -1438,6 +1438,7 @@ extension TerminalController {
                 guard OperatorOnlyBrowsers.shared.admits(owner: caller, hold: hold) else {
                     return .err(code: OperatorOnlyHold.errorCode, message: OperatorOnlyHold.refusalMessage, data: nil)
                 }
+                if self.v2Bool(params, "hold_only") == true { return .ok(["opened": "none"]) }
                 if self.v2Bool(params, "close") == true {
                     OperatorOnlyBrowsers.shared.panels(of: caller).forEach(OperatorOnlyBrowsers.close)
                     return .ok(["opened": "none"])

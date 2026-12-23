@@ -312,12 +312,13 @@ extension CMUXCLI {
             let (argsAfterIfOpen, ifOpen) = parseFlag(argsAfterStdin, name: "--if-open")
             let (argsAfterClose, closes) = parseFlag(argsAfterIfOpen, name: "--close")
             let (argsAfterHandle, handleFromStdin) = parseFlag(argsAfterClose, name: "--handle-stdin")
-            let (storageArgs, urlArgs) = parseRepeatedOption(argsAfterHandle, name: "--local-storage")
-            guard operatorOnly == (urlFromStdin != closes), !(urlFromStdin && closes),
-                  operatorOnly || !handleFromStdin,
+            let (argsAfterHold, holdsOnly) = parseFlag(argsAfterHandle, name: "--hold")
+            let (storageArgs, urlArgs) = parseRepeatedOption(argsAfterHold, name: "--local-storage")
+            guard [urlFromStdin, closes, holdsOnly].filter({ $0 }).count == (operatorOnly ? 1 : 0),
+                  handleFromStdin ? operatorOnly : !holdsOnly,
                   urlFromStdin || (!ifOpen && storageArgs.isEmpty) else {
                 throw CLIError(message: String(localized: "browser.operatorOnly.cli.together",
-                    defaultValue: "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin, --handle-stdin with either"))
+                    defaultValue: "browser open: --operator-only takes --url-stdin, --close or --hold; --if-open and --local-storage go with --url-stdin, --handle-stdin with any of the three, and --hold needs it"))
             }
             var localStorage: [String: String] = [:]
             for item in storageArgs {
@@ -424,6 +425,7 @@ extension CMUXCLI {
                 params["operator_only"] = true
                 params["private_url"] = urlFromStdin
                 params["close"] = closes
+                params["hold_only"] = holdsOnly
                 params["if_open"] = ifOpen
                 params["local_storage"] = localStorage
                 if let pageHandle { params["page_handle"] = pageHandle }

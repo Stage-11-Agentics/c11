@@ -362,6 +362,18 @@ final class OperatorOnlyHoldTests: XCTestCase {
         }
     }
 
+    func testAReusedProcessNumberHoldsNothing() throws {
+        let suite = "OperatorOnlyHoldTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let index = OperatorOnlyBrowsers(defaults: defaults), (living, reused) = (UUID(), UUID())
+        let me = try XCTUnwrap(HCLocalProcess.read(getpid())?.identity)
+        XCTAssertTrue(index.admits(owner: living, hold: hold(mine, me)))
+        XCTAssertFalse(index.admits(owner: living, hold: nil))
+        XCTAssertTrue(index.admits(owner: reused, hold: hold(mine, HCProcessIdentity(pid: me.pid, startTimeMicroseconds: 1))))
+        XCTAssertTrue(index.admits(owner: reused, hold: nil))
+    }
+
     func testAHandleIsLongAndPlain() {
         for bad in ["", "short", String(repeating: "a", count: 31), String(repeating: "a", count: 129), mine + "\n", mine + " x"] {
             XCTAssertNil(OperatorOnlyHold(handle: bad, holder: .init(process: program, foreground: true)), bad)
@@ -406,17 +418,18 @@ final class OperatorOnlyHoldTests: XCTestCase {
                 if proc_listchildpids(pid, &found, 8) > 0, found[0] > 0 { return found[0] }
                 usleep(10_000)
             }
-            throw XCTSkip("the shell started nothing")
+            throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "the shell started nothing"])
         }
         let job = try child(of: shell), sleeper = try child(of: job)
         defer { [sleeper, job, shell].forEach { kill($0, SIGKILL) }; var status: Int32 = 0; waitpid(shell, &status, 0) }
         func identity(_ pid: pid_t) throws -> HCProcessIdentity { try XCTUnwrap(HCLocalProcess.read(pid)?.identity) }
-        func holder(_ peer: pid_t) throws -> OperatorOnlyHold.Holder? {
+        func holder(_ peer: pid_t, root: pid_t? = nil) throws -> OperatorOnlyHold.Holder? {
             OperatorOnlyHold.holder(for: HCVerifiedTerminal(key: HCTerminalKey(owningCoreID: "own", localAddress: "t1"),
-                                                            rootIdentity: try identity(shell), peerIdentity: try identity(peer)))
+                                                            rootIdentity: try identity(root ?? shell), peerIdentity: try identity(peer)))
         }
         XCTAssertEqual(try holder(job), .init(process: try identity(shell), foreground: true))
         XCTAssertEqual(try holder(sleeper), .init(process: try identity(job), foreground: false))
+        XCTAssertEqual(try holder(job, root: getpid()), .init(process: try identity(shell), foreground: false), "it leads a terminal it made itself")
     }
 
     // MARK: - The socket commands
@@ -469,7 +482,7 @@ final class OperatorOnlyHoldTests: XCTestCase {
             XCTAssertTrue(OperatorOnlyBrowsers.shared.admits(owner: room.owner, hold: hold(mine, me)))
             let place = ["workspace_id": room.workspace.id.uuidString]
             let refused: [(String, [String: Any])] = [
-                ("panel.close", ["panel_id": held.uuidString]), ("browser.panel.close", ["panel_id": held.uuidString]),
+                ("panel.close", ["panel_id": held.uuidString]), ("browser.panel.close", ["index": 0]),
                 ("panel.action", ["action": "close_right", "panel_id": room.owner.uuidString]),
                 ("panel.action", ["action": "close_others", "panel_id": room.owner.uuidString]),
             ]
@@ -478,6 +491,9 @@ final class OperatorOnlyHoldTests: XCTestCase {
                 XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, OperatorOnlyHold.errorCode, "\(method) \(answer)")
                 XCTAssertNotNil(room.workspace.panels[held], method)
             }
+            let named = try v2(room, "browser.panel.close", ["panel_id": held.uuidString].merging(place) { a, _ in a })
+            XCTAssertEqual((named["error"] as? [String: Any])?["code"] as? String, OperatorOnlyBrowser.errorCode, "no browser command names it at all")
+            XCTAssertNotNil(room.workspace.panels[held])
             XCTAssertTrue(room.controller.closeSurface(held.uuidString).hasPrefix("ERROR: " + OperatorOnlyHold.refusalMessage))
             XCTAssertNotNil(room.workspace.panels[held])
             XCTAssertNil(TerminalController.heldPageRefusal(closing: room.workspace.panels.keys), "a workspace goes with its program")
@@ -493,8 +509,14 @@ final class OperatorOnlyHoldTests: XCTestCase {
             let away = room.manager.addWorkspace(select: false, autoWelcomeIfNeeded: false)
             let held = try page(room, in: away)
             XCTAssertTrue(OperatorOnlyBrowsers.shared.admits(owner: room.owner, hold: hold(mine, me)))
-            for (method, params) in [("workspace.close", ["workspace_id": away.id.uuidString]),
-                                     ("workspace.action", ["action": "close_below", "workspace_id": room.workspace.id.uuidString])] {
+            let area = try XCTUnwrap(away.bonsplitController.allPaneIds.first)
+            let beside = try XCTUnwrap(away.newBrowserSurface(inPane: area, focus: false)).id
+            let place = ["workspace_id": away.id.uuidString]
+            for (method, params) in [("workspace.close", place),
+                                     ("panel.action", ["action": "close_left", "panel_id": beside.uuidString].merging(place) { a, _ in a }),
+                                     ("workspace.action", ["action": "close_below", "workspace_id": room.workspace.id.uuidString]),
+                                     ("workspace.action", ["action": "close_above", "workspace_id": room.workspace.id.uuidString])] {
+                if params["action"] == "close_above" { XCTAssertTrue(room.manager.reorderWorkspace(workspaceId: away.id, toIndex: 0)) }
                 let answer = try v2(room, method, params)
                 XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, OperatorOnlyHold.errorCode, "\(method) \(answer)")
                 XCTAssertNotNil(away.panels[held], method)
@@ -502,7 +524,44 @@ final class OperatorOnlyHoldTests: XCTestCase {
             XCTAssertEqual(room.controller.closeWorkspace(away.id.uuidString), "ERROR: " + OperatorOnlyHold.refusalMessage)
             XCTAssertNotNil(away.panels[held])
             XCTAssertNil(room.controller.heldPageRefusal(closingWindow: room.window), "its program is in this window too")
-            XCTAssertNotNil(TerminalController.heldPageRefusal(closing: away.panels.keys))
+
+            let plan = WorkspaceApplyPlan(version: 1, workspace: WorkspaceSpec(title: "restored"),
+                                          layout: .pane(LayoutTreeSpec.AreaSpec(surfaceIds: ["s1"])), surfaces: [PanelSpec(id: "s1", kind: .terminal)])
+            let restored = WorkspaceLayoutExecutor.applyToExistingWorkspace(
+                plan, options: ApplyOptions(select: false),
+                dependencies: WorkspaceLayoutExecutorDependencies(workspaceManager: room.manager, workspaceRefMinter: { "workspace:\($0)" },
+                                                                  surfaceRefMinter: { "panel:\($0)" }, paneRefMinter: { "area:\($0)" }),
+                existingWorkspaceId: away.id)
+            XCTAssertEqual(restored.failures.map(\.code), [OperatorOnlyHold.errorCode], "a restore in place closes what it replaces")
+            XCTAssertEqual(room.manager.workspaces.count, 2, "and it leaves no second copy")
+            XCTAssertNotNil(away.panels[held])
+        }
+    }
+
+    func testNoWindowOrScriptCloseTakesAHeldPageElsewhere() throws {
+        try withRoom { room in
+            let app = try XCTUnwrap(AppDelegate.shared), me = try XCTUnwrap(HCLocalProcess.read(getpid())?.identity)
+            let (manager, windowID) = (WorkspaceManager(), UUID())
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 320), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.identifier = NSUserInterfaceItemIdentifier("cmux.main.\(windowID.uuidString)")
+            app.registerMainWindow(window, windowId: windowID, workspaceManager: manager, sidebarState: SidebarState(), sidebarSelectionState: SidebarSelectionState())
+            defer { app.debugUnregisterMainWindow(window); window.close() }
+            let away = try XCTUnwrap(manager.selectedWorkspace), held = try page(room, in: away)
+            XCTAssertTrue(OperatorOnlyBrowsers.shared.admits(owner: room.owner, hold: hold(mine, me)))
+
+            let answer = try v2(room, "window.close", ["window_id": windowID.uuidString])
+            XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, OperatorOnlyHold.errorCode, "\(answer)")
+            XCTAssertEqual(room.controller.processCommandUsingSocketExecutionPolicy("close_window \(windowID.uuidString)"),
+                           "ERROR: " + OperatorOnlyHold.refusalMessage)
+            XCTAssertTrue(NSApp.isAppleScriptEnabled)
+            for close in [ScriptWindow(windowId: windowID).handleCloseWindow, ScriptWorkspace(windowId: windowID, tabId: away.id).handleCloseTab] {
+                let command = NSScriptCommand()
+                _ = close(command)
+                XCTAssertEqual(command.scriptErrorString, OperatorOnlyHold.refusalMessage)
+            }
+            XCTAssertNotNil(app.workspaceManagerFor(windowId: windowID))
+            XCTAssertNotNil(away.panels[held])
         }
     }
 
@@ -537,7 +596,8 @@ final class OperatorOnlyHoldTests: XCTestCase {
                 return (value as? [String: Any])?["opened"] as? String
             }
             guard case .err("invalid_params", _, _) = ask("short") else { return XCTFail("a bad handle") }
-            XCTAssertEqual(opened(ask(mine, ["if_open": true])), "none", "the hold comes before the page")
+            XCTAssertEqual(opened(ask(mine, ["hold_only": true])), "none", "the hold comes before the page")
+            XCTAssertEqual(OperatorOnlyBrowsers.shared.panels(of: room.owner), [])
             assertHeld(ask(nil), "an open")
             XCTAssertEqual(OperatorOnlyBrowsers.shared.panels(of: room.owner), [])
 

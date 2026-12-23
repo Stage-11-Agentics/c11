@@ -7068,9 +7068,12 @@ class TerminalController {
     func closeWindow(_ arg: String) -> String {
         let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let windowId = UUID(uuidString: trimmed) else { return "ERROR: Invalid window id" }
-        let held = v2MainSync { heldPageRefusal(closingWindow: windowId) != nil }
-        guard !held else { return "ERROR: " + OperatorOnlyHold.refusalMessage }
-        let result = v2MainSync { AppDelegate.shared?.closeMainWindow(windowId: windowId) ?? .notFound }
+        var held = false
+        let result = v2MainSync {
+            held = heldPageRefusal(closingWindow: windowId) != nil
+            return held ? .invalidState : AppDelegate.shared?.closeMainWindow(windowId: windowId) ?? .notFound
+        }
+        if held { return "ERROR: " + OperatorOnlyHold.refusalMessage }
         switch result {
         case .closed:
             return "OK"

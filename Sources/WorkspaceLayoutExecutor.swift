@@ -547,6 +547,17 @@ enum WorkspaceLayoutExecutor {
                 failures: [failure]
             )
         }
+        // C11-761: only the socket gets here, and it may not close a page its program holds.
+        if OperatorOnlyBrowsers.shared.held(closing: Set(existing.panels.keys)) != nil {
+            return ApplyResult(
+                workspaceRef: "",
+                surfaceRefs: [:],
+                paneRefs: [:],
+                timings: [],
+                warnings: [OperatorOnlyHold.refusalMessage],
+                failures: [ApplyFailure(code: OperatorOnlyHold.errorCode, step: "validate", message: OperatorOnlyHold.refusalMessage)]
+            )
+        }
         // Step 3: apply first, then close. Apply adds the replacement
         // workspace before we touch the old one; close only runs if
         // apply produced a usable workspace.

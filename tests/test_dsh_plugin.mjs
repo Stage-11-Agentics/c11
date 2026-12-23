@@ -37,6 +37,7 @@ if (args.includes('browser') && !args.includes('--close')) {
   const fs = require('node:fs'), open = process.env.FAKE_C11_LOG + '.open'
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_C11_SLOW_MS || 0))
   if (process.env.FAKE_C11_REFUSES || fs.existsSync(process.env.FAKE_C11_LOG + '.refuse')) { console.error('Error: ' + process.env.FAKE_C11_REFUSES); process.exit(1) }
+  if (args.includes('--hold')) { console.log(JSON.stringify({ opened: 'none' })); process.exit(0) }
   const had = fs.existsSync(open)
   if (!had && !args.includes('--if-open')) fs.writeFileSync(open, '')
   console.log(JSON.stringify(had ? { opened: 'existing', panel_id: 'WEB' } : args.includes('--if-open') ? { opened: 'none' } : { opened: 'new', panel_id: 'WEB', placement_strategy: process.env.FAKE_C11_PLACEMENT }))
@@ -146,7 +147,9 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true, bef
     reports: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
       .filter(({ args }) => !args.includes('browser')),
     web: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
-      .filter(({ args }) => args.includes('browser')),
+      .filter(({ args }) => args.includes('browser') && !args.includes('--hold')),
+    holds: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+      .filter(({ args }) => args.includes('--hold')),
     exit: () => { for (const listener of process.listeners('exit')) if (listener !== tidy) listener(0) },
     kinds: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
       .filter(({ args }) => !args.includes('browser')).map(({ args, stdin }) => (stdin ? JSON.parse(stdin).native_event : args.slice(0, 2).join(' '))),
@@ -193,6 +196,7 @@ async function mailbox({ env = {}, prompt } = {}) {
     dsh, queue, asked, opening, frames, subscribed,
     ring: (id, sentAt = Date.now()) => peers.at(-1).write(JSON.stringify({ type: 'deliver', delivery_id: id, text: DOORBELL, sent_at_ms: sentAt }) + '\n'),
     claim: () => { const message = queue.shift(); dsh.fire('agent/inbox/claimed', { agent: dsh.agentFor('session-new'), message, turn: 1 }); return message },
+    drop: () => peers.at(-1).destroy(),
     end: () => { dsh.stop(); for (const peer of peers) peer.destroy(); server.close() },
   }
 }
@@ -411,8 +415,8 @@ const tests = {
     dsh.event('assistant/message', reply(`and a reply with ${handle}`))
     await until('the lines', () => dsh.term.text.includes('a reply with [withheld]'))
     dsh.stop(); dsh.exit()
-    const calls = dsh.web()
-    assert.ok(calls.length >= 4 && calls.at(-1).args.includes('--close'))
+    const calls = [...dsh.holds(), ...dsh.web()]
+    assert.ok(dsh.holds().length && calls.length >= 5 && calls.at(-1).args.includes('--close'))
     assert.deepEqual(calls.map(handleOf), calls.map(() => handle))
     assert.ok(calls.every(({ args }) => args.includes('--handle-stdin')))
     assert.ok(!dsh.term.bytes.includes(handle), 'the handle reached the terminal')
@@ -425,16 +429,47 @@ const tests = {
     other.stop()
   },
 
-  async 'the agent gets no prompt before c11 has the handle, and does not wait for a c11 that never answers'() {
-    const dsh = await boot({ env: { C11_AGENT_PROMPT: 'go', FAKE_C11_SLOW_MS: '400' } })
-    await until('the call', () => dsh.web().length === 1)
+  async 'c11 has the handle before the agent gets a prompt, and is asked again until it has'() {
+    const slow = await boot({ env: { C11_AGENT_PROMPT: 'go', FAKE_C11_SLOW_MS: '400' } })
+    await until('the hold', () => slow.holds().length === 1)
     await sleep(150)
-    assert.equal(dsh.calls.prompt.length, 0, 'the agent could have taken the page first')
-    await until('the brief', () => dsh.calls.prompt.length === 1)
-    dsh.stop()
+    assert.equal(slow.calls.prompt.length, 0, 'the agent could have taken the page first')
+    await until('the brief', () => slow.calls.prompt.length === 1)
+    slow.stop()
+
+    const refused = await boot({ env: { C11_AGENT_PROMPT: 'go' }, before: () => fs.writeFileSync(`${path.join(temp, `calls-${runs}.log`)}.refuse`, '') })
+    await until('the first try', () => refused.holds().length === 1)
+    await sleep(300)
+    assert.equal(refused.calls.prompt.length, 0, 'an answer that is no is no hold')
+    fs.rmSync(refused.log + '.refuse')
+    await until('the brief', () => refused.calls.prompt.length === 1)
+    assert.equal(refused.holds().length, 2)
+    await sleep(1200)
+    assert.equal(refused.holds().length, 2, 'once c11 has it, it is not told again')
+    refused.stop()
+  },
+
+  async 'a c11 that never answers does not hold the agent back'() {
     const stuck = await boot({ env: { C11_AGENT_PROMPT: 'go', FAKE_C11_SLOW_MS: '6000' } })
     await until('the brief', () => stuck.calls.prompt.length === 1)
     stuck.stop()
+  },
+
+  async 'a c11 that starts again is given the handle again'() {
+    const mail = await mailbox()
+    await until('the subscription', () => mail.subscribed.length === 1)
+    await sleep(100)
+    assert.equal(mail.dsh.holds().length, 1)
+    mail.drop()
+    await until('the second hold', () => mail.dsh.holds().length === 2)
+    assert.equal(mail.dsh.holds()[1].stdin, mail.dsh.holds()[0].stdin)
+    mail.end()
+  },
+
+  async 'the signal that opens the debugger does nothing'() {
+    const dsh = await boot()
+    assert.ok(process.listenerCount('SIGUSR1') > 0)
+    dsh.stop()
   },
 
   async 'a page c11 had no room to put beside the panel is not said to be there'() {

@@ -19,7 +19,7 @@ export function socketOwnedByUser(socketPath, expectedUid = process.getuid?.()) 
 }
 
 export function subscribeNativeMailbox({ socketPath, panelID, agentPID, sessionID, route, canQueue = false, deliver,
-  supportsAttemptReplay = false, onDeliveryPending, onDeliverySettled, onSettled, expectedUid = process.getuid?.() }) {
+  supportsAttemptReplay = false, onDeliveryPending, onDeliverySettled, onSettled, onRegistered, expectedUid = process.getuid?.() }) {
   let stopped = false;
   let socket;
   let retry;
@@ -99,6 +99,7 @@ export function subscribeNativeMailbox({ socketPath, panelID, agentPID, sessionI
           if (frame.ok === false && !['not_ready', 'hc_inventory_pending'].includes(frame.error?.code)) { stop(); return; }
           if (!frame.ok || !frame.result?.subscription_id) { current.destroy(); return; }
           registered = true; failures = 0; current.setTimeout(0);
+          onRegistered?.();
           continue;
         }
         if (frame.type === 'replaced') { stop(); return; }

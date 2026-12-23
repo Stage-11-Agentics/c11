@@ -452,15 +452,18 @@ const SELECTED_SESSION = 'dsh.sessions.current' // where dsh's page keeps the se
 function makeWebPanel({ c11, say, guard }) {
   const web = state.web
   web.held ??= new Promise(resolve => { web.take = resolve })
+  // A plugin that has stopped asks c11 for nothing more.
+  const later = (fn, ms) => setTimeout(() => { if (!state.disposed) fn() }, ms).unref()
   // Hands c11 the handle, page or no page, until c11 has it: while nobody holds this panel's page, a
   // command the agent runs could take it, and this plugin would be refused for as long as dsh lives.
   const hold = guard((attempt = 0) => {
     if (c11.relay || !c11.on) { web.take(); return }
     clearTimeout(web.retry)
     web.tail = web.tail.then(async () => {
+      if (state.disposed) return
       const { error } = await c11.call(['--json', 'browser', 'open', '--operator-only', '--hold', '--handle-stdin'], web.handle, () => {})
       if (!error) web.take()
-      else if (!state.disposed) web.retry = setTimeout(() => hold(attempt + 1), Math.min(60000, 1000 * 2 ** attempt)).unref()
+      else web.retry = later(() => hold(attempt + 1), Math.min(60000, 1000 * 2 ** attempt))
     }).catch(() => {})
   })
   // `onlyIfOpen`: this server's address for a panel that is already there; it never opens one.
@@ -474,6 +477,7 @@ function makeWebPanel({ c11, say, guard }) {
       return
     }
     web.tail = web.tail.then(async () => {
+      if (state.disposed) return
       const url = state.signInUrl
       if (onlyIfOpen && web.shown === url) return // the operator's page is on this server already
       const { reply, error } = await c11.call([
@@ -484,7 +488,7 @@ function makeWebPanel({ c11, say, guard }) {
       web.call = null
       if (error) {
         // c11 may still be starting; a panel left on the old address would only show an error.
-        if (onlyIfOpen && attempt < 5) setTimeout(() => show(true, attempt + 1), 2000).unref()
+        if (onlyIfOpen && attempt < 5) later(() => show(true, attempt + 1), 2000)
         else if (!onlyIfOpen) say(`✗ c11: the web page could not be opened: ${oneLine(error, 200)}\n`)
         return
       }

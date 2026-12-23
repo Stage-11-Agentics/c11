@@ -449,10 +449,12 @@ const tests = {
     refused.stop()
   },
 
-  async 'a c11 that never answers does not hold the agent back'() {
-    const stuck = await boot({ env: { C11_AGENT_PROMPT: 'go', FAKE_C11_SLOW_MS: '6000' } })
+  async 'a c11 that answers too late does not hold the agent back'() {
+    const stuck = await boot({ env: { C11_AGENT_PROMPT: 'go', FAKE_C11_SLOW_MS: '2600' } })
     await until('the brief', () => stuck.calls.prompt.length === 1)
     stuck.stop()
+    await sleep(1200)
+    assert.equal(stuck.web().length, 0, 'a plugin that has stopped asked for the page')
   },
 
   async 'a c11 that starts again is given the handle again'() {

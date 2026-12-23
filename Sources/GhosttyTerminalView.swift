@@ -9881,6 +9881,15 @@ final class GhosttySurfaceScrollView: NSView {
             // A zoom changes the grid and leaves the pixel size alone, so nothing else says so.
             MainActor.assumeIsolated { self?.surfaceView.terminalSurface?.gridMayHaveChanged() }
         })
+
+        // AppKit retiles the scroll view when the Mac's scroll bars change, and lays out nothing above it.
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.needsLayout = true
+        })
     }
 
     required init?(coder: NSCoder) {

@@ -1,4 +1,6 @@
 import AppKit
+import Bonsplit
+import SwiftUI
 import XCTest
 
 #if canImport(c11_DEV)
@@ -531,9 +533,82 @@ final class TerminalLayoutSizeTests: XCTestCase {
         XCTAssertEqual(reports, 1)
     }
 
+    /// Without a pass of its own, a terminal keeps text under a scroll bar that has just appeared.
+    func testAScrollBarChangeLaysTheTerminalOutAgain() {
+        let surface = TerminalSurface(workspaceId: UUID(), context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
+                                      configTemplate: nil, workingDirectory: nil)
+        let hosted = surface.hostedView
+        hosted.frame = CGRect(x: 0, y: 0, width: 920, height: 123)
+        hosted.layoutSubtreeIfNeeded()
+        XCTAssertFalse(hosted.needsLayout, "control: laid out")
+        NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        XCTAssertTrue(hosted.needsLayout)
+    }
+
     func testAnOverlayScrollerTakesNoWidth() throws {
         let (asked, _, bounds) = try sizesAsked(.overlay)
         XCTAssertGreaterThan(asked.count, 3)
         XCTAssertEqual(Set(asked.map(\.width)), [bounds.width])
+    }
+}
+
+/// Going back to a workspace builds its split views again. No pane may be laid out at a size that is
+/// not its own on the way: a terminal takes that size, and its prompt is cleared for it.
+@MainActor
+final class NestedSplitFirstSizeTests: XCTestCase {
+    private final class Heights { var byPane: [PaneID: [CGFloat]] = [:] }
+    private final class ProbeView: NSView {
+        var seen: (CGFloat) -> Void = { _ in }
+        override func layout() { super.layout(); if bounds.height > 0 { seen(bounds.height) } }
+    }
+    private struct Probe: NSViewRepresentable {
+        let pane: PaneID, heights: Heights
+        func makeNSView(context: Context) -> ProbeView {
+            let view = ProbeView()
+            view.seen = { [heights, pane] in heights.byPane[pane, default: []].append($0) }
+            return view
+        }
+        func updateNSView(_ view: ProbeView, context: Context) {}
+    }
+
+    private func mount(_ controller: BonsplitController) throws -> [PaneID: [CGFloat]] {
+        let heights = Heights()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: BonsplitView(controller: controller) { _, pane in
+            Probe(pane: pane, heights: heights)
+        } emptyPane: { _ in Color.clear })
+        window.contentView = host
+        for _ in 0..<12 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        window.contentView = nil
+        return heights.byPane
+    }
+
+    func testAPaneInANestedSplitNeverSeesAnotherSize() throws {
+        let controller = BonsplitController(configuration: BonsplitConfiguration(
+            appearance: .init(enableAnimations: false)))
+        _ = controller.createTab(title: "top")
+        let top = try XCTUnwrap(controller.focusedPaneId)
+        _ = try XCTUnwrap(controller.splitPane(top, orientation: .vertical, withTab: Tab(title: "bottom")))
+        _ = try XCTUnwrap(controller.splitPane(top, orientation: .vertical, withTab: Tab(title: "middle")))
+        _ = try mount(controller) // A new split's first showing places its own divider in the middle.
+        guard case .split(let outer) = controller.treeSnapshot(), case .split(let nested) = outer.first else {
+            return XCTFail("control: a split inside a split")
+        }
+        XCTAssertTrue(controller.setDividerPosition(0.7, forSplit: try XCTUnwrap(UUID(uuidString: outer.id))))
+        XCTAssertTrue(controller.setDividerPosition(0.3, forSplit: try XCTUnwrap(UUID(uuidString: nested.id))))
+
+        let seen = try mount(controller)
+        XCTAssertEqual(seen.count, 3, "control: every pane was laid out")
+        for (pane, heights) in seen {
+            let own = try XCTUnwrap(heights.last)
+            XCTAssertTrue(heights.allSatisfy { abs($0 - own) <= 1 }, "pane \(pane) saw \(heights)")
+        }
+        let own = seen.values.compactMap(\.last).sorted()
+        XCTAssertGreaterThan(own[1] - own[0], 100, "control: the nested split is uneven")
     }
 }

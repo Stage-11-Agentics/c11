@@ -24,6 +24,9 @@ import shutil
 import tempfile
 import unittest
 
+REPO = Path(__file__).resolve().parent.parent
+DSH_FIXTURE = REPO / 'tests/fixtures/dsh-usage'
+
 
 class ActivityCLI(unittest.TestCase):
     def setUp(self):
@@ -1248,38 +1251,36 @@ class ActivityCLI(unittest.TestCase):
         self.assertEqual(result['totals']['calls'], 1)
         self.assertIn('codex_session_metadata_conflict', result['coverage_gaps'])
 
-    def dsh_log(self, session, rows, **header):
-        # Uncompressed logs, which dsh also writes; tests/test_dsh_usage.mjs covers its zstd frames.
-        folder = self.dsh / '--work--' / session
-        folder.mkdir(parents=True, exist_ok=True)
-        self.write(folder / 'session.v4.jsonl', [{'type': 'session', 'version': 4, 'id': session, 'createdAt': 0,
-            'isSeeded': False, 'delegationDepth': 0, **header}, *rows])
+    def dsh_cli(self):
+        # The CLI reads dsh through the dsh-usage.mjs beside it. A build folder's bare CLI has
+        # none, so stage both as the app's Resources/bin does.
+        folder = self.root / 'bin'
+        folder.mkdir()
+        self.cli = shutil.copy(shutil.which(self.cli), folder / 'c11')
+        self.reader = Path(shutil.copy(REPO / 'Resources/bin/dsh-usage.mjs', folder))
 
-    def dsh_row(self, seq, stamp, **usage):
-        when = datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
-        return {'type': 'assistant/message', 'seq': seq, 'time': int(when * 1000), 'data': {'turn': 0, 'step': seq,
-            'message': {'content': [{'type': 'text', 'text': 'PRIVATE-TEXT'}], 'source': {'provider': 'maker', 'model': 'dsh-model'}},
-            'stream': [], **({'usage': usage} if usage else {})}}
-
-    def node_folder(self, name, body=None):
+    def node_folder(self, name, body):
         folder = self.root / name
         folder.mkdir()
-        if body:
-            (folder / 'node').write_text('#!/bin/sh\n' + body)
-            (folder / 'node').chmod(0o755)
+        (folder / 'node').write_text('#!/bin/sh\n' + body)
+        (folder / 'node').chmod(0o755)
         return folder
 
+    def reader_node(self, name, since='', then=''):
+        # Prints what the real reader prints for these logs, and only when it is asked to read them:
+        # tests/test_dsh_usage.mjs holds the reader to the same file, so no machine needs a node here.
+        return self.node_folder(name, f'''[ "$1" -ef "{self.reader}" ] && [ "$2" = --root ] && [ "$3" -ef "{self.dsh}" ] || exit 1
+[ "$4 $5" = "{since or ' '}" ] || exit 1
+/bin/cat "{DSH_FIXTURE / 'reader-output.ndjson'}"{then}
+''')
+
     def test_dsh_sessions_count_by_harness_and_join_their_panel(self):
-        self.dsh_log('root', [
-            self.dsh_row(0, '2026-01-02T00:00:00Z', inputTokens=100, outputTokens=10, cacheReadTokens=900, reasoningTokens=4),
-            self.dsh_row(1, '2026-01-02T00:01:00Z'),
-            self.dsh_row(2, '2026-02-02T00:00:00Z', inputTokens=5000, outputTokens=1)])
-        self.dsh_log('child', [self.dsh_row(0, '2026-01-02T00:00:30Z', inputTokens=20, outputTokens=2, cacheWriteTokens=3)],
-                     origin='subagent', parentSession='root', delegationDepth=1)
+        self.dsh_cli()
         self.write(self.claude / 'session-a.jsonl', [self.claude_row()])
         self.link('panel-dsh', 'root', 'dsh')
         window = ('--since', '2026-01-01T00:00:00Z', '--until', '2026-01-03T00:00:00Z', '--json')
-        harness = self.run_cli('usage', '--by', 'harness', *window)
+        env = {'PATH': str(self.reader_node('node', since='--since-ms 1767225600000'))}
+        harness = self.run_cli('usage', '--by', 'harness', *window, env=env)
         rows = {row['key']: row for row in harness['groups']}
         self.assertEqual(set(rows), {'claude', 'dsh'})
         self.assertEqual({key: rows['dsh'][key] for key in ('input_tokens', 'cache_read_tokens', 'cache_write_unknown_ttl_tokens',
@@ -1287,34 +1288,33 @@ class ActivityCLI(unittest.TestCase):
             'cache_write_unknown_ttl_tokens': 3, 'output_tokens': 12, 'reasoning_output_tokens': 4, 'calls': 2})
         self.assertEqual(harness['analysis_counts']['dsh_message_calls_without_usage'], 1)
         self.assertIn('dsh_calls_without_usage', harness['coverage_gaps'])
-        panels = {row['key']: row['calls'] for row in self.run_cli('usage', '--by', 'panel', *window)['groups']}
+        panels = {row['key']: row['calls'] for row in self.run_cli('usage', '--by', 'panel', *window, env=env)['groups']}
         self.assertEqual(panels, {'panel-dsh': 2, 'unattributed': 1})
-        self.assertNotIn('PRIVATE-TEXT', self.run_cli('usage', *window[:4]))
 
     def test_dsh_history_that_cannot_be_read_is_a_named_gap(self):
-        self.dsh_log('root', [self.dsh_row(0, '2026-01-02T00:00:00Z', inputTokens=100, outputTokens=10)])
-        real = shutil.which('node')
+        self.dsh_cli()
         def dsh_run(*folders, **env):
             started = datetime.datetime.now()
-            result = self.run_cli('usage', '--by', 'harness', '--json',
-                                  env={'PATH': ':'.join([*map(str, folders), '/usr/bin', '/bin']), **env})
+            result = self.run_cli('usage', '--by', 'harness', '--json', env={'PATH': ':'.join(map(str, folders)), **env})
             return (result['totals']['calls'], [gap for gap in result['coverage_gaps'] if 'dsh' in gap],
                     (datetime.datetime.now() - started).total_seconds())
         old = self.node_folder('old-node', 'exit 3\n')
         broken = self.node_folder('broken-node', 'exit 1\n')
-        self.assertEqual(dsh_run(self.node_folder('no-node'))[:2], (0, ['dsh_node_with_zstd_unavailable']))
+        self.assertEqual(dsh_run(self.root / 'no-node')[:2], (0, ['dsh_node_with_zstd_unavailable']))
         self.assertEqual(dsh_run(old)[:2], (0, ['dsh_node_with_zstd_unavailable']))
         self.assertEqual(dsh_run(broken)[:2], (0, ['dsh_reader_failed']))
         # A version manager's old node first on PATH does not hide a newer one.
-        good = self.node_folder('good-node', f'exec "{real}" "$@"\n')
-        self.assertEqual(dsh_run(old, broken, good)[:2], (1, []))
-        cut = self.node_folder('cut-node', f'"{real}" "$@" | grep -v done\n')
-        self.assertEqual(dsh_run(cut)[:2], (1, ['dsh_reader_incomplete']))
+        good = self.reader_node('good-node')
+        self.assertEqual(dsh_run(old, broken, good)[:2], (3, ['dsh_calls_without_usage']))
+        cut = self.reader_node('cut-node', then=' | /usr/bin/grep -v done')
+        self.assertEqual(dsh_run(cut)[:2], (3, ['dsh_calls_without_usage', 'dsh_reader_incomplete']))
         # The shim's child keeps the pipe open past the shim itself.
         hung = self.node_folder('hung-node', '/bin/sleep 8\n')
         calls, gaps, seconds = dsh_run(hung, C11_DSH_USAGE_TIMEOUT_SECONDS='1')
         self.assertEqual((calls, gaps), (0, ['dsh_reader_timed_out']))
         self.assertLess(seconds, 6)
+        self.reader.rename(self.root / 'moved-reader')
+        self.assertEqual(dsh_run(good)[:2], (0, ['dsh_reader_missing']))
         self.dsh.rename(self.root / 'moved')
         self.assertEqual(dsh_run(good)[:2], (0, ['missing_dsh_root']))
 

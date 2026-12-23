@@ -189,3 +189,36 @@ final class BundledSkillTests: XCTestCase {
         }
     }
 }
+
+/// Its own class, so the parallel logic suite runs it beside the others.
+final class BundledActivityAnalysisTests: XCTestCase {
+    /// `c11 usage` and `c11 report`, by the CLI in the built app. PR checks on Linux have no
+    /// built CLI, so this is where a PR meets tests/test_cli_activity_analysis.py (C11-769).
+    func testBuiltCLIPassesItsActivityAnalysisScript() throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        #if DEBUG
+        let appName = "c11 DEV.app"
+        #else
+        let appName = "c11.app"
+        #endif
+        let bin = products.appendingPathComponent(appName + "/Contents/Resources/bin")
+        let cli = bin.appendingPathComponent("c11")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: cli.path), "Missing built CLI at \(cli.path)")
+        // The script stages its own reader; an installed c11 finds the one shipped beside it.
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: bin.appendingPathComponent("dsh-usage.mjs").path),
+                      "The app must ship dsh-usage.mjs beside its CLI")
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("tests/test_cli_activity_analysis.py")
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [script.path]
+        process.environment = ProcessInfo.processInfo.environment.merging(["C11_CLI_BIN": cli.path]) { $1 }
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: data, as: UTF8.self))
+    }
+}

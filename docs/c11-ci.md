@@ -26,6 +26,8 @@ What runs on a pull request, on `main` and on the build host, and what each one 
 
 `c11/pr-swift` is the advisory build-host compile plus full `c11LogicTests` gate, posted by the build host's existing user (same trust boundary as `remote-build.sh`; not a self-hosted runner and not a required check) with that user's `gh` login. Fork PRs are not built.
 
+The PR jobs on Linux have no built CLI, so a Python script that tests it reaches PRs through a `c11LogicTests` case that runs it against the built app's CLI (`c11Tests/BundledSkillTests.swift`, for example `tests/test_cli_activity_analysis.py`). Such a script stays under the 60-second case limit. The other CLI scripts in `CI main (macOS)`'s python job run only after merge.
+
 - **Build.** The armed build is Debug scheme `c11-logic` with the full `c11LogicTests` suite on eight parallel workers.
 - **Verdict.** The status reports seconds and is red only for a build or test failure, including zero executed tests; elapsed time alone never posts failure. A successful first cold build posts success immediately, even over 120 s. An unreadable result bundle posts error. Compile and XCTest suite wall timings are observational xcresult fields; missing timings never change the verdict.
 - **Slots.** The build host reserves slot 1 for the poller and slots 3-5 as three shared fleet lanes; slot 2 is the lane older copies use (`AGENTS.md`, Builds, Admission). The poller's installed slot script keeps its sustained-load guard on slots 1 and 2 until it is updated, and it changes only after merge, by the SHA-verified update procedure in `docs/c11-pr-swift-poller.md`.

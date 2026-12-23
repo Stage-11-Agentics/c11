@@ -1,0 +1,2 @@
+{"type":"session","version":4,"id":"child","createdAt":0,"isSeeded":false,"delegationDepth":1,"origin":"subagent","parentSession":"root"}
+{"type":"assistant/message","seq":0,"time":1767312030000,"data":{"turn":0,"step":0,"message":{"content":[{"type":"text","text":"PRIVATE-TEXT"}],"source":{"provider":"maker","model":"dsh-model"}},"stream":[],"usage":{"inputTokens":20,"outputTokens":2,"cacheWriteTokens":3}}}

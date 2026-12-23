@@ -1,0 +1,7 @@
+{"k":"usage","s":"root","t":1767312030000,"n":"message","p":"maker","m":"dsh-model","u":[20,2,0,3,0]}
+{"k":"usage","s":"root","t":1767312000000,"n":"message","p":"maker","m":"dsh-model","u":[100,10,900,0,4]}
+{"k":"unrecorded","t":1767312060000,"n":"message"}
+{"k":"usage","s":"root","t":1769990400000,"n":"message","p":"maker","m":"dsh-model","u":[5000,1,0,0,0]}
+{"k":"count","n":"dsh_files_read","v":2}
+{"k":"count","n":"dsh_subagent_files_read","v":1}
+{"k":"done"}

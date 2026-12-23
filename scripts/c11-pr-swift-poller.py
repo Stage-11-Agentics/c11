@@ -54,6 +54,9 @@ STATUS_CONTEXT = "c11/pr-swift"
 REUSE_CONTEXTS = (STATUS_CONTEXT, "CI main (macOS)")
 SLUG = "fu-371r"
 LABEL = "com.stage11.c11-pr-swift-poller"
+# Half the build host's 24 cores: a deciding lane keeps normal priority and leaves the rest to
+# other workloads there. The main backstop reads it from here.
+XCODEBUILD_JOBS = "12"
 XCODEBUILD = "/Applications/Xcode-26.3.app/Contents/Developer/usr/bin/xcodebuild"
 DEVELOPER_DIR = "/Applications/Xcode-26.3.app/Contents/Developer"
 LIST_URL = (
@@ -588,6 +591,7 @@ def xcodebuild_argv(worktree, derived, result_path):
         "-destination", "platform=macOS",
         "-derivedDataPath", str(derived),
         "-resultBundlePath", str(result_path),
+        "-jobs", XCODEBUILD_JOBS,
         "test",
         *("-skip-testing:" + test_id for test_id in skipped_test_ids),
         "-parallel-testing-enabled", "YES",

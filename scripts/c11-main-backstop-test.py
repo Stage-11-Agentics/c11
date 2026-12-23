@@ -125,9 +125,10 @@ class Acceptance(unittest.TestCase):
 import json, os, pathlib, sys
 p = pathlib.Path(sys.argv[sys.argv.index('-resultBundlePath') + 1])
 p.mkdir()
+(p/'argv.json').write_text(json.dumps(sys.argv[1:]))
 (p/'summary.json').write_text(json.dumps({'result': 'Passed', 'totalTestCount': COUNT, 'skippedTests': 0, 'failedTests': 0}))
 '''.replace("COUNT", str(count)))
-        fake = executable(repo / "xcodebuild", '#!/bin/sh\nexit ' + str(exit_code) + '\n')
+        fake = executable(repo / "xcodebuild", '#!/bin/sh\necho "argv: $*"\nexit ' + str(exit_code) + '\n')
         for name in ("test_cli_ssh_shell_bootstrap.py", "test_cli_focus_history.py", "test_cli_window_scope.py",
                      "test_cli_activity_analysis.py", "test_mailbox_body_cli.py"):
             executable(repo / "tests" / name, "#!/usr/bin/env python3\n")
@@ -149,6 +150,11 @@ p.mkdir()
             if label == "green":
                 self.assertEqual(len(stages), 10)
                 self.assertEqual({r["stage"] for r in stages if r["summary"]}, {"logic", "host"})
+                # Every stage that compiles is capped at half the build host's cores.
+                self.assertIn(" -jobs 12 ", (attempt / "app.log").read_text())
+                for stage in ("logic", "host"):
+                    argv = m.read(attempt / (stage + ".xcresult") / "argv.json")
+                    self.assertEqual(argv[argv.index("-jobs") + 1], "12", stage)
 
     def gate_env(self):
         return patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "1", "C11_BUILD_LOCK_DIR": str(self.root / "lock")})

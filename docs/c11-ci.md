@@ -29,6 +29,7 @@ What runs on a pull request, on `main` and on the build host, and what each one 
 - **Build.** The armed build is Debug scheme `c11-logic` with the full `c11LogicTests` suite on eight parallel workers.
 - **Verdict.** The status reports seconds and is red only for a build or test failure, including zero executed tests; elapsed time alone never posts failure. A successful first cold build posts success immediately, even over 120 s. An unreadable result bundle posts error. Compile and XCTest suite wall timings are observational xcresult fields; missing timings never change the verdict.
 - **Slots.** The build host reserves slot 1 for the poller and slots 3-5 as three shared fleet lanes; slot 2 is the lane older copies use (`AGENTS.md`, Builds, Admission). The poller's installed slot script keeps its sustained-load guard on slots 1 and 2 until it is updated, and it changes only after merge, by the SHA-verified update procedure in `docs/c11-pr-swift-poller.md`.
+- **Priority.** Normal, with xcodebuild capped at `-jobs 12` (Build-host priority, below).
 - **Cache.** DerivedData is keyed by dependency set (`Package.resolved` plus submodule gitlinks; at most 3 kept), because one shared cache posted false failures when heads pinned different Sparkle versions.
 - **Update.** The poller update procedure stages and SHA-verifies the new poller script before stopping admission, then runs that staged script's `recover` to terminate and wait for the recorded build process tree (including descendants in other process groups), atomically replaces the scripts, and bootstraps the LaunchAgent. Do not restart launchd alone while a build is active.
 - **Operations.** Live on the build host since 2026-10-10 (LaunchAgent `com.stage11.c11-pr-swift-poller`, rooted in the poller's folder); maintenance owner Atin and the Orchestrator fleet; install, health, update, stop and teardown in `docs/c11-pr-swift-poller.md`.
@@ -50,6 +51,21 @@ The compatibility smoke (macOS Compatibility) also runs hourly and by dispatch.
 ## `c11/main-atlas`, the build-host main-tip backstop
 
 The separate build-host main-tip backstop (`scripts/c11-main-backstop.py`, install gated by the Orchestrator) posts `c11/main-atlas`, shares slot 1 with the PR poller and yields to PR work. It never writes the GitHub backstop context. Its independent install, health, update, stop and teardown are in `docs/c11-main-backstop.md`.
+
+## Build-host priority
+
+The build host runs other workloads beside c11's, so every c11 compile there either yields or is capped. No lock is shared between the two kinds and neither waits on the other.
+
+| Build | Priority | xcodebuild jobs |
+|---|---|---|
+| `remote-build.sh`, every mode (seat builds, tests, mutation proofs, GhosttyKit, staging) | `nice -n 10`, applied on the host inside slot admission | uncapped |
+| `c11/pr-swift` (`scripts/c11-pr-swift-poller.py`) | normal | `-jobs 12` |
+| `c11/main-atlas` (`scripts/c11-main-backstop.py`): app, logic and host stages | normal | `-jobs 12` |
+| Host-app lane (`scripts/c11-host-tests.py`), and the DeepSeek Harness lane, which builds through it | normal | `-jobs 12` |
+| Perf lane (`scripts/c11-perf-lane.py`), never niced because that would skew its benchmarks | normal | `-jobs 12` |
+| The release build (`scripts/release-local.sh`, through `remote-build.sh --release-cut`) | normal | `-jobs 12` |
+
+`-jobs` limits concurrent build operations. It does not limit test workers, nor the code-generation threads inside one whole-module Swift compile (`-num-threads` stays at the core count), so the release build, the only whole-module one, can still pass 12 cores while it compiles its largest module. Nor does it limit the `zig build` a build phase runs when the Ghostty CLI helper is not cached. The poller, the backstop, the host-app lane and the perf lane run installed copies of their scripts, so a change to a cap reaches each only through its own update procedure. `remote-build.sh` ships its requester's copy, so a checkout older than this rule still builds at normal priority until it merges `main`. A build script started by hand on the build host gets neither rule: prefix it with `nice -n 10`.
 
 ## Release heads
 

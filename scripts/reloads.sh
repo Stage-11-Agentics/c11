@@ -14,6 +14,7 @@ TAG=""
 WMO=0
 UNIVERSAL=0
 CLEAN=0
+JOBS=""
 LAST_SOCKET_PATH_DIR="$HOME/Library/Application Support/c11"
 LAST_SOCKET_PATH_FILE="${LAST_SOCKET_PATH_DIR}/last-socket-path"
 
@@ -54,6 +55,7 @@ Options:
   --wmo                  Use wholemodule Swift compilation (prod parity).
                          Default is incremental for faster local iteration.
                          Recommended before tag push to catch WMO-only bugs.
+  --jobs <n>             Cap xcodebuild at n concurrent build operations.
   --no-launch            Stage and sign the artifact without launch or CLI/socket side effects.
   -h, --help             Show this help.
 
@@ -152,6 +154,14 @@ while [[ $# -gt 0 ]]; do
       CLEAN=1
       shift
       ;;
+    --jobs)
+      JOBS="${2:-}"
+      if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+        echo "error: --jobs requires a positive number" >&2
+        exit 1
+      fi
+      shift 2
+      ;;
     --no-launch)
       NO_LAUNCH=1
       shift
@@ -215,6 +225,9 @@ XCODEBUILD_ARGS=(
 )
 if [[ -n "$DERIVED_DATA" ]]; then
   XCODEBUILD_ARGS+=(-derivedDataPath "$DERIVED_DATA")
+fi
+if [[ -n "$JOBS" ]]; then
+  XCODEBUILD_ARGS+=(-jobs "$JOBS")
 fi
 if [[ -z "$TAG" ]]; then
   XCODEBUILD_ARGS+=(

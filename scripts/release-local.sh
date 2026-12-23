@@ -512,11 +512,12 @@ else
   # reloads.sh --tag (behind remote-build --mode release) builds the prod
   # c11.app identity into derived-release.noindex, then returns a re-identified
   # STAGING copy. --clean --wmo match release.yml's cold,
-  # wholemodule, arm64-only build. The pristine c11.app is fetched below.
+  # wholemodule, arm64-only build. --release-cut keeps normal priority and caps
+  # xcodebuild's jobs, where a seat's build is niced. The pristine c11.app is fetched below.
   note "remote-build: $HOST tag=$REMOTE_TAG (cold, wholemodule, arm64)"
   set +e
   "$ROOT/scripts/remote-build.sh" --host "$HOST" --tag "$REMOTE_TAG" --mode release \
-    --clean --wmo 2>&1 | tee "$OUT/remote-build.out"
+    --release-cut --clean --wmo 2>&1 | tee "$OUT/remote-build.out"
   rb_status="${PIPESTATUS[0]}"
   set -e
   [[ "$rb_status" -eq 0 ]] || die "remote build failed (exit $rb_status); see $OUT/remote-build.out"

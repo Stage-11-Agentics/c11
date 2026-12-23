@@ -23,9 +23,12 @@ MUTANTS = (
     ("backstop-rerun-bundle", "c11-main-backstop.py", "        if result is not None and run > 1:\n", "        if False:\n", "test_quick_link_failure_in_the_logic_stage_reruns_with_a_new_bundle"),
     ("backstop-error-reason", "c11-main-backstop.py", "                return stage[\"description\"][:140]\n", "                pass\n", "test_unreadable_result_retries_once_then_errors_never_failure"),
     ("backstop-summary-retry", "c11-main-backstop.py", "time.sleep, tries=2)", "time.sleep, tries=1)", "test_unreadable_result_retries_once_then_errors_never_failure"),
+    ("backstop-jobs-app", "c11-main-backstop.py", 'str(derived), "-jobs", poller.XCODEBUILD_JOBS,', "str(derived),", "test_gate_runs_all_stages_and_classifies_real_exit_and_zero_tests"),
+    ("backstop-jobs-tests", "c11-main-backstop.py", '                              "-jobs", poller.XCODEBUILD_JOBS,\n', "", "test_gate_runs_all_stages_and_classifies_real_exit_and_zero_tests"),
 )
 # C11-561 guards in the PR poller, run against its own suite.
 POLLER_MUTANTS = (
+    ("poller-jobs", '        "-jobs", XCODEBUILD_JOBS,\n', "", "test_build_output_becomes_the_status"),
     ("poller-stale-cache", "if kind and elapsed < STALE_CACHE_S:", "if False:", "test_quick_link_failure_wipes_the_key_cache_and_rebuilds_once"),
     ("poller-stale-cache-codesign", "if kind and elapsed < STALE_CACHE_S:", "if kind == 'link' and elapsed < STALE_CACHE_S:", "test_quick_codesign_failure_twice_posts_the_real_failure"),
     ("poller-stale-cache-under-a-minute", "if kind and elapsed < STALE_CACHE_S:", "if kind:", "test_slow_or_ordinary_failure_keeps_the_cache"),

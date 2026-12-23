@@ -111,7 +111,8 @@ class PerfLaneTests(unittest.TestCase):
             perf.append_records(records, [{"head": self.HEAD, "state": "success", "run_id": "prior"}])
             metrics = {name: {"sample": 1} for name, _selector, _pattern in perf.BENCHMARKS}
 
-            def run_slot_runner(*_args, **kwargs):
+            def run_slot_runner(argv, **kwargs):
+                self.assertEqual(argv[argv.index("-jobs") + 1], "12")
                 self.assertEqual(kwargs["env"].get("TEST_RUNNER_C11_PERF_LANE"), "1",
                                  "the benchmarks read the flag inside the test runner")
                 kwargs["stdout"].write("[atlas-slots] acquired slot=2 load=normal tag=c11-perf-lane\n")
@@ -137,6 +138,7 @@ class PerfLaneTests(unittest.TestCase):
                 self.assertEqual(row["slot"], 2)
                 self.assertEqual(row["load_average"], [20.0, 21.0, 22.0])
                 self.assertEqual(row["elapsed_seconds"], 1.0)
+                self.assertEqual(row["xcodebuild_jobs"], 12)
 
     def test_three_failed_attempts_skip_but_errors_do_not_count(self):
         with tempfile.TemporaryDirectory() as temp:

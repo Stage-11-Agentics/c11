@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = tempfile.TemporaryDirectory()
@@ -427,6 +428,31 @@ class CloneLockRelease(unittest.TestCase):
         self.assertTrue(lock.path.exists())
         import shutil
         shutil.rmtree(lock.path)
+
+
+class Build(unittest.TestCase):
+    def test_build_caps_xcodebuild_at_half_the_hosts_cores(self):
+        root = T / "build-cap"
+        xcode, worktree, run_dir = root / "Xcode.app", root / "worktree", root / "run"
+        for folder in (xcode / "Contents/Developer/usr/bin", worktree, run_dir, root / "cache"):
+            folder.mkdir(parents=True)
+        seen = root / "argv.txt"
+        fake = xcode / "Contents/Developer/usr/bin/xcodebuild"
+        fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + str(seen) + "'\n")
+        fake.chmod(0o755)
+        slots = root / "slots.py"
+        slots.write_text("import os, sys\nos.execv(sys.argv[2], sys.argv[2:])\n")
+        # /usr/bin/python3 is Xcode's shim, which the stand-in Xcode cannot serve: run this Python.
+        real = lane.subprocess.Popen
+        python = lambda argv, **kwargs: real([sys.executable, *argv[1:]], **kwargs)
+        with patch.object(lane.subprocess, "Popen", python), patch.object(lane, "XCODE_APP", xcode), \
+                patch.object(lane, "SLOT_RUNNER_OVERRIDE", str(slots)), \
+                patch.object(lane, "dependency_cache", return_value=root / "cache"):
+            result = lane.build_for_testing(root, worktree, run_dir, {})
+        self.assertTrue(result["ok"], result)
+        argv = seen.read_text().splitlines()
+        self.assertEqual(argv[argv.index("-jobs") + 1], "12")
+        self.assertEqual(argv[-1], "build-for-testing")
 
 
 class GuestDeadline(unittest.TestCase):

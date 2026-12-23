@@ -396,7 +396,10 @@ class ReleaseLocalStageTests(unittest.TestCase):
         run = box.run("--stage", TAG)
         self.assertEqual(run.code, 0, run.output)
         self.assertIn(f"fetching pristine c11.app from {products.parent.parent.parent}", run.output)
-        self.assertEqual(len(calls_of(run, "remote-build.sh")), 1)
+        builds = calls_of(run, "remote-build.sh")
+        self.assertEqual(len(builds), 1)
+        # The release itself builds at normal priority, capped; without the flag it would be niced.
+        self.assertIn("--release-cut", builds[0]["argv"])
         fetched = [c["argv"][-2] for c in calls_of(run, "rsync")]
         self.assertEqual(fetched[0], str(products / "c11.app"))
         with (box.out / "stage" / "c11.app" / "Contents" / "Info.plist").open("rb") as handle:

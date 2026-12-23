@@ -29,6 +29,8 @@ from datetime import datetime
 REPO_URL = "https://github.com/Stage-11-Agentics/c11.git"
 # The slot runner comes from the tested checkout (main's current copy), not an older installed one.
 SLOT_RUNNER_OVERRIDE = os.environ.get("C11_HOST_TESTS_SLOT_RUNNER")
+# Half the build host's 24 cores: this lane keeps normal priority and leaves the rest to other work.
+XCODEBUILD_JOBS = "12"
 XCODE_APP = Path(os.environ.get("C11_HOST_TESTS_XCODE", "/Applications/Xcode-26.3.app"))
 TART = os.environ.get("C11_HOST_TESTS_TART", "/opt/homebrew/bin/tart")
 SANDBOX_ROOT = Path(os.environ.get("C11_HOST_TESTS_SANDBOX_ROOT", str(Path.home() / ".c11-sandbox")))
@@ -526,6 +528,7 @@ def build_for_testing(root: Path, worktree: Path, run_dir: Path, live: dict) -> 
         "-scheme", "c11-unit", "-configuration", "Debug", "-destination", "platform=macOS",
         "-derivedDataPath", str(derived),
         "-clonedSourcePackagesDirPath", str(root / "cache" / "SourcePackages"),
+        "-jobs", XCODEBUILD_JOBS,
         "COMPILER_INDEX_STORE_ENABLE=NO", "build-for-testing",
     ]
     env = dict(os.environ)

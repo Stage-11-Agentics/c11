@@ -132875,43 +132875,43 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin"
+            "value": "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin, --handle-stdin with either"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only には --url-stdin か --close を指定します。--if-open と --local-storage は --url-stdin と併せて使います"
+            "value": "browser open: --operator-only には --url-stdin か --close を指定します。--if-open と --local-storage は --url-stdin と併せて使い、--handle-stdin はどちらとも併用できます"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only приймає --url-stdin або --close; --if-open і --local-storage вказуються з --url-stdin"
+            "value": "browser open: --operator-only приймає --url-stdin або --close; --if-open і --local-storage вказуються з --url-stdin, --handle-stdin — з будь-яким із них"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only에는 --url-stdin 또는 --close를 지정합니다. --if-open과 --local-storage는 --url-stdin과 함께 사용합니다"
+            "value": "browser open: --operator-only에는 --url-stdin 또는 --close를 지정합니다. --if-open과 --local-storage는 --url-stdin과 함께 사용하고, --handle-stdin은 둘 중 어느 것과도 함께 사용할 수 있습니다"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 须与 --url-stdin 一起使用"
+            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 须与 --url-stdin 一起使用，--handle-stdin 可与两者中任一个一起使用"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 須與 --url-stdin 一起使用"
+            "value": "browser open: --operator-only 接受 --url-stdin 或 --close；--if-open 和 --local-storage 須與 --url-stdin 一起使用，--handle-stdin 可與兩者中任一個一起使用"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "browser open: для --operator-only нужен --url-stdin или --close; --if-open и --local-storage указываются с --url-stdin"
+            "value": "browser open: для --operator-only нужен --url-stdin или --close; --if-open и --local-storage указываются с --url-stdin, --handle-stdin — с любым из них"
           }
         }
       }
@@ -133006,6 +133006,100 @@
           "stringUnit": {
             "state": "translated",
             "value": "c11 не удалось ограничить передачу данных входа этой страницы только её собственным сервером, поэтому страница не загружена. Откройте её снова, чтобы повторить попытку."
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.badHandle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--handle-stdin needs a random handle on standard input: 32 to 128 letters, digits, - or _"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--handle-stdin には標準入力でランダムなハンドルを渡す必要があります: 32～128 文字の ASCII 英字、数字、- または _"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--handle-stdin потребує випадкового дескриптора зі стандартного вводу: від 32 до 128 символів — літери ASCII, цифри, - або _"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--handle-stdin에는 표준 입력으로 무작위 핸들이 필요합니다: 32~128자의 ASCII 영문자, 숫자, - 또는 _"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--handle-stdin 需要从标准输入提供随机句柄：32 到 128 个字符，可用 ASCII 字母、数字、- 或 _"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "--handle-stdin 需要從標準輸入提供隨機控制代碼：32 到 128 個字元，可用 ASCII 字母、數字、- 或 _"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "для --handle-stdin нужен случайный дескриптор из стандартного ввода: от 32 до 128 символов — буквы ASCII, цифры, - или _"
+          }
+        }
+      }
+    },
+    "browser.operatorOnly.held": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the operator, or the program that opened this page, can change or close it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このページを変更したり閉じたりできるのは、オペレーターか、このページを開いたプログラムだけです。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Змінити чи закрити цю сторінку може лише оператор або програма, яка її відкрила."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 페이지는 운영자 또는 페이지를 연 프로그램만 변경하거나 닫을 수 있습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有操作者或打开此页面的程序可以更改或关闭它。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有操作者或開啟此頁面的程式可以變更或關閉它。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить или закрыть эту страницу может только оператор или программа, которая её открыла."
           }
         }
       }

@@ -65,7 +65,7 @@ The build host runs other workloads beside c11's, so every c11 compile there eit
 | Perf lane (`scripts/c11-perf-lane.py`), never niced because that would skew its benchmarks | normal | `-jobs 12` |
 | The release build (`scripts/release-local.sh`, through `remote-build.sh --release-cut`) | normal | `-jobs 12` |
 
-`-jobs` limits concurrent build operations. It does not limit test workers, nor the code-generation threads inside one whole-module Swift compile (`-num-threads` stays at the core count), so the release build, the only whole-module one, can still pass 12 cores while it compiles its largest module. The poller, the backstop, the host-app lane and the perf lane run installed copies of their scripts, so a change to a cap reaches each only through its own update procedure; `remote-build.sh` ships its requester's copy.
+`-jobs` limits concurrent build operations. It does not limit test workers, nor the code-generation threads inside one whole-module Swift compile (`-num-threads` stays at the core count), so the release build, the only whole-module one, can still pass 12 cores while it compiles its largest module. Nor does it limit the `zig build` a build phase runs when the Ghostty CLI helper is not cached. The poller, the backstop, the host-app lane and the perf lane run installed copies of their scripts, so a change to a cap reaches each only through its own update procedure. `remote-build.sh` ships its requester's copy, so a checkout older than this rule still builds at normal priority until it merges `main`. A build script started by hand on the build host gets neither rule: prefix it with `nice -n 10`.
 
 ## Release heads
 

@@ -824,6 +824,20 @@ class RoutingTests(unittest.TestCase):
                 log = (artifacts / "build.log").read_text()
                 self.assertEqual(" --jobs 12" in log, release_cut, log)
 
+    def test_the_command_line_takes_release_cut_only_with_release_mode(self):
+        base = ["remote_build.py", "--host", "studio", "--tag", "fixture"]
+        with patch.object(remote, "client", return_value=0) as client:
+            for extra, expected in (([], False), (["--mode", "release"], False),
+                                    (["--mode", "release", "--release-cut", "--clean", "--wmo"], True)):
+                with patch.object(sys, "argv", base + extra):
+                    self.assertEqual(remote.main(), 0)
+                self.assertIs(client.call_args[0][0].release_cut, expected, extra)
+            client.reset_mock()
+            with patch.object(sys, "argv", base + ["--release-cut"]), patch("sys.stderr"), \
+                    self.assertRaises(SystemExit):
+                remote.main()
+            client.assert_not_called()
+
     def test_reloads_hands_its_jobs_cap_to_xcodebuild(self):
         root = self.base / "reloads"
         shutil.copytree(ROOT / "scripts" / "lib", root / "scripts/lib")

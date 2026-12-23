@@ -344,6 +344,7 @@ final class ScriptWindow: NSObject {
             command.scriptErrorString = AppleScriptStrings.windowUnavailable
             return nil
         }
+        guard !holdsPage(state?.workspaceManager.workspaces ?? [], command) else { return nil }
 
         // A script asked for this exact window; no prompt, which would stall it.
         AppDelegate.shared?.closeMainWindowWithoutPrompt(window) ?? window.performClose(nil)
@@ -472,6 +473,8 @@ final class ScriptWorkspace: NSObject {
             command.scriptErrorString = AppleScriptStrings.workspaceUnavailable
             return nil
         }
+
+        guard !holdsPage([workspace], command) else { return nil }
 
         if state.workspaceManager.workspaces.count > 1 {
             state.workspaceManager.closeWorkspace(workspace)
@@ -717,4 +720,13 @@ private enum ScriptSplitDirection {
         case .up: return .up
         }
     }
+}
+
+/// C11-761: an agent's script may not close a page its program holds, any more than its socket command may.
+@MainActor
+private func holdsPage(_ closing: [Workspace], _ command: NSScriptCommand) -> Bool {
+    guard OperatorOnlyBrowsers.shared.held(closing: Set(closing.flatMap(\.panels.keys))) != nil else { return false }
+    command.scriptErrorNumber = errAEEventFailed
+    command.scriptErrorString = OperatorOnlyHold.refusalMessage
+    return true
 }

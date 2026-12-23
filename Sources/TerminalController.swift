@@ -7068,6 +7068,8 @@ class TerminalController {
     func closeWindow(_ arg: String) -> String {
         let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let windowId = UUID(uuidString: trimmed) else { return "ERROR: Invalid window id" }
+        let held = v2MainSync { heldPageRefusal(closingWindow: windowId) != nil }
+        guard !held else { return "ERROR: " + OperatorOnlyHold.refusalMessage }
         let result = v2MainSync { AppDelegate.shared?.closeMainWindow(windowId: windowId) ?? .notFound }
         switch result {
         case .closed:
@@ -8176,12 +8178,16 @@ class TerminalController {
         guard let uuid = UUID(uuidString: workspaceId) else { return "ERROR: Invalid tab ID" }
 
         var success = false
+        var held = false
         v2MainSync {
             if let workspace = workspaceManager.workspaces.first(where: { $0.id == uuid }) {
+                held = Self.heldPageRefusal(closing: workspace.panels.keys) != nil
+                guard !held else { return }
                 workspaceManager.closeWorkspace(workspace)
                 success = true
             }
         }
+        if held { return "ERROR: " + OperatorOnlyHold.refusalMessage }
         return success ? "OK" : "ERROR: Tab not found"
     }
 
@@ -11067,6 +11073,10 @@ class TerminalController {
                 return
             }
 
+            guard Self.heldPageRefusal(closing: [targetSurfaceId]) == nil else {
+                result = "ERROR: " + OperatorOnlyHold.refusalMessage
+                return
+            }
             // Socket commands must be non-interactive: bypass close-confirmation gating.
             workspace.closePanel(targetSurfaceId, force: true)
             result = "OK"

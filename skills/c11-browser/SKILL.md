@@ -49,13 +49,15 @@ Notes:
 
 ## A page only the operator may use
 
-`c11 browser open --operator-only --url-stdin` opens a page only the operator uses: every browser command that reads or acts on it, yours included, answers `operator_only`; listings and `url` still show its bare address and title, and the panel can still be moved, renamed or closed. Use it when the page holds the operator's own controls or its address holds a sign-in token. The URL goes in on standard input, never as an argument, and c11 shows, saves and logs it without its query.
+`c11 browser open --operator-only --url-stdin` opens a page only the operator uses: every browser command that reads or acts on it, yours included, answers `operator_only`; listings and `url` still show its bare address and title, and the panel can still be moved, renamed and, unless it is held (below), closed. Use it when the page holds the operator's own controls or its address holds a sign-in token. The URL goes in on standard input, never as an argument, and c11 shows, saves and logs it without its query.
 
 ```bash
 printf '%s' "$SIGN_IN_URL" | c11 --json browser open --operator-only --url-stdin
 ```
 
 Your panel has one such page: a second open points it at the new URL, and it closes when your panel closes, or with `--operator-only --close`. `--if-open` points an open one and never opens one (`"opened": "none"`). `--local-storage KEY=VALUE` sets a value on the page's own origin before it loads. The page has its own cookies, apart from every browser profile and every other such page; it loads nothing from its own host on another port, and a link to another server opens in an ordinary panel. Plain `http://` works for loopback and hosts the operator has allowed; `--allow-insecure-http` does not apply. Run it from the panel it is for; c11 checks where the command comes from.
+
+**To keep the page from other commands in your own terminal** (a program whose agent runs a shell there), add `--handle-stdin` and put a random handle, 32 to 128 letters, digits, `-` or `_`, on the last line of standard input: after the URL, or alone with `--close`. While the process that ran the command lives, c11 refuses everyone without that handle (`operator_only_held`) who would re-point the page, set its storage, or close it with any command; the operator still can. The first call takes the hold even when `--if-open` finds no page. Closing the calling panel still closes the page. Keep the handle out of arguments, the environment and files.
 
 ## Browser Profiles
 

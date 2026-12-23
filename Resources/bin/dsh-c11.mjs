@@ -13,7 +13,8 @@
 //
 // It answers no approval and no question, stores nothing, and writes no dsh setting. While the
 // console is up, the sign-in token never reaches the screen: c11 gets it on the standard input of
-// `c11 browser open`, and nothing else does. dsh treats an uncaught error anywhere in the process
+// `c11 browser open`, and nothing else does. The same goes for the handle that lets only this plugin
+// re-point or close the page: the agent's own commands come from this terminal too. dsh treats an uncaught error anywhere in the process
 // as fatal, so every callback here is guarded: a failure costs a c11 feature, never dsh.
 // It imports nothing from dsh and declares no dsh version, because a mismatch would disable it.
 //
@@ -21,7 +22,7 @@
 // Both sides are tested against tests/fixtures/dsh-console-screens.json.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -110,7 +111,7 @@ export const internals = { promptRow, textWidth, echoBlock, replyBlock, toolLine
 const state = (globalThis[Symbol.for('com.stage11.c11.dsh')] ??= {
   launch: null, stdoutWrite: null, stderrWrite: null, sessionId: null, draft: '', pasting: false,
   waiting: [], waits: new Map(), turn: null, signInUrl: null, announced: false, terminalWatched: false,
-  web: { mayBeOpen: false, shown: null, call: null, tail: Promise.resolve() }, hungUp: false, disposed: false,
+  web: { handle: randomBytes(32).toString('base64url'), mayBeOpen: false, shown: null, call: null, tail: Promise.resolve() }, hungUp: false, disposed: false,
 })
 
 const SESSION_ID = /^session-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -195,8 +196,8 @@ function makeReporter(sessionID) {
   })
   // For the process's last moment. It waits for c11: a command whose parent is gone is no longer
   // known to come from this panel, and c11 refuses it.
-  const leave = args => {
-    if (on) spawnSync(cli, ['--socket', socket, ...args], { env: childEnv, stdio: 'ignore', timeout: 2000 })
+  const leave = (args, stdin) => {
+    if (on) spawnSync(cli, ['--socket', socket, ...args], { env: childEnv, input: stdin, stdio: ['pipe', 'ignore', 'ignore'], timeout: 2000 })
   }
   return {
     run, call, leave, event, panel, relay,
@@ -236,8 +237,7 @@ function makeConsole({ onSubmit, onInterrupt, guard }) {
 
   const withhold = text => {
     let clean = text.replace(/([?&]token=)[^\s&"'<>]+/g, '$1[withheld]')
-    const token = signInToken()
-    if (token) clean = clean.replaceAll(token, '[withheld]')
+    for (const secret of [signInToken(), state.web.handle]) if (secret) clean = clean.replaceAll(secret, '[withheld]')
     return clean
   }
   const say = text => { queue += withhold(text); paint() }
@@ -443,9 +443,12 @@ const signInToken = () => {
 // ---- the web page in a panel of its own ----
 // c11 owns that panel: one per agent panel, closed with it, and no agent can read or drive it.
 // Here it is opened on request, given each new server's address, and closed when dsh stops.
+// Every call carries the handle. c11 then refuses these calls to everyone else in this terminal while
+// this process lives, from the first one, which is made before the agent gets its first prompt.
 const SELECTED_SESSION = 'dsh.sessions.current' // where dsh's page keeps the session it shows
 function makeWebPanel({ c11, say, guard }) {
   const web = state.web
+  web.held ??= new Promise(resolve => { web.answered = resolve })
   // `onlyIfOpen`: this server's address for a panel that is already there; it never opens one.
   const show = guard((onlyIfOpen = false, attempt = 0) => {
     if (c11.relay) { // c11 forwards no port from another machine
@@ -460,11 +463,12 @@ function makeWebPanel({ c11, say, guard }) {
       const url = state.signInUrl
       if (onlyIfOpen && web.shown === url) return // the operator's page is on this server already
       const { reply, error } = await c11.call([
-        '--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin',
+        '--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin', '--handle-stdin',
         '--local-storage', `${SELECTED_SESSION}=${JSON.stringify({ sessionId: state.sessionId })}`,
         ...(onlyIfOpen ? ['--if-open'] : []),
-      ], url, child => { web.call = child; web.mayBeOpen = true })
+      ], `${url}\n${web.handle}\n`, child => { web.call = child; web.mayBeOpen = true })
       web.call = null
+      web.answered()
       if (error) {
         // c11 may still be starting; a panel left on the old address would only show an error.
         if (onlyIfOpen && attempt < 5) setTimeout(() => show(true, attempt + 1), 2000).unref()
@@ -485,11 +489,13 @@ function makeWebPanel({ c11, say, guard }) {
     if (!state.disposed || state.hungUp || !web.mayBeOpen) return
     try {
       web.call?.kill()
-      c11.leave(['browser', 'open', '--operator-only', '--close'])
+      c11.leave(['browser', 'open', '--operator-only', '--close', '--handle-stdin'], web.handle)
     } catch { /* the agent panel's close still takes it */ }
   })
   web.watched = true
-  return { show }
+  // c11 has answered once. A c11 that does not is not waited for.
+  const held = () => c11.relay ? undefined : Promise.race([web.held, new Promise(resolve => { setTimeout(resolve, 2000).unref() })])
+  return { show, held }
 }
 
 export function apply(ctx) {
@@ -865,8 +871,10 @@ function start(ctx) {
     const current = agent.model?.current?.()
     if (current) setModel(current.provider, current.model)
     if (resumed) pushConversation(agent.session)
-    ready = true
     web.show(true)
+    await web.held()
+    if (stopped) return
+    ready = true
     c11.activity(running ? 'working' : 'idle')
     tell(running ? 'working' : 'idle')
     if (!c11.relay) guard(() => mail.start(agent))()

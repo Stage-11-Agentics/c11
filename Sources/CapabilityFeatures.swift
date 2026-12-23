@@ -71,7 +71,8 @@ struct CapabilityFeatures {
         Entry(id: .windowMove, version: 1, enabled: true),
         Entry(id: .displayList, version: 1, enabled: true),
         Entry(id: .show, version: 1, enabled: true),
-        Entry(id: .browserOperatorOnly, version: 1, enabled: true),
+        // 2: a page can be held by the program that opened it, `page_handle` (C11-761).
+        Entry(id: .browserOperatorOnly, version: 2, enabled: true),
     ])
 
     private let entries: [ID: Entry]

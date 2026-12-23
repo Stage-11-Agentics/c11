@@ -875,6 +875,8 @@ extension TerminalController {
                 return
             }
 
+            if let refusal = Self.heldPageRefusal(closing: [surfaceId]) { result = refusal; return }
+
             // C11H-24: read before the close removes the panel. The end itself
             // runs in the explicit-close path; `panel.end_status` reports it.
             let endsSession = HCSessionEnd.coordinator != nil && ws.closeHoldsHCSession(panelIds: [surfaceId])

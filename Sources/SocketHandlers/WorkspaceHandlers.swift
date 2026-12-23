@@ -362,8 +362,11 @@ extension TerminalController {
 
         var found = false
         var endingPanelIds: [UUID] = []
+        var refusal: V2CallResult?
         v2MainSync {
             if let ws = workspaceManager.workspaces.first(where: { $0.id == wsId }) {
+                refusal = Self.heldPageRefusal(closing: ws.panels.keys)
+                guard refusal == nil else { return }
                 // C11H-24: the hc panels whose sessions this close ends.
                 if HCSessionEnd.coordinator != nil {
                     endingPanelIds = ws.panels.keys.filter { ws.closeHoldsHCSession(panelIds: [$0]) }
@@ -374,6 +377,7 @@ extension TerminalController {
                 found = true
             }
         }
+        if let refusal { return refusal }
 
         let windowId = v2ResolveWindowId(workspaceManager: workspaceManager)
         return found
@@ -1596,6 +1600,7 @@ extension TerminalController {
                     return
                 }
                 let candidates = Array(workspaceManager.workspaces.prefix(index)).filter { !$0.isPinned }
+                if let refusal = Self.heldPageRefusal(closing: candidates.flatMap(\.panels.keys)) { result = refusal; return }
                 let closed = closeWorkspaces(candidates)
                 finish(["closed": closed])
 
@@ -1610,6 +1615,7 @@ extension TerminalController {
                 } else {
                     candidates = []
                 }
+                if let refusal = Self.heldPageRefusal(closing: candidates.flatMap(\.panels.keys)) { result = refusal; return }
                 let closed = closeWorkspaces(candidates)
                 finish(["closed": closed])
 

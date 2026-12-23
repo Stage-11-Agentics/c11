@@ -1543,6 +1543,8 @@ extension TerminalController {
                 return
             }
 
+            if let refusal = Self.heldPageRefusal(closing: [targetId]) { result = refusal; return }
+
             // C11H-104: the ref the panel had before the close; one minted
             // afterwards is the next ordinal, a panel that never existed.
             let surfaceRef = v2Ref(kind: .surface, uuid: targetId)

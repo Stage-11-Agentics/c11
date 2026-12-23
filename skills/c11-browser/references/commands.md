@@ -22,6 +22,8 @@ This maps common `agent-browser` usage to `c11 browser` usage.
 ```bash
 c11 browser open <url>                        # opens in caller's workspace (uses C11_WORKSPACE_ID)
 c11 browser open --operator-only --url-stdin  # a page no browser command reads or acts on; URL on stdin
+c11 browser open --operator-only --url-stdin --handle-stdin  # and only this program re-points or closes; URL, then a random handle
+c11 browser open --operator-only --hold --handle-stdin       # gives c11 the handle before there is a page; opens nothing
 c11 browser open <url> --workspace <id|ref>   # opens in a specific workspace
 c11 browser <panel> goto <url>
 c11 browser <panel> back|forward|reload

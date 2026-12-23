@@ -1,5 +1,5 @@
 // Resources/bin/dsh-c11.mjs driven through a stand-in for dsh, a small terminal and a fake c11 CLI.
-// No dsh, no network, no model. Run: node tests/test_dsh_plugin.mjs
+// No dsh, no network, no model. Run: node tests/test_dsh_plugin.mjs [<share>/<shares> | <title>]
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
@@ -30,12 +30,14 @@ const cli = path.join(temp, 'c11')
 fs.writeFileSync(cli, `#!/usr/bin/env node
 const args = process.argv.slice(2)
 let stdin = ''
-if (args.includes('--stdin') || args.includes('--url-stdin')) stdin = require('node:fs').readFileSync(0, 'utf8')
+if (['--stdin', '--url-stdin', '--handle-stdin'].some(flag => args.includes(flag))) stdin = require('node:fs').readFileSync(0, 'utf8')
 require('node:fs').appendFileSync(process.env.FAKE_C11_LOG, JSON.stringify({ args: args[0] === '--socket' ? args.slice(2) : args, parent: process.ppid, stdin, pid: process.env.C11_AGENT_INTERACTIVE_PID }) + '\\n')
 if (args.includes('browser') && !args.includes('--close')) {
   // Answers as c11 does: a panel opens once, and --if-open never opens one.
   const fs = require('node:fs'), open = process.env.FAKE_C11_LOG + '.open'
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_C11_SLOW_MS || 0))
   if (process.env.FAKE_C11_REFUSES || fs.existsSync(process.env.FAKE_C11_LOG + '.refuse')) { console.error('Error: ' + process.env.FAKE_C11_REFUSES); process.exit(1) }
+  if (args.includes('--hold')) { console.log(JSON.stringify({ opened: 'none' })); process.exit(0) }
   const had = fs.existsSync(open)
   if (!had && !args.includes('--if-open')) fs.writeFileSync(open, '')
   console.log(JSON.stringify(had ? { opened: 'existing', panel_id: 'WEB' } : args.includes('--if-open') ? { opened: 'none' } : { opened: 'new', panel_id: 'WEB', placement_strategy: process.env.FAKE_C11_PLACEMENT }))
@@ -78,7 +80,7 @@ class Terminal {
 let runs = 0
 async function boot({ cols = 80, env = {}, controller = {}, terminal = true, before = () => {} } = {}) {
   const log = path.join(temp, `calls-${++runs}.log`)
-  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY', 'C11_DSH_NATIVE_MAIL_DISABLED', 'FAKE_C11_PLACEMENT']) delete process.env[key]
+  for (const key of ['C11_DSH_SESSION', 'C11_DSH_NEW_SESSION', 'C11_DSH_MODEL', 'C11_AGENT_PROMPT', 'C11_DSH_CONSOLE_DISABLED', 'FAKE_C11_REFUSES', 'C11_DSH_RELAY', 'C11_DSH_NATIVE_MAIL_DISABLED', 'FAKE_C11_PLACEMENT', 'FAKE_C11_SLOW_MS']) delete process.env[key]
   Object.assign(process.env, {
     C11_AGENT_HOOK_CLI: cli, C11_SOCKET_PATH: '/fake.sock', FAKE_C11_LOG: log, C11_AGENT_INTERACTIVE_PID: '1',
     C11_PANEL_ID: 'PANEL', C11_TAB_ID: 'PANEL', C11_WORKSPACE_ID: 'WORKSPACE', DSH_HOME: path.join(temp, `home-${runs}`), ...env,
@@ -145,7 +147,9 @@ async function boot({ cols = 80, env = {}, controller = {}, terminal = true, bef
     reports: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
       .filter(({ args }) => !args.includes('browser')),
     web: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
-      .filter(({ args }) => args.includes('browser')),
+      .filter(({ args }) => args.includes('browser') && !args.includes('--hold')),
+    holds: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+      .filter(({ args }) => args.includes('--hold')),
     exit: () => { for (const listener of process.listeners('exit')) if (listener !== tidy) listener(0) },
     kinds: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
       .filter(({ args }) => !args.includes('browser')).map(({ args, stdin }) => (stdin ? JSON.parse(stdin).native_event : args.slice(0, 2).join(' '))),
@@ -192,6 +196,7 @@ async function mailbox({ env = {}, prompt } = {}) {
     dsh, queue, asked, opening, frames, subscribed,
     ring: (id, sentAt = Date.now()) => peers.at(-1).write(JSON.stringify({ type: 'deliver', delivery_id: id, text: DOORBELL, sent_at_ms: sentAt }) + '\n'),
     claim: () => { const message = queue.shift(); dsh.fire('agent/inbox/claimed', { agent: dsh.agentFor('session-new'), message, turn: 1 }); return message },
+    drop: () => peers.at(-1).destroy(),
     end: () => { dsh.stop(); for (const peer of peers) peer.destroy(); server.close() },
   }
 }
@@ -386,10 +391,86 @@ const tests = {
     dsh.type('/web\r')
     await until('the second', () => dsh.term.text.includes('shows this session, signed in'))
     const [, first, second] = dsh.web()
-    assert.deepEqual(first.args, ['--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin',
+    assert.deepEqual(first.args, ['--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin', '--handle-stdin',
       '--local-storage', 'dsh.sessions.current={"sessionId":"session-new"}'])
-    assert.deepEqual([first.stdin, second.args], [dsh.url, first.args])
+    assert.deepEqual([first.stdin.split('\n')[0], second.args], [dsh.url, first.args])
     assert.ok(!JSON.stringify([...dsh.reports(), ...dsh.web()].map(({ args }) => args)).includes('SECRET'), 'the token is in an argument list')
+    dsh.stop()
+  },
+
+  async 'every call for the page carries one handle, which goes nowhere else'() {
+    const handleOf = ({ stdin }) => stdin.trimEnd().split('\n').at(-1)
+    const dsh = await boot({ cols: 200 })
+    await until('the session', () => dsh.kinds().includes('agent-hook idle'))
+    dsh.type('/web\r')
+    await until('/web', () => dsh.term.text.includes('is open beside this panel'))
+    const handle = handleOf(dsh.web()[0])
+    assert.match(handle, /^[A-Za-z0-9_-]{43}$/)
+    dsh.stop()
+    await dsh.start() // the plugin again, in the same process
+    await until('the session again', () => dsh.kinds().filter(kind => kind === 'agent-hook idle').length === 2)
+    dsh.type('/web\r')
+    await until('the second', () => dsh.term.text.includes('shows this session, signed in'))
+    dsh.stdout.write(`a log line with ${handle}\n`)
+    dsh.event('assistant/message', reply(`and a reply with ${handle}`))
+    await until('the lines', () => dsh.term.text.includes('a reply with [withheld]'))
+    dsh.stop(); dsh.exit()
+    const calls = [...dsh.holds(), ...dsh.web()]
+    assert.ok(dsh.holds().length && calls.length >= 5 && calls.at(-1).args.includes('--close'))
+    assert.deepEqual(calls.map(handleOf), calls.map(() => handle))
+    assert.ok(calls.every(({ args }) => args.includes('--handle-stdin')))
+    assert.ok(!dsh.term.bytes.includes(handle), 'the handle reached the terminal')
+    assert.ok(![...calls, ...dsh.reports()].some(({ args }) => JSON.stringify(args).includes(handle)), 'the handle is in an argument list')
+    assert.ok(!dsh.reports().some(({ stdin }) => stdin.includes(handle)), 'the handle is in a report')
+    assert.ok(!Object.values(process.env).some(value => value.includes(handle)), 'the agent\'s shell would inherit the handle')
+    const other = await boot()
+    await until('the other session', () => other.web().length === 1)
+    assert.notEqual(handleOf(other.web()[0]), handle)
+    other.stop()
+  },
+
+  async 'c11 has the handle before the agent gets a prompt, and is asked again until it has'() {
+    const slow = await boot({ env: { C11_AGENT_PROMPT: 'go', FAKE_C11_SLOW_MS: '400' } })
+    await until('the hold', () => slow.holds().length === 1)
+    await sleep(150)
+    assert.equal(slow.calls.prompt.length, 0, 'the agent could have taken the page first')
+    await until('the brief', () => slow.calls.prompt.length === 1)
+    slow.stop()
+
+    const refused = await boot({ env: { C11_AGENT_PROMPT: 'go' }, before: () => fs.writeFileSync(`${path.join(temp, `calls-${runs}.log`)}.refuse`, '') })
+    await until('the first try', () => refused.holds().length === 1)
+    await sleep(300)
+    assert.equal(refused.calls.prompt.length, 0, 'an answer that is no is no hold')
+    fs.rmSync(refused.log + '.refuse')
+    await until('the brief', () => refused.calls.prompt.length === 1)
+    assert.equal(refused.holds().length, 2)
+    await sleep(1200)
+    assert.equal(refused.holds().length, 2, 'once c11 has it, it is not told again')
+    refused.stop()
+  },
+
+  async 'a c11 that answers too late does not hold the agent back'() {
+    const stuck = await boot({ env: { C11_AGENT_PROMPT: 'go', FAKE_C11_SLOW_MS: '2200' } })
+    await until('the brief', () => stuck.calls.prompt.length === 1)
+    stuck.stop()
+    await sleep(1800)
+    assert.equal(stuck.web().length, 0, 'a plugin that has stopped asked for the page')
+  },
+
+  async 'a c11 that starts again is given the handle again'() {
+    const mail = await mailbox()
+    await until('the subscription', () => mail.subscribed.length === 1)
+    await sleep(100)
+    assert.equal(mail.dsh.holds().length, 1)
+    mail.drop()
+    await until('the second hold', () => mail.dsh.holds().length === 2)
+    assert.equal(mail.dsh.holds()[1].stdin, mail.dsh.holds()[0].stdin)
+    mail.end()
+  },
+
+  async 'the signal that opens the debugger does nothing'() {
+    const dsh = await boot()
+    assert.ok(process.listenerCount('SIGUSR1') > 0)
     dsh.stop()
   },
 
@@ -434,7 +515,7 @@ const tests = {
       const now = closes(dsh)
       await sleep(250)
       assert.equal(closes(dsh).length, now.length)
-      assert.deepEqual(now.map(({ args }) => args), how === 'orderly' ? [['browser', 'open', '--operator-only', '--close']] : [], how)
+      assert.deepEqual(now.map(({ args }) => args), how === 'orderly' ? [['browser', 'open', '--operator-only', '--close', '--handle-stdin']] : [], how)
       assert.ok(now.every(({ parent }) => parent === process.pid))
       if (how === 'crash') dsh.stop()
     }
@@ -814,8 +895,10 @@ const escaped = []
 process.on('uncaughtException', error => escaped.push(error))
 process.on('unhandledRejection', error => escaped.push(error))
 let failed = 0
-for (const [title, test] of Object.entries(tests)) {
-  if (process.argv[2] && !title.includes(process.argv[2])) continue
+// `2/3` runs every third test from the second, so shares can run side by side; other text picks by title.
+const share = /^(\d+)\/(\d+)$/.exec(process.argv[2] ?? '')
+for (const [index, [title, test]] of Object.entries(tests).entries()) {
+  if (share ? index % share[2] !== share[1] - 1 : process.argv[2] && !title.includes(process.argv[2])) continue
   try {
     await test()
     if (escaped.length) throw escaped.splice(0)[0]

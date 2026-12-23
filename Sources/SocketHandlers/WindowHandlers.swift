@@ -401,11 +401,21 @@ extension TerminalController {
         }
     }
 
+    func heldPageRefusal(closingWindow windowId: UUID) -> V2CallResult? {
+        let workspaces = AppDelegate.shared?.workspaceManagerFor(windowId: windowId)?.workspaces ?? []
+        return Self.heldPageRefusal(closing: workspaces.flatMap(\.panels.keys))
+    }
+
     private func v2WindowClose(params: [String: Any]) -> V2CallResult {
         guard let windowId = v2UUID(params, "window_id") else {
             return .err(code: "invalid_params", message: "Missing or invalid window_id", data: nil)
         }
-        let result = v2MainSync { AppDelegate.shared?.closeMainWindow(windowId: windowId) ?? .notFound }
+        var refusal: V2CallResult?
+        let result = v2MainSync {
+            refusal = heldPageRefusal(closingWindow: windowId)
+            return refusal == nil ? AppDelegate.shared?.closeMainWindow(windowId: windowId) ?? .notFound : .invalidState
+        }
+        if let refusal { return refusal }
         switch result {
         case .closed:
             return .ok([

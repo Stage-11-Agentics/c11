@@ -1418,11 +1418,27 @@ extension TerminalController {
                 guard let context, context.relayMachine == nil, let caller = context.callerPanelId,
                       AppDelegate.shared?.workspaceContainingPanel(panelId: caller) != nil,
                       let key = HCProcessAdmission.shared.panelIdentity(caller)?.key ?? context.hcInventory?.panelBindings[caller],
+                      let terminal = context.verifiedHCTerminal,
                       MailboxCaptainCaller.verify(panel: caller, key: key, peerPID: context.callerPID,
-                                                  inventory: context.hcInventory, admitted: context.verifiedHCTerminal) else {
+                                                  inventory: context.hcInventory, admitted: terminal) else {
                     return .err(code: "no_caller", message: String(localized: "browser.operatorOnly.noCaller",
                         defaultValue: "run c11 browser open --operator-only inside the c11 panel it is for"), data: nil)
                 }
+                // C11-761: and, while a program holds the page, from that program.
+                var hold: OperatorOnlyHold?
+                if params["page_handle"] != nil {
+                    hold = OperatorOnlyHold.holder(for: terminal).flatMap {
+                        OperatorOnlyHold(handle: params["page_handle"] as? String ?? "", holder: $0)
+                    }
+                    guard hold != nil else {
+                        return .err(code: "invalid_params", message: String(localized: "browser.operatorOnly.badHandle",
+                            defaultValue: "--handle-stdin needs a random handle on standard input: 32 to 128 letters, digits, - or _"), data: nil)
+                    }
+                }
+                guard OperatorOnlyBrowsers.shared.admits(owner: caller, hold: hold) else {
+                    return .err(code: OperatorOnlyHold.errorCode, message: OperatorOnlyHold.refusalMessage, data: nil)
+                }
+                if self.v2Bool(params, "hold_only") == true { return .ok(["opened": "none"]) }
                 if self.v2Bool(params, "close") == true {
                     OperatorOnlyBrowsers.shared.panels(of: caller).forEach(OperatorOnlyBrowsers.close)
                     return .ok(["opened": "none"])

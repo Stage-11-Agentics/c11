@@ -86,12 +86,110 @@ struct OperatorOnlyBrowser: Codable, Hashable, Sendable {
     }
 }
 
+/// C11-761: the program that opened an owner's page keeps it to itself. It
+/// hands c11 a random handle, and while it lives no other caller may re-point
+/// or close the page, or set its storage: an agent's own shell runs in the
+/// same terminal, so c11's proof of the calling panel does not tell them apart.
+struct OperatorOnlyHold: Codable, Equatable, Sendable {
+    /// SHA-256 of the handle. c11 never keeps the handle itself.
+    let digest: String
+    let holder: Holder
+
+    struct Holder: Codable, Equatable, Sendable {
+        /// The process whose child handed the handle over.
+        let process: HCProcessIdentity
+        /// It was the program the terminal's keyboard belongs to. Only such a
+        /// program takes over a live hold, and only from one that was not.
+        let foreground: Bool
+    }
+
+    static let handlePattern = "^[A-Za-z0-9_-]{32,128}$"
+
+    init?(handle: String, holder: Holder) {
+        guard handle.range(of: Self.handlePattern, options: .regularExpression) != nil else { return nil }
+        self.digest = SHA256.hash(data: Data(handle.utf8)).map { String(format: "%02x", $0) }.joined()
+        self.holder = holder
+    }
+
+    /// The caller's parent: the caller itself is a `c11` command that is gone
+    /// a moment later.
+    static func holder(for caller: HCVerifiedTerminal) -> Holder? {
+        guard let peer = HCLocalProcess.read(caller.peerIdentity.pid), peer.identity == caller.peerIdentity,
+              let parent = HCLocalProcess.read(peer.parentPID) else { return nil }
+        let (own, root) = (terminal(of: parent.identity.pid), terminal(of: caller.rootIdentity.pid))
+        // The same terminal: a program can lead a pseudo-terminal it made itself.
+        let foreground = own != nil && own?.device == root?.device && own?.foregroundGroup == parent.identity.pid
+        return Holder(process: parent.identity, foreground: foreground)
+    }
+
+    private static func terminal(of pid: Int32) -> (device: Int32, foregroundGroup: Int32)? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0, size == MemoryLayout<kinfo_proc>.stride,
+              info.kp_proc.p_pid == pid, info.kp_eproc.e_tdev != -1 else { return nil }
+        return (info.kp_eproc.e_tdev, info.kp_eproc.e_tpgid)
+    }
+
+    static let errorCode = "operator_only_held"
+
+    static var refusalMessage: String {
+        String(localized: "browser.operatorOnly.held",
+               defaultValue: "Only the operator, or the program that opened this page, can change or close it.")
+    }
+}
+
 /// Which panels are operator-only and whose they are, readable from any thread.
 final class OperatorOnlyBrowsers: @unchecked Sendable {
     static let shared = OperatorOnlyBrowsers()
 
     private let lock = NSLock()
     private var entries: [UUID: OperatorOnlyBrowser] = [:]
+    private var holds: [UUID: OperatorOnlyHold]
+    private let defaults: UserDefaults
+    private let isAlive: @Sendable (HCProcessIdentity) -> Bool
+
+    /// Holds by owner. They outlive c11, as the programs that have them do.
+    static let holdsKey = "operatorOnlyBrowserHolds"
+
+    init(defaults: UserDefaults = .standard,
+         isAlive: @escaping @Sendable (HCProcessIdentity) -> Bool = { HCLocalProcess.read($0.pid)?.identity == $0 }) {
+        self.defaults = defaults
+        self.isAlive = isAlive
+        holds = defaults.data(forKey: Self.holdsKey).flatMap { try? JSONDecoder().decode([UUID: OperatorOnlyHold].self, from: $0) } ?? [:]
+    }
+
+    /// Whether a caller proven to come from `owner` may open, re-point or close
+    /// its page. A handle where no live program holds one takes the hold, page
+    /// or no page, so that a program has it before its agent runs a command.
+    @MainActor func admits(owner: UUID, hold asked: OperatorOnlyHold?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let hold = holds[owner], isAlive(hold.holder.process) {
+            guard let asked else { return false }
+            if asked.digest == hold.digest { return true }
+            guard asked.holder.foreground, !hold.holder.foreground else { return false }
+        }
+        guard let asked else { return true }
+        holds[owner] = asked
+        saveHolds()
+        return true
+    }
+
+    /// The page a close of `panels` would take from a program that holds it.
+    /// One that goes with its owner is no such page: that ends the program too.
+    func held(closing panels: Set<UUID>) -> UUID? {
+        lock.lock(); defer { lock.unlock() }
+        return panels.first { panel in
+            guard let owner = entries[panel]?.owner, !panels.contains(owner), let hold = holds[owner] else { return false }
+            return isAlive(hold.holder.process)
+        }
+    }
+
+    private func saveHolds() {
+        holds = holds.filter { isAlive($0.value.holder.process) }
+        defaults.set(try? JSONEncoder().encode(holds), forKey: Self.holdsKey)
+    }
+
     private var installedCloseObserver = false
 
     func contains(_ panel: UUID) -> Bool {
@@ -123,6 +221,7 @@ final class OperatorOnlyBrowsers: @unchecked Sendable {
     func closed(_ ids: Set<UUID>) -> (stores: [OperatorOnlyBrowser], panels: [UUID]) {
         lock.lock(); defer { lock.unlock() }
         let stores = ids.compactMap { entries.removeValue(forKey: $0) }
+        if ids.reduce(false, { holds.removeValue(forKey: $1) != nil || $0 }) { saveHolds() }
         return (stores, entries.filter { ids.contains($0.value.owner) }.map(\.key))
     }
 

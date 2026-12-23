@@ -311,11 +311,14 @@ extension CMUXCLI {
             let (argsAfterStdin, urlFromStdin) = parseFlag(argsAfterOperatorOnly, name: "--url-stdin")
             let (argsAfterIfOpen, ifOpen) = parseFlag(argsAfterStdin, name: "--if-open")
             let (argsAfterClose, closes) = parseFlag(argsAfterIfOpen, name: "--close")
-            let (storageArgs, urlArgs) = parseRepeatedOption(argsAfterClose, name: "--local-storage")
-            guard operatorOnly == (urlFromStdin != closes), !(urlFromStdin && closes),
+            let (argsAfterHandle, handleFromStdin) = parseFlag(argsAfterClose, name: "--handle-stdin")
+            let (argsAfterHold, holdsOnly) = parseFlag(argsAfterHandle, name: "--hold")
+            let (storageArgs, urlArgs) = parseRepeatedOption(argsAfterHold, name: "--local-storage")
+            guard [urlFromStdin, closes, holdsOnly].filter({ $0 }).count == (operatorOnly ? 1 : 0),
+                  handleFromStdin ? operatorOnly : !holdsOnly,
                   urlFromStdin || (!ifOpen && storageArgs.isEmpty) else {
                 throw CLIError(message: String(localized: "browser.operatorOnly.cli.together",
-                    defaultValue: "browser open: --operator-only takes --url-stdin or --close; --if-open and --local-storage go with --url-stdin"))
+                    defaultValue: "browser open: --operator-only takes --url-stdin, --close or --hold; --if-open and --local-storage go with --url-stdin, --handle-stdin with any of the three, and --hold needs it"))
             }
             var localStorage: [String: String] = [:]
             for item in storageArgs {
@@ -326,6 +329,7 @@ extension CMUXCLI {
                 localStorage[String(item[..<cut])] = String(item[item.index(after: cut)...])
             }
             var url = urlArgs.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            var pageHandle: String?
             if operatorOnly {
                 // It sits beside the calling panel, whichever workspace that is in now.
                 guard url.isEmpty, surfaceRaw == nil, workspaceOpt == nil, windowOpt == nil, paneOpt == nil, profileOpt == nil else {
@@ -334,13 +338,19 @@ extension CMUXCLI {
                 }
                 // An older c11 would open an ordinary panel, signed in for every agent.
                 let features = (try? client.sendV2(method: "system.capabilities"))?["features"] as? [[String: Any]] ?? []
-                guard features.contains(where: { $0["id"] as? String == CapabilityFeatures.ID.browserOperatorOnly.rawValue }) else {
+                guard features.contains(where: {
+                    $0["id"] as? String == CapabilityFeatures.ID.browserOperatorOnly.rawValue
+                        && ($0["version"] as? Int ?? 0) >= (handleFromStdin ? 2 : 1)
+                }) else {
                     throw CLIError(message: String(localized: "browser.operatorOnly.cli.unsupported",
                         defaultValue: "the running c11 does not support operator-only panels; restart it to update"))
                 }
-                if urlFromStdin {
-                    url = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                if urlFromStdin || handleFromStdin {
+                    var lines = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines)
+                    // The handle is the last line, after the URL.
+                    if handleFromStdin { pageHandle = lines.count == (urlFromStdin ? 2 : 1) ? lines.removeLast() : "" }
+                    url = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
                 }
             }
             let respectExternalOpenRules: Bool = {
@@ -415,8 +425,10 @@ extension CMUXCLI {
                 params["operator_only"] = true
                 params["private_url"] = urlFromStdin
                 params["close"] = closes
+                params["hold_only"] = holdsOnly
                 params["if_open"] = ifOpen
                 params["local_storage"] = localStorage
+                if let pageHandle { params["page_handle"] = pageHandle }
             }
             if let windowRaw = windowOpt {
                 if let window = try normalizeWindowHandle(windowRaw, client: client) {

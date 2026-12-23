@@ -2373,6 +2373,11 @@ extension CMUXCLI {
                 --local-storage sets a value for the page before it loads; --if-open only re-points an open one
               open --operator-only --close
                 closes the calling panel's operator-only page, if it has one
+                --handle-stdin, with either form: a random handle (32 to 128 letters, digits, - or _) on the
+                last line of standard input. While the program that ran this lives, c11 lets nobody else but
+                the operator re-point or close that page, or set its storage
+              open --operator-only --hold --handle-stdin
+                gives c11 that handle and opens nothing, so that a page opened later is held from the start
               profiles list
               profiles add <name>
               profiles rename <profile> <name>

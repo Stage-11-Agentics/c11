@@ -302,3 +302,319 @@ final class OperatorOnlyBrowserTests: XCTestCase {
         func stop() { listener.cancel() }
     }
 }
+
+// C11-761: while the program that opened the page lives, nobody else but the
+// operator re-points it, closes it or sets its storage.
+@MainActor
+final class OperatorOnlyHoldTests: XCTestCase {
+    private let (mine, other) = (String(repeating: "m", count: 43), String(repeating: "o", count: 43))
+    private let program = HCProcessIdentity(pid: 700, startTimeMicroseconds: 1)
+    private let second = HCProcessIdentity(pid: 701, startTimeMicroseconds: 2)
+
+    private func hold(_ handle: String, _ process: HCProcessIdentity, foreground: Bool = true) -> OperatorOnlyHold {
+        OperatorOnlyHold(handle: handle, holder: .init(process: process, foreground: foreground))!
+    }
+
+    private final class Alive: @unchecked Sendable { var pids: Set<Int32> = [700, 701] }
+
+    private func withIndex(_ body: (OperatorOnlyBrowsers, Alive, () -> OperatorOnlyBrowsers) throws -> Void) rethrows {
+        let suite = "OperatorOnlyHoldTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let alive = Alive()
+        let make = { OperatorOnlyBrowsers(defaults: defaults, isAlive: { alive.pids.contains($0.pid) }) }
+        try body(make(), alive, make)
+        XCTAssertFalse("\(defaults.persistentDomain(forName: suite) ?? [:])".contains(mine))
+        if let saved = defaults.data(forKey: OperatorOnlyBrowsers.holdsKey) {
+            XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(mine), "the handle itself is never saved")
+        }
+    }
+
+    func testOnlyTheHandleIsAdmittedWhileItsProgramLives() {
+        withIndex { index, alive, relaunched in
+            let (owner, elsewhere) = (UUID(), UUID())
+            XCTAssertTrue(index.admits(owner: owner, hold: nil), "nobody holds it")
+            XCTAssertTrue(index.admits(owner: owner, hold: hold(mine, program)))
+            XCTAssertFalse(index.admits(owner: owner, hold: nil))
+            XCTAssertFalse(index.admits(owner: owner, hold: hold(other, second)))
+            XCTAssertFalse(index.admits(owner: owner, hold: hold(other, program)), "a command the program itself ran for its agent")
+            XCTAssertTrue(index.admits(owner: owner, hold: hold(mine, second)), "the handle is what counts")
+            XCTAssertTrue(index.admits(owner: elsewhere, hold: nil), "another panel's page is its own")
+
+            let after = relaunched()
+            XCTAssertFalse(after.admits(owner: owner, hold: nil), "the program outlives c11, and so does its hold")
+            XCTAssertTrue(after.admits(owner: owner, hold: hold(mine, program)))
+
+            alive.pids = [701]
+            XCTAssertTrue(after.admits(owner: owner, hold: nil), "a program that is gone holds nothing")
+            XCTAssertTrue(after.admits(owner: owner, hold: hold(other, second)), "the restarted one takes over")
+            XCTAssertFalse(after.admits(owner: owner, hold: hold(mine, program)))
+        }
+    }
+
+    func testTheTerminalsOwnProgramTakesOverFromOneThatIsNot() {
+        withIndex { index, _, _ in
+            let owner = UUID()
+            XCTAssertTrue(index.admits(owner: owner, hold: hold(other, second, foreground: false)))
+            XCTAssertFalse(index.admits(owner: owner, hold: hold(mine, program, foreground: false)))
+            XCTAssertTrue(index.admits(owner: owner, hold: hold(mine, program)))
+            XCTAssertFalse(index.admits(owner: owner, hold: hold(other, second)), "but never from another such program")
+        }
+    }
+
+    func testAReusedProcessNumberHoldsNothing() throws {
+        let suite = "OperatorOnlyHoldTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let index = OperatorOnlyBrowsers(defaults: defaults), (living, reused) = (UUID(), UUID())
+        let me = try XCTUnwrap(HCLocalProcess.read(getpid())?.identity)
+        XCTAssertTrue(index.admits(owner: living, hold: hold(mine, me)))
+        XCTAssertFalse(index.admits(owner: living, hold: nil))
+        XCTAssertTrue(index.admits(owner: reused, hold: hold(mine, HCProcessIdentity(pid: me.pid, startTimeMicroseconds: 1))))
+        XCTAssertTrue(index.admits(owner: reused, hold: nil))
+    }
+
+    func testAHandleIsLongAndPlain() {
+        for bad in ["", "short", String(repeating: "a", count: 31), String(repeating: "a", count: 129), mine + "\n", mine + " x"] {
+            XCTAssertNil(OperatorOnlyHold(handle: bad, holder: .init(process: program, foreground: true)), bad)
+        }
+    }
+
+    func testOnlyACloseThatLeavesTheProgramRunningIsHeld() {
+        withIndex { index, alive, _ in
+            let (owner, page, free) = (UUID(), UUID(), UUID())
+            index.register(page, OperatorOnlyBrowser(owner: owner, origin: "http://127.0.0.1:1"))
+            index.register(free, OperatorOnlyBrowser(owner: UUID(), origin: "http://127.0.0.1:2"))
+            XCTAssertNil(index.held(closing: [page]))
+            XCTAssertTrue(index.admits(owner: owner, hold: hold(mine, program)))
+            XCTAssertEqual(index.held(closing: [UUID(), page, free]), page)
+            XCTAssertNil(index.held(closing: [page, owner]), "its owner's close takes it along")
+            XCTAssertNil(index.held(closing: [free, UUID()]))
+            alive.pids = []
+            XCTAssertNil(index.held(closing: [page]), "a dead program leaves nothing stuck")
+        }
+    }
+
+    /// A shell that leads a terminal of its own, its background job, and that job's child.
+    func testTheHolderIsTheCallersParentAndKnowsWhetherItLeadsTheTerminal() throws {
+        var (primary, replica): (Int32, Int32) = (-1, -1)
+        var name = [CChar](repeating: 0, count: 128)
+        XCTAssertEqual(openpty(&primary, &replica, &name, nil, nil), 0)
+        defer { close(primary); close(replica) }
+        var (actions, attributes): (posix_spawn_file_actions_t?, posix_spawnattr_t?)
+        posix_spawn_file_actions_init(&actions); posix_spawnattr_init(&attributes)
+        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+        posix_spawn_file_actions_addopen(&actions, 0, name, O_RDWR, 0)
+        posix_spawn_file_actions_adddup2(&actions, 0, 1); posix_spawn_file_actions_adddup2(&actions, 0, 2)
+        var shell: pid_t = 0
+        let words: [String] = ["/bin/sh", "-c", "set -m; /bin/sh -c '/bin/sleep 30; :' & wait"]
+        let argv: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        XCTAssertEqual(posix_spawn(&shell, "/bin/sh", &actions, &attributes, argv, nil), 0)
+        func child(of pid: pid_t) throws -> pid_t {
+            for _ in 0..<500 {
+                var found: [pid_t] = [0, 0]
+                if proc_listchildpids(pid, &found, 8) > 0, found[0] > 0 { return found[0] }
+                usleep(10_000)
+            }
+            throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "the shell started nothing"])
+        }
+        let job = try child(of: shell), sleeper = try child(of: job)
+        defer { [sleeper, job, shell].forEach { kill($0, SIGKILL) }; var status: Int32 = 0; waitpid(shell, &status, 0) }
+        func identity(_ pid: pid_t) throws -> HCProcessIdentity { try XCTUnwrap(HCLocalProcess.read(pid)?.identity) }
+        func holder(_ peer: pid_t, root: pid_t? = nil) throws -> OperatorOnlyHold.Holder? {
+            OperatorOnlyHold.holder(for: HCVerifiedTerminal(key: HCTerminalKey(owningCoreID: "own", localAddress: "t1"),
+                                                            rootIdentity: try identity(root ?? shell), peerIdentity: try identity(peer)))
+        }
+        XCTAssertEqual(try holder(job), .init(process: try identity(shell), foreground: true))
+        XCTAssertEqual(try holder(sleeper), .init(process: try identity(job), foreground: false))
+        XCTAssertEqual(try holder(job, root: getpid()), .init(process: try identity(shell), foreground: false), "it leads a terminal it made itself")
+    }
+
+    // MARK: - The socket commands
+
+    private struct Room {
+        let manager: WorkspaceManager, workspace: Workspace, window: UUID, owner: UUID, controller: TerminalController
+    }
+
+    private func withRoom(_ body: (Room) throws -> Void) throws {
+        _ = NSApplication.shared
+        let previous = AppDelegate.shared
+        let app = AppDelegate()
+        app.resignSnapshotWriterOverrideForTesting = {}
+        defer { AppDelegate.shared = previous }
+        let (manager, windowID) = (WorkspaceManager(), UUID())
+        let workspace = try XCTUnwrap(manager.selectedWorkspace)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 320), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.identifier = NSUserInterfaceItemIdentifier("cmux.main.\(windowID.uuidString)")
+        app.registerMainWindow(window, windowId: windowID, workspaceManager: manager, sidebarState: SidebarState(), sidebarSelectionState: SidebarSelectionState())
+        defer { app.debugUnregisterMainWindow(window); window.close() }
+        let controller = TerminalController.makeForTesting()
+        controller.setActiveWorkspaceManager(manager)
+        let owner = try XCTUnwrap(workspace.focusedPanelId)
+        defer { _ = OperatorOnlyBrowsers.shared.closed([owner]) }
+        try body(Room(manager: manager, workspace: workspace, window: windowID, owner: owner, controller: controller))
+    }
+
+    private func page(_ room: Room, in workspace: Workspace) throws -> UUID {
+        let area = try XCTUnwrap(workspace.bonsplitController.allPaneIds.first)
+        return try XCTUnwrap(workspace.newBrowserSurface(inPane: area, focus: false,
+            operatorOnly: OperatorOnlyBrowser(owner: room.owner, origin: "http://127.0.0.1:9"))).id
+    }
+
+    private func assertHeld(_ result: TerminalController.V2CallResult, _ what: String, line: UInt = #line) {
+        guard case .err(OperatorOnlyHold.errorCode, OperatorOnlyHold.refusalMessage, _) = result else {
+            return XCTFail("\(what): \(result)", line: line)
+        }
+    }
+
+    private func v2(_ room: Room, _ method: String, _ params: [String: Any]) throws -> [String: Any] {
+        let line = String(decoding: try JSONSerialization.data(withJSONObject: ["id": 1, "method": method, "params": params]), as: UTF8.self)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(room.controller.processCommandUsingSocketExecutionPolicy(line).utf8)) as? [String: Any])
+    }
+
+    func testNoSocketCloseTakesAHeldPageAndTheOperatorsDoes() throws {
+        try withRoom { room in
+            let me = try XCTUnwrap(HCLocalProcess.read(getpid())?.identity)
+            let held = try page(room, in: room.workspace)
+            XCTAssertTrue(OperatorOnlyBrowsers.shared.admits(owner: room.owner, hold: hold(mine, me)))
+            let place = ["workspace_id": room.workspace.id.uuidString]
+            let refused: [(String, [String: Any])] = [
+                ("panel.close", ["panel_id": held.uuidString]), ("browser.panel.close", ["index": 0]),
+                ("panel.action", ["action": "close_right", "panel_id": room.owner.uuidString]),
+                ("panel.action", ["action": "close_others", "panel_id": room.owner.uuidString]),
+            ]
+            for (method, params) in refused {
+                let answer = try v2(room, method, params.merging(place) { a, _ in a })
+                XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, OperatorOnlyHold.errorCode, "\(method) \(answer)")
+                XCTAssertNotNil(room.workspace.panels[held], method)
+            }
+            let named = try v2(room, "browser.panel.close", ["panel_id": held.uuidString].merging(place) { a, _ in a })
+            XCTAssertEqual((named["error"] as? [String: Any])?["code"] as? String, OperatorOnlyBrowser.errorCode, "no browser command names it at all")
+            XCTAssertNotNil(room.workspace.panels[held])
+            XCTAssertTrue(room.controller.closeSurface(held.uuidString).hasPrefix("ERROR: " + OperatorOnlyHold.refusalMessage))
+            XCTAssertNotNil(room.workspace.panels[held])
+            XCTAssertNil(TerminalController.heldPageRefusal(closing: room.workspace.panels.keys), "a workspace goes with its program")
+            XCTAssertTrue(room.workspace.closePanel(held, force: true), "the operator's own close")
+            XCTAssertNil(room.workspace.panels[held])
+        }
+    }
+
+    // Moved away from its program first, the page would go with the workspace or window that is closed.
+    func testNoWorkspaceOrWindowCloseTakesAHeldPageElsewhere() throws {
+        try withRoom { room in
+            let me = try XCTUnwrap(HCLocalProcess.read(getpid())?.identity)
+            let away = room.manager.addWorkspace(select: false, autoWelcomeIfNeeded: false)
+            let held = try page(room, in: away)
+            XCTAssertTrue(OperatorOnlyBrowsers.shared.admits(owner: room.owner, hold: hold(mine, me)))
+            let area = try XCTUnwrap(away.bonsplitController.allPaneIds.first)
+            let beside = try XCTUnwrap(away.newBrowserSurface(inPane: area, focus: false, insertAtEnd: true)).id
+            let place = ["workspace_id": away.id.uuidString]
+            for (method, params) in [("workspace.close", place),
+                                     ("panel.action", ["action": "close_left", "panel_id": beside.uuidString].merging(place) { a, _ in a }),
+                                     ("workspace.action", ["action": "close_below", "workspace_id": room.workspace.id.uuidString]),
+                                     ("workspace.action", ["action": "close_above", "workspace_id": room.workspace.id.uuidString])] {
+                if params["action"] == "close_above" { XCTAssertTrue(room.manager.reorderWorkspace(workspaceId: away.id, toIndex: 0)) }
+                let answer = try v2(room, method, params)
+                XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, OperatorOnlyHold.errorCode, "\(method) \(answer)")
+                XCTAssertNotNil(away.panels[held], method)
+            }
+            XCTAssertEqual(room.controller.closeWorkspace(away.id.uuidString), "ERROR: " + OperatorOnlyHold.refusalMessage)
+            XCTAssertNotNil(away.panels[held])
+            XCTAssertNil(room.controller.heldPageRefusal(closingWindow: room.window), "its program is in this window too")
+
+            let plan = WorkspaceApplyPlan(version: 1, workspace: WorkspaceSpec(title: "restored"),
+                                          layout: .pane(LayoutTreeSpec.AreaSpec(surfaceIds: ["s1"])), surfaces: [PanelSpec(id: "s1", kind: .terminal)])
+            let restored = WorkspaceLayoutExecutor.applyToExistingWorkspace(
+                plan, options: ApplyOptions(select: false),
+                dependencies: WorkspaceLayoutExecutorDependencies(workspaceManager: room.manager, workspaceRefMinter: { "workspace:\($0)" },
+                                                                  surfaceRefMinter: { "panel:\($0)" }, paneRefMinter: { "area:\($0)" }),
+                existingWorkspaceId: away.id)
+            XCTAssertEqual(restored.failures.map(\.code), [OperatorOnlyHold.errorCode], "a restore in place closes what it replaces")
+            XCTAssertEqual(room.manager.workspaces.count, 2, "and it leaves no second copy")
+            XCTAssertNotNil(away.panels[held])
+        }
+    }
+
+    func testNoWindowOrScriptCloseTakesAHeldPageElsewhere() throws {
+        try withRoom { room in
+            let app = try XCTUnwrap(AppDelegate.shared), me = try XCTUnwrap(HCLocalProcess.read(getpid())?.identity)
+            let (manager, windowID) = (WorkspaceManager(), UUID())
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 320), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.identifier = NSUserInterfaceItemIdentifier("cmux.main.\(windowID.uuidString)")
+            app.registerMainWindow(window, windowId: windowID, workspaceManager: manager, sidebarState: SidebarState(), sidebarSelectionState: SidebarSelectionState())
+            defer { app.debugUnregisterMainWindow(window); window.close() }
+            let away = try XCTUnwrap(manager.selectedWorkspace), held = try page(room, in: away)
+            XCTAssertTrue(OperatorOnlyBrowsers.shared.admits(owner: room.owner, hold: hold(mine, me)))
+
+            let answer = try v2(room, "window.close", ["window_id": windowID.uuidString])
+            XCTAssertEqual((answer["error"] as? [String: Any])?["code"] as? String, OperatorOnlyHold.errorCode, "\(answer)")
+            XCTAssertEqual(room.controller.processCommandUsingSocketExecutionPolicy("close_window \(windowID.uuidString)"),
+                           "ERROR: " + OperatorOnlyHold.refusalMessage)
+            NSApplication.appleScriptEnabledForTesting = true
+            defer { NSApplication.appleScriptEnabledForTesting = nil }
+            for close in [ScriptWindow(windowId: windowID).handleCloseWindow, ScriptWorkspace(windowId: windowID, tabId: away.id).handleCloseTab] {
+                let command = NSScriptCommand()
+                _ = close(command)
+                XCTAssertEqual(command.scriptErrorString, OperatorOnlyHold.refusalMessage)
+            }
+            XCTAssertNotNil(app.workspaceManagerFor(windowId: windowID))
+            XCTAssertNotNil(away.panels[held])
+        }
+    }
+
+    // The whole request, from a process c11 has proven to come from the owner's terminal.
+    func testARequestWithoutTheHandleNeitherOpensNorRepointsNorCloses() throws {
+        try withRoom { room in
+            let key = HCTerminalKey(owningCoreID: "own", localAddress: "t1")
+            let me = try XCTUnwrap(HCLocalProcess.read(getpid())?.identity)
+            let command = Process()
+            command.executableURL = URL(fileURLWithPath: "/bin/sleep"); command.arguments = ["30"]
+            try command.run()
+            defer { command.terminate(); command.waitUntilExit() }
+            let peer = try XCTUnwrap(HCLocalProcess.read(command.processIdentifier)?.identity)
+            let revision = HCRevision(connectionGeneration: 1, sequence: 1)
+            let build = HCBuildIdentity(pin: .current, executablePath: "/owned/hc", fileIdentity:
+                HCFileIdentity(device: 1, inode: 2, size: 3, modifiedSeconds: 4, modifiedNanoseconds: 0),
+                process: HCProcessIdentity(pid: 50, startTimeMicroseconds: 1), coreID: "own", protocolGeneration: 1)
+            let record = HCTerminalRecord(key: key, state: .running, machineAvailability: .local, pid: me.pid, localProcessIdentity: me)
+            let context = SocketCommandContext(
+                method: "browser.open_split", allowsFocus: false, callerPanelId: room.owner, callerPID: peer.pid,
+                hcInventory: HCInventorySnapshot(readiness: .ready(revision), revision: revision, records: [key: record],
+                                                 buildIdentity: build, panelBindings: [room.owner: key]),
+                verifiedHCTerminal: HCVerifiedTerminal(key: key, rootIdentity: me, peerIdentity: peer))
+            func ask(_ handle: String?, _ more: [String: Any] = [:]) -> TerminalController.V2CallResult {
+                var params: [String: Any] = ["operator_only": true, "private_url": true, "url": "http://127.0.0.1:9/?token=x"]
+                params.merge(more) { $1 }
+                if let handle { params["page_handle"] = handle }
+                return SocketCommandContext.withContext(context) { room.controller.v2BrowserOpenSplit(params: params) }
+            }
+            func opened(_ result: TerminalController.V2CallResult) -> String? {
+                guard case .ok(let value) = result else { return "\(result)" }
+                return (value as? [String: Any])?["opened"] as? String
+            }
+            guard case .err("invalid_params", _, _) = ask("short") else { return XCTFail("a bad handle") }
+            XCTAssertEqual(opened(ask(mine, ["hold_only": true])), "none", "the hold comes before the page")
+            XCTAssertEqual(OperatorOnlyBrowsers.shared.panels(of: room.owner), [])
+            assertHeld(ask(nil), "an open")
+            XCTAssertEqual(OperatorOnlyBrowsers.shared.panels(of: room.owner), [])
+
+            let held = try page(room, in: room.workspace)
+            @MainActor func origin() -> String? { room.workspace.browserPanel(for: held)?.operatorOnly?.origin }
+            for (what, more) in [("a re-point", [:]), ("another address there", ["url": "http://127.0.0.1:9/other?token=x"]),
+                                 ("storage", ["local_storage": ["k": "v"], "if_open": true]), ("a close", ["close": true])] as [(String, [String: Any])] {
+                for handle in [nil, other] {
+                    assertHeld(ask(handle, ["url": "http://127.0.0.1:8/?token=x"].merging(more) { $1 }), what)
+                    XCTAssertEqual(origin(), "http://127.0.0.1:9", what)
+                }
+            }
+            XCTAssertEqual(opened(ask(mine, ["url": "http://127.0.0.1:8/?token=x"])), "existing")
+            XCTAssertEqual(origin(), "http://127.0.0.1:8")
+            XCTAssertEqual(opened(ask(mine, ["close": true])), "none")
+            XCTAssertNil(room.workspace.panels[held])
+        }
+    }
+}

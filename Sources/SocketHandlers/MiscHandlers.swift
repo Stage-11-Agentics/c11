@@ -253,6 +253,13 @@ extension TerminalController {
             }
 
             @MainActor
+            func heldRefusal(_ bonsplitTabIds: [TabID]) -> V2CallResult? {
+                // A pinned panel is passed over, not closed.
+                Self.heldPageRefusal(closing: bonsplitTabIds.compactMap(workspace.tabIdFromBonsplitTabId)
+                    .filter { !workspace.isPanelPinned($0) })
+            }
+
+            @MainActor
             func closePanels(_ bonsplitTabIds: [TabID]) -> (closed: Int, skippedPinned: Int) {
                 var closed = 0
                 var skippedPinned = 0
@@ -408,6 +415,7 @@ extension TerminalController {
                     return
                 }
                 let targetIds = Array(bonsplitTabs.prefix(index).map(\.id))
+                if let refusal = heldRefusal(targetIds) { result = refusal; return }
                 let closeResult = closePanels(targetIds)
                 finish(["closed": closeResult.closed, "skipped_pinned": closeResult.skippedPinned])
 
@@ -423,6 +431,7 @@ extension TerminalController {
                     return
                 }
                 let targetIds = (index + 1 < bonsplitTabs.count) ? Array(bonsplitTabs.suffix(from: index + 1).map(\.id)) : []
+                if let refusal = heldRefusal(targetIds) { result = refusal; return }
                 let closeResult = closePanels(targetIds)
                 finish(["closed": closeResult.closed, "skipped_pinned": closeResult.skippedPinned])
 
@@ -435,6 +444,7 @@ extension TerminalController {
                 let targetIds = workspace.bonsplitController.tabs(inPane: paneId)
                     .map(\.id)
                     .filter { $0 != anchorBonsplitTabId }
+                if let refusal = heldRefusal(targetIds) { result = refusal; return }
                 let closeResult = closePanels(targetIds)
                 finish(["closed": closeResult.closed, "skipped_pinned": closeResult.skippedPinned])
 

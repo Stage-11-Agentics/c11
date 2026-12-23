@@ -262,6 +262,7 @@ class CLIResolutionTestCase: XCTestCase {
         socketPath: String? = nil,
         passSocketFlag: Bool = true,
         environmentOverrides: [String: String] = [:],
+        stdin: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> (status: Int32, stdout: String, stderr: String)? {
@@ -291,6 +292,12 @@ class CLIResolutionTestCase: XCTestCase {
             // run loop and adds a delay to every short-lived CLI invocation.
             let exited = DispatchSemaphore(value: 0)
             process.terminationHandler = { _ in exited.signal() }
+            if let stdin {
+                let input = Pipe()
+                process.standardInput = input
+                input.fileHandleForWriting.write(Data(stdin.utf8))
+                try input.fileHandleForWriting.close()
+            }
             try process.run()
             let stdoutData = stdout.fileHandleForReading.readDataToEndOfFile()
             let stderrData = stderr.fileHandleForReading.readDataToEndOfFile()
@@ -634,6 +641,31 @@ extension CLIResolutionTestCase {
         XCTAssertTrue(unexpected.isEmpty, "Unexpected link requests: \(unexpected)", file: file, line: line)
     }
 
+
+    // C11-761: the page's address and the program's handle come on standard input, the handle last.
+    func testAnOperatorOnlyPageTakesItsHandleOnStandardInput() throws {
+        let open = ["browser", "open", "--operator-only"], (url, handle) = ("http://127.0.0.1:5151/?token=t", String(repeating: "h", count: 43))
+        func ask(_ args: [String], _ stdin: String, version: Int = 2) throws -> (status: Int32, params: [String: Any]?) {
+            let socket = try CapturedCLISocket()
+            socket.reply(to: "system.capabilities", with: ["features": [["id": "browser.operator_only", "version": version]]])
+            let result = try XCTUnwrap(runCLI(open + args, socketPath: socket.path, stdin: stdin))
+            return (result.status, socket.requests.first { $0["method"] as? String == "browser.open_split" }?["params"] as? [String: Any])
+        }
+        func sent(_ params: [String: Any]?) -> [String] {
+            [params?["url"] as? String ?? "-", params?["page_handle"] as? String ?? "-"]
+                + ["close", "hold_only"].map { "\(params?[$0] as? Bool ?? false)" }
+        }
+        XCTAssertEqual(sent(try ask(["--url-stdin", "--handle-stdin"], "\(url)\n\(handle)\n").params), [url, handle, "false", "false"])
+        XCTAssertEqual(sent(try ask(["--url-stdin"], url + "\n", version: 1).params), [url, "-", "false", "false"])
+        XCTAssertEqual(sent(try ask(["--close", "--handle-stdin"], handle).params).suffix(3), [handle, "true", "false"])
+        XCTAssertEqual(sent(try ask(["--hold", "--handle-stdin"], handle).params).suffix(3), [handle, "false", "true"])
+        XCTAssertEqual(try ask(["--url-stdin", "--handle-stdin"], url).params?["page_handle"] as? String, "", "an address is never taken for the handle")
+        for (args, version) in [(["--close", "--handle-stdin"], 1), (["--hold"], 2), (["--hold", "--close", "--handle-stdin"], 2), (["--handle-stdin"], 2)] {
+            let refused = try ask(args, handle, version: version)
+            XCTAssertNotEqual(refused.status, 0, "\(args)")
+            XCTAssertNil(refused.params, "\(args)")
+        }
+    }
 
     func testMailboxSendWithoutACallerPanelNamesTheMissingPanel() throws {
         // C11-480 (ov-459): the error is localized and says what is wrong

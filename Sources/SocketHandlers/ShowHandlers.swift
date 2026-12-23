@@ -180,6 +180,14 @@ extension TerminalController {
              data: ["surface_id": panel.uuidString])
     }
 
+    /// C11-761: the refusal of a socket close that would take a page from the
+    /// program that holds it. The operator's own closes never come this way.
+    nonisolated static func heldPageRefusal(closing panels: some Sequence<UUID>) -> V2CallResult? {
+        OperatorOnlyBrowsers.shared.held(closing: Set(panels)).map {
+            .err(code: OperatorOnlyHold.errorCode, message: OperatorOnlyHold.refusalMessage, data: ["surface_id": $0.uuidString])
+        }
+    }
+
     /// The same refusal for a panel a handler has resolved itself (a short
     /// ref, or the focused panel).
     static func automationRefusal(_ panel: BrowserPanel) -> V2CallResult? {

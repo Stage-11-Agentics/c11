@@ -371,6 +371,9 @@ extension TerminalController {
         guard var applyResult = result else {
             return .err(code: "internal_error", message: "Executor returned no result", data: nil)
         }
+        if applyResult.failures.first?.code == OperatorOnlyHold.errorCode {
+            return .err(code: OperatorOnlyHold.errorCode, message: OperatorOnlyHold.refusalMessage, data: nil)
+        }
         if !preApplyWarnings.isEmpty {
             applyResult.warnings = preApplyWarnings + applyResult.warnings
         }

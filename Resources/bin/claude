@@ -270,6 +270,7 @@ elif [[ "$claude_interactive" == "0" && "$c11_parent_agent_pid" =~ ^[0-9]+$ ]]; 
     # as the conversation of the panel that agent runs in.
     export C11_AGENT_PARENT_PID="$c11_parent_agent_pid"
 fi
+c11_started_by_agent="${c11_parent_agent_pid:+1}"
 unset c11_parent_agent_pid
 
 # Declare agent identity via `c11 set-agent` (source=declare). Runs in the
@@ -341,13 +342,13 @@ fi
 
 # C11-774: mail that lands while Claude works arrives beside the next tool result.
 # Claude waits for this hook, so it answers from the panel's inbox folder alone when no
-# mail waits. Interactive launches only: a `claude -p` is never its panel's reader. Not
-# with the native inbox route, whose turn c11 claims only once Claude has shown the text:
+# mail waits, and it runs this launch's own c11, as SessionStart does. Interactive launches
+# only, and none started from inside another agent: neither is its panel's reader. Not with the native inbox route, whose turn c11 claims only once Claude has shown the text:
 # a tool call that finishes before that would hand the same mail over twice.
 TOOL_MAIL_HOOK=''
-if [[ "$claude_interactive" == "1" && ( "${C11_CLAUDE_NATIVE_MAIL:-}" != "1" ||
+if [[ "$claude_interactive" == "1" && -z "$c11_started_by_agent" && ( "${C11_CLAUDE_NATIVE_MAIL:-}" != "1" ||
       "${C11_CLAUDE_NATIVE_MAIL_DISABLED:-}" == "1" ) ]]; then
-    TOOL_MAIL_HOOK=',{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook tool-mail","timeout":10}]}'
+    TOOL_MAIL_HOOK=',{"matcher":"","hooks":[{"type":"command","command":"'"$c11_session_start_bin"' claude-hook tool-mail","timeout":10}]}'
 fi
 
 # Build hooks settings JSON.

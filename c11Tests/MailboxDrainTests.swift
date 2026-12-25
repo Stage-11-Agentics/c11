@@ -1757,14 +1757,17 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertTrue(pending(inbox), "a nested run took the panel's mail")
     }
 
-    /// With no mail the hook never reaches for c11: it answers with c11 down, and reads a tool result
-    /// larger than a pipe holds.
+    /// With no mail the hook opens no connection to c11, and reads a tool result larger than a pipe holds.
     func testAToolCallWithNoMailNeedsNoSocket() throws {
         let big = toolCall(",\"tool_response\":\"" + String(repeating: "x", count: 300_000) + "\"")
-        let result = try run(["claude-hook", "tool-mail"], stdin: big, extraEnvironment: seatEnvironment(),
-                             appDown: true, answer: [:])
-        XCTAssertEqual(result.status, 0, result.stderr)
-        XCTAssertEqual(result.stdout + result.stderr, "")
+        let quiet = try run(["claude-hook", "tool-mail"], stdin: big, extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertEqual(quiet.status, 0, quiet.stderr)
+        XCTAssertEqual(quiet.stdout + quiet.stderr, "")
+        XCTAssertEqual(lastConnectionCount, 0, "a tool call with no mail connected to c11")
+
+        _ = try seed(MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller))
+        _ = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertGreaterThan(lastConnectionCount, 0, "control: with mail it asks c11 where the panel is")
     }
 
     // Exercise the bundled send command, not just the decision helper. Every
@@ -1889,12 +1892,15 @@ final class MailboxAdmissionCLITests: XCTestCase {
 
     private enum Answer { case refuse, failure(String), success([String: Any]) }
 
+    /// How many connections the last `run` made to the fake app.
+    private var lastConnectionCount = 0
+
     /// `appDown` runs the CLI against a socket path nothing listens on.
     private func run(_ args: [String], stdin: String = "", extraEnvironment: [String: String] = [:],
                      stamped: Bool = true, appDown: Bool = false,
                      answer: [String: Answer]) throws -> (status: Int32, stdout: String, stderr: String) {
         let socket = appDown ? nil : try FakeAppSocket(answers: answer)
-        defer { socket?.stop() }
+        defer { lastConnectionCount = socket?.connectionCount ?? 0; socket?.stop() }
         let process = Process()
         process.executableURL = try Self.bundledCLI()
         process.arguments = ["--socket", socket?.path ?? "/tmp/c11h40-\(UUID().uuidString.prefix(8)).sock"] + args
@@ -1953,6 +1959,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
         private let answers: [String: Answer]
         private let lock = NSLock()
         private var stopped = false
+        private var accepted = 0
 
         init(answers: [String: Answer]) throws {
             self.answers = answers
@@ -1983,6 +1990,8 @@ final class MailboxAdmissionCLITests: XCTestCase {
             Darwin.unlink(path)
         }
 
+        var connectionCount: Int { lock.lock(); defer { lock.unlock() }; return accepted }
+
         private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
         /// An interrupted poll or read is retried: giving up on one left the
@@ -1997,6 +2006,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
                 guard descriptor.revents & Int16(POLLIN) != 0, !isStopped else { continue }
                 let client = Darwin.accept(listener, nil, nil)
                 guard client >= 0 else { continue }
+                lock.lock(); accepted += 1; lock.unlock()
                 let worker = Thread { [self] in serve(client) }
                 worker.stackSize = 1 << 18
                 worker.start()

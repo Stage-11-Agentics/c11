@@ -377,13 +377,15 @@ def test_waiting_mail_hook_is_for_the_panels_own_reader(failures: list[str]) -> 
         ("headless", {}, 0),
         ("native inbox", {"interactive": True, "native_enabled": True}, 0),
         ("native inbox disabled", {"interactive": True, "native_enabled": True, "native_disabled": True}, 1),
+        ("started inside another agent", {"interactive": True, "overrides": {"C11_AGENT_INTERACTIVE_PID": "4242"}}, 0),
     ):
         _, argv, _, stderr, _ = run_wrapper(socket_state="live", argv=["hello"], **kwargs)
         post = parse_settings_arg(argv).get("hooks", {}).get("PostToolUse", [])
         mail = [(entry.get("matcher"), hook) for entry in post for hook in entry.get("hooks", [])
-                if hook.get("command") == "c11 claude-hook tool-mail"]
+                if hook.get("command", "").endswith(" claude-hook tool-mail")]
         expect(len(mail) == expected, f"{label}: expected {expected} tool-mail hooks, got {post} {stderr}", failures)
         for matcher, hook in mail:
+            expect(hook["command"].startswith("'/"), f"{label}: tool-mail must run the resolved c11, got {hook}", failures)
             expect(matcher == "" and "async" not in hook, f"{label}: tool-mail must be synchronous for every tool, got {hook}", failures)
 
 

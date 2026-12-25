@@ -779,10 +779,10 @@ Claude Code, when busy, sees waiting mail beside its next tool result, and mail 
 
 Claude Code 2.1.163 or newer is required for Stop-hook `additionalContext`.
 
-**Between tool calls.** On an interactive launch the wrapper adds a synchronous `PostToolUse` hook, `c11 claude-hook tool-mail`. Claude waits for it after every tool call, so with no mail it answers from the panel's inbox folder alone: no socket, no telemetry. With mail it claims exactly as the Stop drain does (same lookup, budget, boundary, receipts and `claimed` row, `via` `hook`) and prints `hookSpecificOutput.additionalContext` for `PostToolUse`, which Claude Code places next to the tool result. Parallel tool calls each run the hook; the claim's rename lets one of them have each envelope. These leave the mail alone:
+**Between tool calls.** On an interactive launch the wrapper adds a synchronous `PostToolUse` hook, `c11 claude-hook tool-mail`. Claude waits for it after every tool call, so with no mail it answers from the filesystem alone: no socket, no telemetry. It runs the launch's own `c11`, whatever is first on `PATH`. Mail for a panel that has moved to another workspace is found as at a Stop, by a scan at most five minutes old. With mail it claims exactly as the Stop drain does (same lookup, budget, boundary, receipts and `claimed` row, `via` `hook`) and prints `hookSpecificOutput.additionalContext` for `PostToolUse`, which Claude Code places next to the tool result. Parallel tool calls each run the hook; the claim's rename lets one of them have each envelope. These leave the mail alone:
 
 - a subagent's tool call (`agent_id` in the hook's JSON), whose hook output belongs to that subagent;
-- a `claude -p` the panel's agent runs from its own tools (`C11_AGENT_PARENT_PID`), at its Stop too;
+- a `claude -p` the panel's agent runs from its own tools (`C11_AGENT_PARENT_PID`), at its Stop too, and an interactive `claude` started from inside another agent, which gets no such hook;
 - hook input c11 cannot read, a caller c11 refuses, and `C11_MAILBOX_HOOK_DRAIN=0`.
 
 A tool call that fails fires another Claude event and delivers nothing; the next one does. The hook is left out of a launch with the native inbox route, whose inline turn c11 claims only once Claude has shown the text: a tool call that finished first would hand the same mail over twice. It is also left out on a linked machine, where each check would cross the relay.

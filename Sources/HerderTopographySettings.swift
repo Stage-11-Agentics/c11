@@ -37,7 +37,7 @@ enum HerderTopography {
         1. Run `c11 guide` and read what it says about `c11 machine`. A command missing from that guide does not exist in this build.
         2. If I have not named the machine, ask me which one. It needs SSH from this Mac with a key and no password prompt (a Tailscale name works), and either Apple silicon with the Xcode Command Line Tools, or x86-64 Linux with systemd, Python 3 and linger.
         3. Check it before touching anything: `ssh -o BatchMode=yes <host> 'uname -sm'` should print `Darwin arm64` or `Linux x86_64`. On a Mac, `xcode-select -p` should print a path; on Linux, `loginctl show-user "$USER" -p Linger` should say `Linger=yes`. If not, stop and tell me plainly what is missing and the one command that fixes it.
-        4. Show me the exact command and wait for my yes: `c11 machine link --host <host>`. Linking is my call; add `--yes` only after I say so.
+        4. Linking is my call, so I run it myself. Give me the exact command to run in a c11 terminal, `c11 machine link --host <host>`, and wait. It asks me before it links anything. Do not run it for me, answer it for me, or add `--yes`, which c11 refuses in its own terminals.
         5. Confirm with `c11 machine list` that it shows as connected. Then offer a display name and a color for its chip: `c11 machine set --id <machine> --name "<name>" --color "#RRGGBB"`.
         6. Report back in three lines: what you linked, how you checked it, and anything left for me.
 
@@ -58,6 +58,10 @@ enum HerderTopography {
 final class HerderTopographyPromptCopier: ObservableObject {
     static let shared = HerderTopographyPromptCopier()
 
+    static var copiedTitle: String {
+        String(localized: "herderTopography.help.copied", defaultValue: "Copied")
+    }
+
     @Published private(set) var copied = false
     private let pasteboard: NSPasteboard
     private var reset: Task<Void, Never>?
@@ -70,6 +74,7 @@ final class HerderTopographyPromptCopier: ObservableObject {
         pasteboard.clearContents()
         guard pasteboard.setString(HerderTopography.agentPrompt, forType: .string) else { return }
         copied = true
+        AccessibilityNotification.Announcement(Self.copiedTitle).post()
         // A second click restarts the two seconds.
         reset?.cancel()
         reset = Task { [weak self] in
@@ -93,18 +98,14 @@ struct HerderTopographyCopyPromptLabel: View {
         self.symbol = symbol
     }
 
-    private var copiedTitle: String {
-        String(localized: "herderTopography.help.copied", defaultValue: "Copied")
-    }
-
     var body: some View {
         ZStack {
             Label(title, systemImage: symbol).opacity(copier.copied ? 0 : 1)
-            Label(copiedTitle, systemImage: "checkmark").opacity(copier.copied ? 1 : 0)
+            Label(HerderTopographyPromptCopier.copiedTitle, systemImage: "checkmark").opacity(copier.copied ? 1 : 0)
         }
         .lineLimit(1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(copier.copied ? copiedTitle : title)
+        .accessibilityLabel(copier.copied ? HerderTopographyPromptCopier.copiedTitle : title)
     }
 }
 
@@ -327,6 +328,8 @@ struct HerderTopographyMapSection: View {
     @State private var showingHelp = false
 
     private static let mapHeight: CGFloat = 340
+    /// Taller than either symbol, so both buttons come out the same height.
+    private static let addWayLabelHeight: CGFloat = 18
 
     private var rows: [MachineRosterRow] {
         _ = roster.revision
@@ -412,7 +415,7 @@ struct HerderTopographyMapSection: View {
                         setupRequest = AddMachineRequest(host: "", name: nil, update: false)
                     } label: {
                         Label(String(localized: "settings.machines.add", defaultValue: "Add Machine…"), systemImage: "plus")
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: Self.addWayLabelHeight)
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("SettingsMachineAdd")
@@ -423,10 +426,11 @@ struct HerderTopographyMapSection: View {
                         HerderTopographyPromptCopier.shared.copy()
                     } label: {
                         HerderTopographyCopyPromptLabel()
-                            .foregroundStyle(Color.accentColor)
-                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(Color.primary)
+                            .frame(maxWidth: .infinity, minHeight: Self.addWayLabelHeight)
                     }
                     .buttonStyle(.bordered)
+                    .tint(Color.accentColor)
                     .accessibilityIdentifier("SettingsMachineCopyPrompt")
                 }
             }

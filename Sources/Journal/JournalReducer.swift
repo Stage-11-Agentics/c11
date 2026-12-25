@@ -55,7 +55,10 @@ enum JournalReducer {
         // C11-751: Claude Code starts the turn of a message queued while it
         // worked with no UserPromptSubmit, under a new prompt id.
         var selfStartedTurn = false
-        if let activeTurn = s.turnID, let eventTurn = d.turnID, activeTurn != eventTurn,
+        // C11-774: likewise the turn an Esc seemed to take back, if the screen was misread: its own next tool
+        // call, question or Stop shows it was running.
+        if let activeTurn = s.turnID, let eventTurn = d.turnID,
+           activeTurn != eventTurn || ClaudeEscapedPrompt.ended(s),
            d.kind != .turnStarted && d.kind != .sessionStarted && d.adapter != .hcStatus {
             guard ClaudeSelfStartedTurn.starts(d, after: s, historical: context.historical) else {
                 return unchanged(.stale, "different_turn")
@@ -267,7 +270,7 @@ enum JournalReducer {
                 s.turnOutcome = "interrupted"
                 s.terminalBarrier = true
                 s.terminalRank = s.rank
-                reason = "escaped_before_answer"
+                reason = ClaudeEscapedPrompt.reason
                 break
             }
             if d.adapter == .keypress {
@@ -661,8 +664,11 @@ enum RemoteClaudeTurnAuthority {
 
 /// C11-774: Esc pressed before Claude Code has answered anything puts the prompt back in its composer. No hook
 /// fires and its transcript gets no interrupt line, so nothing else says the turn is over. After an Esc, c11 looks
-/// at the screen (`Workspace.noteClaudeEscape`), and a screen that shows Claude idle ends that one turn.
+/// at the screen (`Workspace.noteClaudeEscape`): Claude idle with text back in its composer ends that one turn. An
+/// Esc that interrupts an answer leaves an empty composer, and its transcript line ends the turn as before.
 enum ClaudeEscapedPrompt {
+    static let reason = "escaped_before_answer"
+
     static func draft(owner: JournalOwner, workspaceID: UUID, turnID: String, at: Date) -> JournalDraft {
         var draft = JournalDraft(kind: .idleObserved, emittedAtMs: Int64((at.timeIntervalSince1970 * 1000).rounded()),
                                  panelID: owner.panelID, workspaceID: workspaceID, sessionID: owner.sessionID,
@@ -677,6 +683,12 @@ enum ClaudeEscapedPrompt {
         guard let snapshot, !snapshot.isHistorical, snapshot.owner.agentKind == "claude-code",
               snapshot.phase == .working else { return nil }
         return snapshot.turnID
+    }
+
+    /// Whether this is how the snapshot's turn ended, with nothing heard from Claude since.
+    static func ended(_ snapshot: JournalSnapshot) -> Bool {
+        snapshot.owner.agentKind == "claude-code" && snapshot.adapter == .keypress
+            && snapshot.phase == .idle && snapshot.turnOutcome == "interrupted"
     }
 
     static func ends(_ draft: JournalDraft, snapshot: JournalSnapshot) -> Bool {

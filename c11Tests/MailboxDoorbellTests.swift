@@ -4414,9 +4414,10 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
         XCTAssertEqual(probes.count, 1, "a Return that submits text is a real one")
     }
 
-    /// Esc before Claude answers: no hook, no transcript line. Two looks at a screen that shows it idle end that
-    /// turn, and the mail rings.
-    func testAnEscBeforeClaudeAnswersEndsTheTurnAndTheMailRings() throws {
+    /// Esc before Claude answers: no hook, no transcript line, and the prompt back in the composer. Two looks at
+    /// that screen end the turn. The mail then waits behind the returned prompt, as behind any draft, and rings
+    /// once the operator clears it.
+    func testAnEscBeforeClaudeAnswersEndsTheTurnAndTheMailRings() async throws {
         let seat = try idleClaudeSeat()
         var idle = MailboxIdleScreen.Verdict.idle
         seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in idle }
@@ -4433,27 +4434,45 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
                 boundary: JournalMailboxBoundary.make(draft: draft, result: result, historical: false, pid: agentPID),
                 panelID: seat.panel)
         }
-        func escape(secondLook turn: String) throws {
+        /// One Esc and its looks, each at the next of `screens`. Returns how many looks it took.
+        func escape(_ screens: [PromptInputState]) -> Int {
             seat.workspace.noteClaudeEscape(surfaceId: seat.panel)
-            let token = try XCTUnwrap(seat.workspace.claudeEscapeTokenForTesting(seat.panel))
-            seat.workspace.finishClaudeEscapeLook(surfaceId: seat.panel, token: token, turnID: nil)
-            seat.workspace.finishClaudeEscapeLook(surfaceId: seat.panel, token: token, turnID: turn)
+            var taken = 0
+            for screen in screens {
+                seat.screen = screen
+                taken += 1
+                if !seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel) { break }
+            }
+            return taken
         }
         try hook(seat, "prompt-submit", prompt: "p2")
         mail(seat, "01MESCAPED0000000000000001")
         XCTAssertEqual(seat.wait, "journal_turn")
 
         idle = .liveTurn
-        try escape(secondLook: "p2")
-        XCTAssertEqual(seat.journal?.phase, .working, "an Esc that closed a menu in a running turn ends nothing")
+        XCTAssertEqual(escape([.draft, .draft]), 1)
+        XCTAssertEqual(seat.journal?.phase, .working, "a working row on screen: the turn runs on")
         idle = .idle
-        try escape(secondLook: "p1")
-        XCTAssertEqual(seat.journal?.phase, .working, "a newer turn since the first look is not the one Esc took back")
+        for hidden in [PromptInputState.dialog, .unknown, .empty] {
+            XCTAssertEqual(escape([hidden, .draft]), 1)
+            XCTAssertEqual(seat.journal?.phase, .working, "\(hidden): an Esc that closed something in a turn ends nothing")
+        }
         XCTAssertEqual(seat.rings, 0)
 
-        try escape(secondLook: "p2")
+        XCTAssertEqual(escape([.draft, .draft]), 2)
         XCTAssertEqual(seat.journal?.phase, .idle)
-        XCTAssertEqual(seat.rings, 1, "the seat is idle: its mail rings")
+        XCTAssertEqual(seat.rings, 0, "the returned prompt is the operator's draft")
+        XCTAssertEqual(seat.wait, "draft")
+        seat.screen = .empty
+        mail(seat, "01MESCAPED0000000000000002")
+        XCTAssertEqual(seat.rings, 1, "cleared: the mail rings")
+
+        // Were the screen ever misread, the turn's own next hook starts it again.
+        try await Task.sleep(nanoseconds: 20_000_000)
+        try hook(seat, "pre-tool-use", prompt: "p2")
+        XCTAssertEqual(seat.journal?.phase, .working)
+        try hook(seat, "stop", prompt: "p2")
+        XCTAssertEqual(seat.journal?.phase, .idle)
         try hook(seat, "prompt-submit", prompt: "p3")
         XCTAssertEqual(seat.journal?.phase, .working, "the next prompt starts a turn as usual")
     }

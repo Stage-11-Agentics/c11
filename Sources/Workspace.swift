@@ -8735,6 +8735,7 @@ final class Workspace: Identifiable, ObservableObject {
         // c11 cannot tell is idle; at once for an agent whose idle screen c11 has no reader for. Any other
         // outcome on this panel's mail ends that line.
         let wait = mailboxWaitByPanel[surfaceId]
+        MailboxBadgeStore.shared.setWait(panelId: surfaceId, wait.map { .init(code: $0.code, since: $0.since) })
         let ledger = mailboxStdinState.doorbell.ledger(for: surfaceId)
         MailboxBadgeStore.shared.setTurnUnknownHold(panelId: surfaceId, count: MailboxIdleScreen.panelCount(
             since: wait?.code == MailboxIdleScreen.hold ? wait?.since : nil, now: Date(),

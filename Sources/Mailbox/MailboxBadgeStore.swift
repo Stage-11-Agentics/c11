@@ -36,6 +36,8 @@ final class MailboxBadgeStore {
     private var draftHolds: [UUID: Int] = [:]
     /// C11-712: messages that have waited past the ceiling on an agent c11 cannot tell is idle.
     private var turnUnknownHolds: [UUID: Int] = [:]
+    /// C11-774: why each panel's waiting mail is not rung yet.
+    private var waits: [UUID: MailboxHoldCopy.Wait] = [:]
     private var workspaceOfPanel: [UUID: UUID] = [:]
     private var models: [UUID: MailboxBadgeModel] = [:]
     private var owners: [UUID: WeakWorkspace] = [:]
@@ -127,6 +129,7 @@ final class MailboxBadgeStore {
         let model = MailboxBadgeModel(panelId: panelId)
         model.setDraftHold(draftHolds[panelId] ?? 0)
         model.setTurnUnknownHold(turnUnknownHolds[panelId] ?? 0)
+        model.setWait(waits[panelId])
         models[panelId] = model
         return model
     }
@@ -184,6 +187,13 @@ final class MailboxBadgeStore {
         }
     }
 
+    /// Publish or clear why the panel's mail waits. Main thread, where the doorbell decides.
+    func setWait(panelId: UUID, _ wait: MailboxHoldCopy.Wait?) {
+        guard waits[panelId] != wait else { return }
+        waits[panelId] = wait
+        models[panelId]?.setWait(wait)
+    }
+
     func inboxURL(workspaceId: UUID, panelId: UUID) -> URL? {
         mailboxesRoot(workspaceId).map { MailboxPanelMail.inboxURL(mailboxesRoot: $0, panelId: panelId) }
     }
@@ -209,6 +219,7 @@ final class MailboxBadgeStore {
         summaries.removeValue(forKey: panelId)
         draftHolds.removeValue(forKey: panelId)
         turnUnknownHolds.removeValue(forKey: panelId)
+        waits.removeValue(forKey: panelId)
         workspaceOfPanel.removeValue(forKey: panelId)
         models.removeValue(forKey: panelId)
         owners.removeValue(forKey: panelId)
@@ -273,6 +284,7 @@ final class MailboxBadgeStore {
             if previous.unread > 0, let cleared = MailboxHoldNotice.holdAfterReceipt(unread: summary.unread) {
                 setDraftHold(panelId: key.panelId, count: cleared)
                 setTurnUnknownHold(panelId: key.panelId, count: cleared)
+                setWait(panelId: key.panelId, nil)
             }
             if previous.hasMail != summary.hasMail {
                 // Mail can be what gives a panel its bar; the bar's presence is
@@ -307,6 +319,8 @@ final class MailboxBadgeModel: ObservableObject {
     @Published private(set) var heldBehindDraft = 0
     /// C11-712: unread messages that have waited past the ceiling on an agent c11 cannot tell is idle.
     @Published private(set) var heldTurnUnknown = 0
+    /// C11-774: why the waiting mail is not rung yet; nil once it is, or with none waiting.
+    @Published private(set) var wait: MailboxHoldCopy.Wait?
     /// The newest unread message landed within the last three minutes.
     @Published private(set) var isFresh = false
     /// Bumps on every recount that changed something, so an open drawer reloads.
@@ -332,6 +346,10 @@ final class MailboxBadgeModel: ObservableObject {
         if next != heldTurnUnknown { heldTurnUnknown = next }
     }
 
+    func setWait(_ next: MailboxHoldCopy.Wait?) {
+        if next != wait { wait = next }
+    }
+
     func apply(_ summary: MailboxPanelMail.Summary, now: Date) {
         let hadUnread = self.summary.unread > 0
         if summary != self.summary {
@@ -344,6 +362,7 @@ final class MailboxBadgeModel: ObservableObject {
         if hadUnread, let cleared = MailboxHoldNotice.holdAfterReceipt(unread: summary.unread) {
             setDraftHold(cleared)
             setTurnUnknownHold(cleared)
+            setWait(nil)
         }
         let fresh = summary.isFresh(now: now)
         if fresh != isFresh { isFresh = fresh }

@@ -1704,6 +1704,26 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertFalse(stop.stdout.contains("c11-40 seeded mail"), "the Stop delivered it a second time")
     }
 
+    /// A turn that a Stop already continued for mail does not drain at its next Stop. Mail that lands in it
+    /// arrives with its next tool call.
+    func testMailInATurnTheStopContinuedArrivesWithItsNextToolCall() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        func stop(active: Bool) throws -> String {
+            try run(["claude-hook", "stop"], stdin: "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":\(active)}",
+                    extraEnvironment: seatEnvironment(), answer: [:]).stdout
+        }
+        _ = try seed(inbox)
+        XCTAssertTrue(try stop(active: false).contains("c11-40 seeded mail"), "the first Stop continues the turn for mail")
+        try FileManager.default.removeItem(at: MailboxLayout.readURL(inbox: inbox))
+        _ = try seed(inbox)
+        XCTAssertFalse(try stop(active: true).contains("c11-40 seeded mail"), "a continued turn's Stop does not drain")
+        XCTAssertTrue(pending(inbox))
+        let tool = try run(["claude-hook", "tool-mail"], stdin: toolCall(",\"stop_hook_active\":true"),
+                           extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertTrue(tool.stdout.contains("c11-40 seeded mail"), tool.stdout + tool.stderr)
+        XCTAssertFalse(pending(inbox))
+    }
+
     /// Each caller here must leave the mail for the panel's own agent.
     func testAToolCallThatIsNotThePanelsOwnAgentLeavesTheMail() throws {
         let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)

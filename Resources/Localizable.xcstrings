@@ -37954,6 +37954,90 @@
         "ru": {"stringUnit": {"state": "translated", "value": "%lld сообщений ожидают: c11 не может определить, что этот агент простаивает, поэтому не оповестил его"}}
       }
     },
+    "mailbox.wait.none": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "No mail waiting"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "待機中のメールはありません"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Немає пошти, що очікує"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "대기 중인 메일 없음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "没有等待中的邮件"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "沒有等待中的郵件"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Нет ожидающей почты"}}
+      }
+    },
+    "mailbox.wait.handed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Unread: the agent has not taken it yet"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "未読: エージェントはまだ受け取っていません"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Не прочитано: агент ще не забрав її"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "읽지 않음: 에이전트가 아직 가져가지 않았음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "未读: 智能体尚未取走"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "未讀: 智慧體尚未取走"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Не прочитано: агент ещё не забрал её"}}
+      }
+    },
+    "mailbox.wait.midTurn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Waiting: the agent is mid-turn"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "待機中: エージェントはターンの途中です"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Очікує: агент посеред ходу"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "대기 중: 에이전트가 턴을 진행 중임"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待中: 智能体正在回合中"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待中: 智慧體正在回合中"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Ожидает: агент в середине хода"}}
+      }
+    },
+    "mailbox.wait.midTurnSince": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Waiting: the agent is mid-turn (since %@)"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "待機中: エージェントはターンの途中です (%@ から)"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Очікує: агент посеред ходу (з %@)"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "대기 중: 에이전트가 턴을 진행 중임 (%@부터)"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待中: 智能体正在回合中 (自 %@ 起)"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待中: 智慧體正在回合中 (自 %@ 起)"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Ожидает: агент в середине хода (с %@)"}}
+      }
+    },
+    "mailbox.wait.draft": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Waiting: unsent text is in the agent's input box"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "待機中: エージェントの入力欄に未送信のテキストがあります"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Очікує: у полі введення агента є ненадісланий текст"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "대기 중: 에이전트 입력란에 보내지 않은 텍스트가 있음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待中: 智能体的输入框中有未发送的文字"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待中: 智慧體的輸入框中有未送出的文字"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Ожидает: в поле ввода агента есть неотправленный текст"}}
+      }
+    },
+    "mailbox.wait.dialog": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Waiting: a question is open"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "待機中: 質問が開いています"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Очікує: відкрите запитання"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "대기 중: 질문이 열려 있음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待中: 有一个问题待回答"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待中: 有一個問題待回答"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Ожидает: открыт вопрос"}}
+      }
+    },
+    "mailbox.wait.turnUnknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Waiting: c11 cannot tell yet whether the agent is working"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "待機中: エージェントが作業中かどうか c11 はまだ判断できません"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Очікує: c11 ще не може визначити, чи агент працює"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "대기 중: 에이전트가 작업 중인지 c11이 아직 알 수 없음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待中: c11 尚无法确定智能体是否在工作"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待中: c11 尚無法確定智慧體是否在工作"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Ожидает: c11 пока не может определить, работает ли агент"}}
+      }
+    },
     "mailbox.hold.turnUnknown.one": {
       "extractionState": "manual",
       "localizations": {

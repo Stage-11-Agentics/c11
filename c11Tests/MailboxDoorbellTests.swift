@@ -4462,9 +4462,12 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
         XCTAssertEqual(escape([.draft, .draft]), 2)
         XCTAssertEqual(seat.journal?.phase, .idle)
         XCTAssertEqual(seat.rings, 0, "the returned prompt is the operator's draft")
-        XCTAssertEqual(seat.wait, "draft")
-        seat.screen = .empty
+        // A look's own hold is logged through the dispatcher a test workspace lacks; the next arrival names it.
         mail(seat, "01MESCAPED0000000000000002")
+        XCTAssertEqual(seat.wait, "draft")
+        XCTAssertEqual(seat.rings, 0)
+        seat.screen = .empty
+        mail(seat, "01MESCAPED0000000000000003")
         XCTAssertEqual(seat.rings, 1, "cleared: the mail rings")
 
         // Were the screen ever misread, the turn's own next hook starts it again.

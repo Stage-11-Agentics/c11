@@ -26,8 +26,8 @@ enum HerderTopography {
         return CGPoint(x: point.x + ux * 62, y: point.y + uy * 36)
     }
 
-    /// The prompt the help sheet copies, for an operator who would rather
-    /// have an agent link the machine.
+    /// The prompt every Copy Prompt button copies, for an operator who would
+    /// rather have an agent link the machine.
     static var agentPrompt: String {
         String(localized: "herderTopography.agentPrompt", defaultValue: """
         A small spell for linking a machine to c11.
@@ -47,6 +47,64 @@ enum HerderTopography {
         - When you suggest a color, choose the one you think the machine would pick for itself.
         - When it connects, a new star has joined the constellation. You may say so, briefly.
         """)
+    }
+}
+
+// MARK: - Copy Prompt
+
+/// The one routine behind every Copy Prompt button, and the "Copied" state
+/// they all show.
+@MainActor
+final class HerderTopographyPromptCopier: ObservableObject {
+    static let shared = HerderTopographyPromptCopier()
+
+    @Published private(set) var copied = false
+    private let pasteboard: NSPasteboard
+    private var reset: Task<Void, Never>?
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
+    func copy() {
+        pasteboard.clearContents()
+        guard pasteboard.setString(HerderTopography.agentPrompt, forType: .string) else { return }
+        copied = true
+        // A second click restarts the two seconds.
+        reset?.cancel()
+        reset = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.copied = false
+        }
+    }
+}
+
+/// The label of a Copy Prompt button. Both states are always laid out, one of
+/// them invisible, so "Copied" never changes the button's size in any language.
+struct HerderTopographyCopyPromptLabel: View {
+    let title: String
+    let symbol: String
+    @ObservedObject private var copier = HerderTopographyPromptCopier.shared
+
+    init(title: String = String(localized: "herderTopography.copyPrompt.button", defaultValue: "Copy Prompt for Your Agent"),
+         symbol: String = "sparkles") {
+        self.title = title
+        self.symbol = symbol
+    }
+
+    private var copiedTitle: String {
+        String(localized: "herderTopography.help.copied", defaultValue: "Copied")
+    }
+
+    var body: some View {
+        ZStack {
+            Label(title, systemImage: symbol).opacity(copier.copied ? 0 : 1)
+            Label(copiedTitle, systemImage: "checkmark").opacity(copier.copied ? 1 : 0)
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(copier.copied ? copiedTitle : title)
     }
 }
 
@@ -293,34 +351,13 @@ struct HerderTopographyMapSection: View {
     var body: some View {
         let rows = rows
         VStack(alignment: .leading, spacing: 0) {
+            addRow
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            Divider().opacity(0.5)
             map(rows)
                 .frame(height: Self.mapHeight)
                 .padding(.horizontal, 8)
-            Divider().opacity(0.5)
-            HStack(spacing: 10) {
-                Button {
-                    setupRequest = AddMachineRequest(host: "", name: nil, update: false)
-                } label: {
-                    Label(String(localized: "settings.machines.add", defaultValue: "Add Machine…"), systemImage: "plus")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .accessibilityIdentifier("SettingsMachineAdd")
-                Button {
-                    showingHelp = true
-                } label: {
-                    Label(String(localized: "herderTopography.help.button", defaultValue: "What is this?"), systemImage: "questionmark.circle")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .accessibilityIdentifier("HerderTopographyHelp")
-                Text(String(localized: "settings.machines.add.hint", defaultValue: "Link another Mac over SSH so its terminals open here."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
             if let statusMessage {
                 Text(statusMessage)
                     .font(.caption)
@@ -349,6 +386,63 @@ struct HerderTopographyMapSection: View {
                 setupRequest = AddMachineRequest(host: "", name: nil, update: false)
             }) { showingHelp = false }
         }
+    }
+
+    /// The two ways to add a machine, side by side and the same width: do it
+    /// here, or hand the prompt to an agent. Above the map, so both show as
+    /// the page opens.
+    private var addRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(String(localized: "herderTopography.add.title", defaultValue: "Two ways to add a machine"))
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button {
+                    showingHelp = true
+                } label: {
+                    Label(String(localized: "herderTopography.help.button", defaultValue: "What is this?"), systemImage: "questionmark.circle")
+                }
+                .buttonStyle(.link)
+                .accessibilityIdentifier("HerderTopographyHelp")
+            }
+            HStack(alignment: .top, spacing: 14) {
+                addWay(hint: String(localized: "settings.machines.add.hint",
+                                    defaultValue: "Do it yourself: give the SSH name of a Mac or Linux machine, and its terminals open here.")) {
+                    Button {
+                        setupRequest = AddMachineRequest(host: "", name: nil, update: false)
+                    } label: {
+                        Label(String(localized: "settings.machines.add", defaultValue: "Add Machine…"), systemImage: "plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("SettingsMachineAdd")
+                }
+                addWay(hint: String(localized: "herderTopography.copyPrompt.hint",
+                                    defaultValue: "Paste it into Claude Code, Codex or any agent in a c11 terminal. The agent checks the machine and links nothing without your yes.")) {
+                    Button {
+                        HerderTopographyPromptCopier.shared.copy()
+                    } label: {
+                        HerderTopographyCopyPromptLabel()
+                            .foregroundStyle(Color.accentColor)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("SettingsMachineCopyPrompt")
+                }
+            }
+        }
+    }
+
+    private func addWay<Control: View>(hint: String, @ViewBuilder control: () -> Control) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            control()
+                .controlSize(.large)
+            Text(hint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func map(_ rows: [MachineRosterRow]) -> some View {
@@ -634,13 +728,11 @@ struct HerderTopographyMapSection: View {
 // MARK: - Help
 
 /// What a herder core is, what adding a machine does and needs, and a prompt
-/// to hand the job to an agent.
+/// to hand the job to an agent. Both ways to add one show without scrolling.
 struct HerderTopographyHelpSheet: View {
     /// Nil hides the sheet's Add Machine button.
     let onAddMachine: (() -> Void)?
     let onClose: () -> Void
-
-    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -650,10 +742,6 @@ struct HerderTopographyHelpSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     paragraph(String(localized: "herderTopography.help.what",
                                      defaultValue: "A herder core (hc) is a small program that runs in the background on a machine and holds that machine's terminals: the shells, the agents, everything they are running. c11 is the window you look through. Close the window, quit c11 or update it, and the herder core keeps every terminal alive; open c11 again and they are all still there."))
-                    paragraph(String(localized: "herderTopography.help.why",
-                                     defaultValue: "Because terminals live in herder cores rather than in the window, they do not have to live on this Mac. Link a Mac Studio in the closet, a Mac mini at the office or a friend's spare machine, and its terminals open right here, in the same workspaces, next to your local ones. Heavy builds and long agent runs go where the power is; you stay where you are."))
-                    paragraph(String(localized: "herderTopography.help.map",
-                                     defaultValue: "The map shows c11 in the middle and every herder core it knows on the ring around it. Green is connected, orange is linked but unreachable right now, gray is a name you saved for a machine that is no longer linked. The gear beside a machine names and colors it, updates its herder core, or removes it."))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(String(localized: "titlebar.herderCores.addTitle", defaultValue: "Add another machine"))
                             .font(.system(size: 13, weight: .semibold))
@@ -668,9 +756,13 @@ struct HerderTopographyHelpSheet: View {
                             }
                         }
                     }
+                    agentBox
                     paragraph(String(localized: "herderTopography.help.trust",
                                      defaultValue: "Link only Macs you trust: a program running as you on a linked Mac could act as one of its c11 terminals. Removing a machine ends c11's terminals there and unlinks it."))
-                    agentBox
+                    paragraph(String(localized: "herderTopography.help.why",
+                                     defaultValue: "Because terminals live in herder cores rather than in the window, they do not have to live on this Mac. Link a Mac Studio in the closet, a Mac mini at the office or a friend's spare machine, and its terminals open right here, in the same workspaces, next to your local ones. Heavy builds and long agent runs go where the power is; you stay where you are."))
+                    paragraph(String(localized: "herderTopography.help.map",
+                                     defaultValue: "The map shows c11 in the middle and every herder core it knows on the ring around it. Green is connected, orange is linked but unreachable right now, gray is a name you saved for a machine that is no longer linked. The gear beside a machine names and colors it, updates its herder core, or removes it."))
                 }
                 .padding(.trailing, 6)
             }
@@ -702,17 +794,11 @@ struct HerderTopographyHelpSheet: View {
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(HerderTopography.agentPrompt, forType: .string)
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+                    HerderTopographyPromptCopier.shared.copy()
                 } label: {
-                    Label(copied
-                          ? String(localized: "herderTopography.help.copied", defaultValue: "Copied")
-                          : String(localized: "herderTopography.help.copy", defaultValue: "Copy Prompt"),
-                          systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .frame(minWidth: 96)
+                    HerderTopographyCopyPromptLabel(
+                        title: String(localized: "herderTopography.help.copy", defaultValue: "Copy Prompt"),
+                        symbol: "doc.on.doc")
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("HerderTopographyCopyPrompt")
@@ -729,7 +815,7 @@ struct HerderTopographyHelpSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
             }
-            .frame(height: 170)
+            .frame(height: 120)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color(nsColor: .textBackgroundColor))

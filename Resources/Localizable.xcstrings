@@ -11365,6 +11365,147 @@
         }
       }
     },
+    "herderTopography.add.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Two ways to add a machine"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マシンを追加する2つの方法"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Два способи додати машину"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "머신을 추가하는 두 가지 방법"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加机器的两种方式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入機器的兩種方式"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Два способа добавить машину"
+          }
+        }
+      }
+    },
+    "herderTopography.copyPrompt.button": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Prompt for Your Agent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェント用プロンプトをコピー"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копіювати промпт для агента"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트용 프롬프트 복사"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷贝给智能体的提示词"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷貝給代理的提示"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать промпт для агента"
+          }
+        }
+      }
+    },
+    "herderTopography.copyPrompt.hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste it into Claude Code, Codex or any agent in a c11 terminal. The agent checks the machine and links nothing without your yes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 のターミナルで Claude Code、Codex、または任意のエージェントに貼り付けてください。エージェントはマシンを確認し、あなたが了承するまで何もリンクしません。"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вставте його в Claude Code, Codex або будь-якого агента в терміналі c11. Агент перевірить машину й нічого не приєднає без вашої згоди."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "c11 터미널에서 Claude Code, Codex 또는 아무 에이전트에 붙여 넣으세요. 에이전트가 머신을 확인하며, 승인 없이는 아무것도 연결하지 않습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把它粘贴到 c11 终端中的 Claude Code、Codex 或任何智能体里。智能体会检查那台机器，未经你同意不会链接任何东西。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把它貼到 c11 終端機中的 Claude Code、Codex 或任何代理。代理會檢查那部機器，未經你同意不會連結任何東西。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вставьте его в Claude Code, Codex или любого агента в терминале c11. Агент проверит машину и ничего не свяжет без вашего согласия."
+          }
+        }
+      }
+    },
     "herderTopography.help.copy": {
       "extractionState": "manual",
       "localizations": {
@@ -28536,6 +28677,53 @@
         }
       }
     },
+    "machineSetup.agent.question": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rather have your agent do it?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントに任せますか？"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Доручити агентові?"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트에게 맡길까요?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "想让智能体代劳？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "想交給代理處理？"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поручить агенту?"
+          }
+        }
+      }
+    },
     "machineSetup.cancel": {
       "extractionState": "manual",
       "localizations": {
@@ -29153,43 +29341,43 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Link another Mac over SSH so its terminals open here."
+            "value": "Do it yourself: give the SSH name of a Mac or Linux machine, and its terminals open here."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "別のMacをSSHでリンクして、そのターミナルをここで開けるようにします。"
+            "value": "自分で設定：MacまたはLinuxマシンのSSH名を入力すると、そのターミナルがここで開きます。"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Зв’яжіть інший Mac через SSH, щоб його термінали відкривалися тут."
+            "value": "Зробіть самі: вкажіть SSH-ім’я Mac або машини з Linux, і її термінали відкриватимуться тут."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "다른 Mac을 SSH로 연결하여 해당 터미널을 여기에서 열 수 있도록 합니다."
+            "value": "직접 설정: Mac 또는 Linux 머신의 SSH 이름을 입력하면 해당 터미널이 여기에서 열립니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "通过 SSH 链接另一台 Mac，让它的终端在这里打开。"
+            "value": "自行添加：输入 Mac 或 Linux 机器的 SSH 名称，它的终端就会在这里打开。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "透過 SSH 連結另一部 Mac，讓它的終端機在這裡打開。"
+            "value": "自行加入：輸入 Mac 或 Linux 機器的 SSH 名稱，它的終端機就會在這裡打開。"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Свяжите другой Mac по SSH, чтобы его терминалы открывались здесь."
+            "value": "Сделайте сами: укажите SSH-имя компьютера Mac или машины с Linux, и её терминалы будут открываться здесь."
           }
         }
       }

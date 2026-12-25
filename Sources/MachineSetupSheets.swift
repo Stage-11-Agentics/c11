@@ -212,8 +212,32 @@ struct AddMachineSheet: View {
         }
     }
 
+    /// Before anything runs, a new machine can go to an agent instead.
+    private var offersAgent: Bool {
+        !request.update && !model.running && model.result == nil
+    }
+
     private var formButtons: some View {
         HStack {
+            // Hidden, not removed, while setup runs.
+            HStack(spacing: 4) {
+                Text(String(localized: "machineSetup.agent.question", defaultValue: "Rather have your agent do it?"))
+                    .foregroundStyle(.secondary)
+                Button {
+                    HerderTopographyPromptCopier.shared.copy()
+                } label: {
+                    HerderTopographyCopyPromptLabel(
+                        title: String(localized: "herderTopography.help.copy", defaultValue: "Copy Prompt"),
+                        symbol: "doc.on.doc")
+                }
+                .buttonStyle(.link)
+                .accessibilityIdentifier("MachineSetupCopyPrompt")
+            }
+            .font(.system(size: 11))
+            .lineLimit(1)
+            .opacity(offersAgent ? 1 : 0)
+            .disabled(!offersAgent)
+            .accessibilityHidden(!offersAgent)
             Spacer()
             Button(model.result == nil
                    ? String(localized: "machineSetup.cancel", defaultValue: "Cancel")

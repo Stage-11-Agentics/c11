@@ -11363,6 +11363,8 @@ final class Workspace: Identifiable, ObservableObject {
             }
             )
         case .submit:
+            // C11-774: a prompt sent after an Esc is a turn of its own; the Esc's check must not end it.
+            claudeEscapeChecks.removeValue(forKey: surfaceId)
             mailboxStdinState.buffer.noteSubmit(surfaceId: surfaceId, at: eventAt)
             noteRemoteCodexTurnStart(surfaceId: surfaceId, at: eventAt)
         case .headless:
@@ -13496,9 +13498,11 @@ final class Workspace: Identifiable, ObservableObject {
             region: read.region, mark: mailboxStdinState.buffer.noOpReturnMark(surfaceId: surfaceId, at: at)))
     }
 
-    /// How long after an Esc the screen is read, and then read again: both must show Claude idle.
+    /// How long after an Esc the screen is first read, soon enough to see the returned prompt before the operator
+    /// clears it, and how long between looks after that.
+    static let claudeEscapeFirstLook: TimeInterval = 0.5
     static let claudeEscapeSettle: TimeInterval = 1.5
-    /// Looks one Esc may take. A look the renderer was too busy for is taken again.
+    /// Looks one Esc may take. A look that could not read the composer is taken again.
     static let claudeEscapeLooks = 5
 
     /// One Esc under check: the turn it may have taken back, and the looks left.
@@ -13515,23 +13519,29 @@ final class Workspace: Identifiable, ObservableObject {
               hcRemoteStatusBindings[surfaceId] == nil,
               (panels[surfaceId] as? TerminalPanel)?.hcRemoteTarget == nil else { return }
         // The prompt's own hook can land just after the Esc, so the turn may still be unknown here.
-        let check = ClaudeEscapeCheck(turnID: ClaudeEscapedPrompt.turnID(mailboxJournalSnapshot(surfaceId)))
+        var check = ClaudeEscapeCheck(turnID: ClaudeEscapedPrompt.turnID(mailboxJournalSnapshot(surfaceId)))
+        // Esc again clears the returned prompt: what the last check saw of this turn still stands.
+        if let last = claudeEscapeChecks[surfaceId], last.turnID != nil, last.turnID == check.turnID {
+            check.sawPrompt = last.sawPrompt
+        }
         claudeEscapeChecks[surfaceId] = check
-        scheduleClaudeEscapeLook(surfaceId: surfaceId, id: check.id)
+        scheduleClaudeEscapeLook(surfaceId: surfaceId, id: check.id, after: Self.claudeEscapeFirstLook)
     }
 
-    private func scheduleClaudeEscapeLook(surfaceId: UUID, id: UUID) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.claudeEscapeSettle) { [weak self] in
+    private func scheduleClaudeEscapeLook(surfaceId: UUID, id: UUID, after: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.claudeEscapeChecks[surfaceId]?.id == id else { return }
-                if self.takeClaudeEscapeLook(surfaceId: surfaceId) { self.scheduleClaudeEscapeLook(surfaceId: surfaceId, id: id) }
+                if self.takeClaudeEscapeLook(surfaceId: surfaceId) {
+                    self.scheduleClaudeEscapeLook(surfaceId: surfaceId, id: id, after: Self.claudeEscapeSettle)
+                }
             }
         }
     }
 
     /// One look. The first must show the prompt back in the composer; a later one, Claude still idle at a
-    /// composer c11 can read (the operator may have cleared or edited the text). A dialog or a view with no
-    /// composer ends the check: that Esc closed something in a running turn. True when another look is due.
+    /// composer c11 can read (the operator may have cleared or edited the text). A working row, a dialog or an
+    /// empty composer at first ends the check: that Esc did not take a prompt back. True when another look is due.
     func takeClaudeEscapeLook(surfaceId: UUID) -> Bool {
         guard var check = claudeEscapeChecks.removeValue(forKey: surfaceId),
               let snapshot = mailboxJournalSnapshot(surfaceId), let open = ClaudeEscapedPrompt.turnID(snapshot),
@@ -13556,13 +13566,15 @@ final class Workspace: Identifiable, ObservableObject {
     /// screen could not be read this time.
     private func claudeEscapeScreen(_ surfaceId: UUID) -> (state: PromptInputState, idle: MailboxIdleScreen.Verdict)? {
         if let screen = mailboxDoorbellScreenForTesting, let idle = mailboxDoorbellIdleScreenForTesting {
-            return screen(surfaceId).map { ($0, idle(surfaceId) ?? .unread) }
+            return screen(surfaceId).flatMap { $0 == .unknown ? nil : ($0, idle(surfaceId) ?? .unread) }
         }
         let harness = surfaceActivityTerminalKind(panelId: surfaceId)
         guard let native = (panels[surfaceId] as? TerminalPanel)?.surface.surface,
               let region = TerminalController.shared.capturePromptInputRegion(surface: native, harness: harness) else { return nil }
         let idle = mailboxIdleScreenVerdict(region: region, harness: harness, native: native)
-        return idle == .unread ? nil : (PromptInputClassifier.classify(region, harness: harness).state, idle)
+        let state = PromptInputClassifier.classify(region, harness: harness).state
+        // A prompt too tall for the composer read, or a view with no composer, says nothing yet.
+        return idle == .unread || (idle == .idle && state == .unknown) ? nil : (state, idle)
     }
 
     /// C11H-87: what the doorbell gate reads for one terminal panel right now

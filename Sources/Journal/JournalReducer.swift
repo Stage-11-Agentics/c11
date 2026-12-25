@@ -56,9 +56,11 @@ enum JournalReducer {
         // worked with no UserPromptSubmit, under a new prompt id.
         var selfStartedTurn = false
         // C11-774: likewise the turn an Esc seemed to take back, if the screen was misread: its own next tool
-        // call, question or Stop shows it was running.
-        if let activeTurn = s.turnID, let eventTurn = d.turnID,
-           activeTurn != eventTurn || ClaudeEscapedPrompt.ended(s),
+        // call, question or Stop shows it was running. It is the same turn, so a prompt queued in it stays queued.
+        let resumedAfterEscape = d.turnID != nil && d.turnID == s.turnID && ClaudeEscapedPrompt.ended(s)
+            && ClaudeSelfStartedTurn.starts(d, after: s, historical: context.historical)
+        if resumedAfterEscape { selfStartedTurn = true }
+        if let activeTurn = s.turnID, let eventTurn = d.turnID, activeTurn != eventTurn,
            d.kind != .turnStarted && d.kind != .sessionStarted && d.adapter != .hcStatus {
             guard ClaudeSelfStartedTurn.starts(d, after: s, historical: context.historical) else {
                 return unchanged(.stale, "different_turn")
@@ -85,7 +87,7 @@ enum JournalReducer {
             s.reason = nil
             s.terminalBarrier = false
             s.terminalRank = 0
-            ClaudeQueuedPrompt.started(in: &s)
+            if !resumedAfterEscape { ClaudeQueuedPrompt.started(in: &s) }
             s.nativeWatermarks.removeValue(forKey: ClaudeAskNotice.key)
         }
         // C11H-123: when Codex's own signal ended a turn, on the Codex's clock.

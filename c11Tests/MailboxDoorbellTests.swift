@@ -4453,14 +4453,27 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
         XCTAssertEqual(escape([.draft, .draft]), 1)
         XCTAssertEqual(seat.journal?.phase, .working, "a working row on screen: the turn runs on")
         idle = .idle
-        for hidden in [PromptInputState.dialog, .unknown, .empty] {
+        for hidden in [PromptInputState.dialog, .empty] {
             XCTAssertEqual(escape([hidden, .draft]), 1)
             XCTAssertEqual(seat.journal?.phase, .working, "\(hidden): an Esc that closed something in a turn ends nothing")
         }
+        XCTAssertEqual(escape([.draft]), 1)
+        seat.workspace.noteMailboxAgentLifecycle(surfaceId: seat.panel, source: .submit, activity: .working)
+        XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel), "a prompt sent since is not the Esc's to end")
+        XCTAssertEqual(seat.journal?.phase, .working)
         XCTAssertEqual(seat.rings, 0)
 
+        // The prompt is seen once it can be read; Esc again clears it, and the check carries on.
+        XCTAssertEqual(escape([.unknown, .draft]), 2)
+        XCTAssertEqual(escape([.empty]), 1)
+        XCTAssertEqual(seat.journal?.phase, .idle)
+        XCTAssertEqual(seat.rings, 1, "the returned prompt was cleared: the mail rings")
+
+        try hook(seat, "prompt-submit", prompt: "p2b")
+        mail(seat, "01MESCAPED0000000000000009")
         XCTAssertEqual(escape([.draft, .draft]), 2)
         XCTAssertEqual(seat.journal?.phase, .idle)
+        seat.rings = 0
         XCTAssertEqual(seat.rings, 0, "the returned prompt is the operator's draft")
         // A look's own hold is logged through the dispatcher a test workspace lacks; the next arrival names it.
         mail(seat, "01MESCAPED0000000000000002")
@@ -4472,10 +4485,11 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
 
         // Were the screen ever misread, the turn's own next hook starts it again.
         try await Task.sleep(nanoseconds: 20_000_000)
-        try hook(seat, "pre-tool-use", prompt: "p2")
+        try hook(seat, "pre-tool-use", prompt: "p2b")
         XCTAssertEqual(seat.journal?.phase, .working)
-        try hook(seat, "stop", prompt: "p2")
+        try hook(seat, "stop", prompt: "p2b")
         XCTAssertEqual(seat.journal?.phase, .idle)
+        XCTAssertEqual(seat.journal?.turnOutcome, "completed")
         try hook(seat, "prompt-submit", prompt: "p3")
         XCTAssertEqual(seat.journal?.phase, .working, "the next prompt starts a turn as usual")
     }

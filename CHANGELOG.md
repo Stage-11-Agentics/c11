@@ -6,6 +6,12 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Fixed
+
+- **An idle agent no longer sits on its mail after a stray Return or Esc.** Pressing Return on an agent's empty prompt held its mail for two minutes. Pressing Esc before Claude Code began to answer left c11 thinking it was still working, so its mail waited until its next turn, even after you cleared the prompt that Esc puts back. c11 now checks the screen after either key. After that Esc the mail waits behind the returned prompt, as behind any unsent text, and arrives within a minute of your clearing it. A mail notice c11 could not type is also tried again within seconds, where it used to be dropped. (C11-774)
+- **A panel says why its mail is waiting.** The mail count's tooltip and the mailbox drawer name the reason in plain words: the agent is mid-turn and since when, a question is open, or unsent text is in its input box. The line in the drawer keeps its place, so nothing under it moves. (C11-774)
+- **Mail reaches a Claude Code agent while it works, not only when its turn ends.** A message sent to a busy agent used to wait for the whole turn, often minutes. It now arrives with the agent's next tool result, and is delivered once. It starts with the agent's next launch or resume; `C11_MAILBOX_HOOK_DRAIN=0` turns it off. An agent that is thinking without using a tool still gets its mail when the turn ends, and so does one on a linked machine or launched with `C11_CLAUDE_NATIVE_MAIL=1`. A `claude -p` that an agent runs from its own tools no longer takes that agent's mail. (C11-774)
+
 ## [2.0.8] - 2026-12-25
 
 Headline: **c11 2.0.8. DeepSeek Harness (dsh) is a c11 agent, on this Mac and on your linked machines; the prompt that has your agent add a machine is one click away; links opened in a terminal reach c11's browser again; and c11 never types its mail line into an open question.**

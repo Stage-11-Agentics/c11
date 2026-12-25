@@ -1669,6 +1669,107 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: MailboxLayout.readURL(inbox: inbox).path))
     }
 
+    // MARK: claude-hook tool-mail (C11-774)
+
+    private func toolCall(_ extra: String = "") -> String {
+        "{\"session_id\":\"c11-774-session\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"t1\"\(extra)}"
+    }
+
+    private func seatEnvironment(_ extra: [String: String] = [:]) -> [String: String] {
+        ["C11_PANEL_ID": caller.uuidString, "C11_WORKSPACE_ID": workspace.uuidString,
+         Self.timeBudgetKey: Self.loadedHostTimeBudgetMs].merging(extra) { _, new in new }
+    }
+
+    /// Mail that lands mid-turn is delivered beside the next tool result, claimed once, and the turn's
+    /// Stop has nothing left to deliver.
+    func testAToolCallDeliversWaitingMailOnceAndTheStopAfterItDeliversNothing() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let tool = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertEqual(tool.status, 0, tool.stderr)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(tool.stdout.utf8)) as? [String: Any], tool.stdout)
+        let output = try XCTUnwrap(json["hookSpecificOutput"] as? [String: Any])
+        XCTAssertEqual(output["hookEventName"] as? String, "PostToolUse")
+        let context = try XCTUnwrap(output["additionalContext"] as? String)
+        XCTAssertTrue(context.hasPrefix("<c11-mail-"), context)
+        XCTAssertEqual(context.components(separatedBy: "c11-40 seeded mail").count, 2, "the body appears once")
+        XCTAssertNil(json["decision"], "a tool call's mail never blocks the turn")
+        XCTAssertFalse(pending(inbox), "the tool call left the mail unread")
+
+        let again = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertEqual(again.stdout, "")
+        let stop = try run(["claude-hook", "stop"],
+                           stdin: "{\"session_id\":\"c11-774-session\",\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}",
+                           extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertFalse(stop.stdout.contains("c11-40 seeded mail"), "the Stop delivered it a second time")
+    }
+
+    /// A turn that a Stop already continued for mail does not drain at its next Stop. Mail that lands in it
+    /// arrives with its next tool call.
+    func testMailInATurnTheStopContinuedArrivesWithItsNextToolCall() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        func stop(active: Bool) throws -> String {
+            try run(["claude-hook", "stop"], stdin: "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":\(active)}",
+                    extraEnvironment: seatEnvironment(), answer: [:]).stdout
+        }
+        _ = try seed(inbox)
+        XCTAssertTrue(try stop(active: false).contains("c11-40 seeded mail"), "the first Stop continues the turn for mail")
+        try FileManager.default.removeItem(at: MailboxLayout.readURL(inbox: inbox))
+        _ = try seed(inbox)
+        XCTAssertFalse(try stop(active: true).contains("c11-40 seeded mail"), "a continued turn's Stop does not drain")
+        XCTAssertTrue(pending(inbox))
+        let tool = try run(["claude-hook", "tool-mail"], stdin: toolCall(",\"stop_hook_active\":true"),
+                           extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertTrue(tool.stdout.contains("c11-40 seeded mail"), tool.stdout + tool.stderr)
+        XCTAssertFalse(pending(inbox))
+    }
+
+    /// Each caller here must leave the mail for the panel's own agent.
+    func testAToolCallThatIsNotThePanelsOwnAgentLeavesTheMail() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let cases: [(String, String, [String: String], [String: Answer])] = [
+            ("a subagent", toolCall(",\"agent_id\":\"a1\",\"agent_type\":\"Explore\""), [:], [:]),
+            ("an unreadable agent id", toolCall(",\"agent_id\":7"), [:], [:]),
+            ("input that is not JSON", "not json", [:], [:]),
+            ("the opt-out", toolCall(), ["C11_MAILBOX_HOOK_DRAIN": "0"], [:]),
+            ("a claude -p the agent runs", toolCall(), ["C11_AGENT_PARENT_PID": "4242"], [:]),
+            ("a caller c11 refuses", toolCall(), [:], ["panel.list": .refuse]),
+        ]
+        for (name, input, environment, answer) in cases {
+            let result = try run(["claude-hook", "tool-mail"], stdin: input,
+                                 extraEnvironment: seatEnvironment(environment), answer: answer)
+            XCTAssertEqual(result.status, 0, name)
+            XCTAssertFalse(result.stdout.contains("c11-40 seeded mail"), name)
+            XCTAssertTrue(pending(inbox), "\(name) claimed the panel's mail")
+        }
+        let own = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertTrue(own.stdout.contains("c11-40 seeded mail"), "control: \(own.stdout) \(own.stderr)")
+    }
+
+    /// A `claude -p` run from the agent's own tools ends its turn long before the agent does.
+    func testAStopOfARunUnderThePanelsAgentLeavesTheMail() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let nested = try run(["claude-hook", "stop"], stdin: "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}",
+                             extraEnvironment: seatEnvironment(["C11_AGENT_PARENT_PID": "4242"]), answer: [:])
+        XCTAssertFalse(nested.stdout.contains("c11-40 seeded mail"), nested.stdout)
+        XCTAssertTrue(pending(inbox), "a nested run took the panel's mail")
+    }
+
+    /// With no mail the hook opens no connection to c11, and reads a tool result larger than a pipe holds.
+    func testAToolCallWithNoMailNeedsNoSocket() throws {
+        let big = toolCall(",\"tool_response\":\"" + String(repeating: "x", count: 300_000) + "\"")
+        let quiet = try run(["claude-hook", "tool-mail"], stdin: big, extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertEqual(quiet.status, 0, quiet.stderr)
+        XCTAssertEqual(quiet.stdout + quiet.stderr, "")
+        XCTAssertEqual(lastConnectionCount, 0, "a tool call with no mail connected to c11")
+
+        _ = try seed(MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller))
+        _ = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertGreaterThan(lastConnectionCount, 0, "control: with mail it asks c11 where the panel is")
+    }
+
     // Exercise the bundled send command, not just the decision helper. Every
     // failure must leave even the sender's fallback outbox absent.
     func testCaptainSendFailuresCreateNoOutbox() throws {
@@ -1791,12 +1892,15 @@ final class MailboxAdmissionCLITests: XCTestCase {
 
     private enum Answer { case refuse, failure(String), success([String: Any]) }
 
+    /// How many connections the last `run` made to the fake app.
+    private var lastConnectionCount = 0
+
     /// `appDown` runs the CLI against a socket path nothing listens on.
     private func run(_ args: [String], stdin: String = "", extraEnvironment: [String: String] = [:],
                      stamped: Bool = true, appDown: Bool = false,
                      answer: [String: Answer]) throws -> (status: Int32, stdout: String, stderr: String) {
         let socket = appDown ? nil : try FakeAppSocket(answers: answer)
-        defer { socket?.stop() }
+        defer { lastConnectionCount = socket?.connectionCount ?? 0; socket?.stop() }
         let process = Process()
         process.executableURL = try Self.bundledCLI()
         process.arguments = ["--socket", socket?.path ?? "/tmp/c11h40-\(UUID().uuidString.prefix(8)).sock"] + args
@@ -1855,6 +1959,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
         private let answers: [String: Answer]
         private let lock = NSLock()
         private var stopped = false
+        private var accepted = 0
 
         init(answers: [String: Answer]) throws {
             self.answers = answers
@@ -1885,6 +1990,8 @@ final class MailboxAdmissionCLITests: XCTestCase {
             Darwin.unlink(path)
         }
 
+        var connectionCount: Int { lock.lock(); defer { lock.unlock() }; return accepted }
+
         private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
         /// An interrupted poll or read is retried: giving up on one left the
@@ -1899,6 +2006,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
                 guard descriptor.revents & Int16(POLLIN) != 0, !isStopped else { continue }
                 let client = Darwin.accept(listener, nil, nil)
                 guard client >= 0 else { continue }
+                lock.lock(); accepted += 1; lock.unlock()
                 let worker = Thread { [self] in serve(client) }
                 worker.stackSize = 1 << 18
                 worker.start()

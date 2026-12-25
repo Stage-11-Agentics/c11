@@ -6879,6 +6879,8 @@ final class Workspace: Identifiable, ObservableObject {
     private var mailboxJournalTurnEndedAt: [UUID: Date] = [:]
     /// C11H-237: why each panel's waiting mail is not rung yet, for `fleet`.
     private(set) var mailboxWaitByPanel: [UUID: MailboxStdinDelivery.GateHold] = [:]
+    /// C11-774: the newest Esc under check in each Claude panel (`noteClaudeEscape`).
+    private var claudeEscapeChecks: [UUID: ClaudeEscapeCheck] = [:]
     /// C11-712: when each panel's turn-unknown hold began (`MailboxIdleScreen.holdClock`).
     private var mailboxTurnUnknownClock: [UUID: MailboxIdleScreen.HoldClock] = [:]
 
@@ -8735,6 +8737,7 @@ final class Workspace: Identifiable, ObservableObject {
         // c11 cannot tell is idle; at once for an agent whose idle screen c11 has no reader for. Any other
         // outcome on this panel's mail ends that line.
         let wait = mailboxWaitByPanel[surfaceId]
+        MailboxBadgeStore.shared.setWait(panelId: surfaceId, wait.map { .init(code: $0.code, since: $0.since) })
         let ledger = mailboxStdinState.doorbell.ledger(for: surfaceId)
         MailboxBadgeStore.shared.setTurnUnknownHold(panelId: surfaceId, count: MailboxIdleScreen.panelCount(
             since: wait?.code == MailboxIdleScreen.hold ? wait?.since : nil, now: Date(),
@@ -9109,6 +9112,27 @@ final class Workspace: Identifiable, ObservableObject {
 
     /// Run the sequence and keep its draft backoff on the ledger. The timer
     /// is the effect; the watch is what makes the next look the next step.
+    /// C11-774: a fresh ring was refused before any byte. `turn_open` means the turn clock and the journal
+    /// disagree about whether the agent works, so the hold is `turn_unknown`; any other refusal is a prompt c11
+    /// could not use.
+    func lookAgainAfterRefusedRing(surfaceId: UUID, attempted: [MailboxStdinBuffer.Entry], why: String?,
+                                   started: Date?, priorRungEpoch: String?, priorRungAt: Date?) {
+        let epoch = mailboxStdinState.buffer.ringEpoch(surfaceId: surfaceId)
+        mailboxStdinState.doorbell.update(surfaceId: surfaceId) { ledger in
+            if let started {
+                ledger.refundAttempt(at: started, epoch: epoch, priorRungEpoch: priorRungEpoch, priorRungAt: priorRungAt)
+            }
+            ledger.draftWatch = ledger.seriesBeforeRing
+        }
+        let held = why == "turn_open" ? MailboxIdleScreen.hold
+            : why.flatMap { MailboxDoorbellSequence.heldComposerReasons.contains($0) ? $0 : nil } ?? "unknown_prompt"
+        logMailboxDoorbellEntriesOnce(surfaceId: surfaceId, entries: attempted, outcome: .doorbellSkipped, reason: held)
+        let plan = mailboxDoorbellPlan(decision: .skip(reason: held), surfaceId: surfaceId, epoch: epoch,
+                                       busyExhausted: false, strandedDoorbell: false)
+        logMailboxDoorbellRelook(attempted, plan: plan, surfaceId: surfaceId)
+        scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
+    }
+
     private func mailboxDoorbellPlan(
         decision: MailboxDoorbell.Decision,
         surfaceId: UUID,
@@ -10518,8 +10542,13 @@ final class Workspace: Identifiable, ObservableObject {
                     self.scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
                 }
             case .refused(let reason):
-                self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_" + reason.rawValue)
-                // Zero bytes: a later prompt edge may make a new guarded attempt.
+                // C11-774: zero bytes. No prompt edge may ever come to an idle agent, so the attempt gives back
+                // its idle period and the mail is looked at again on the held series (5 s, 15, 30, then 60).
+                // The row says which check refused it.
+                self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_" + reason.rawValue,
+                                               why: lastNo.why)
+                self.lookAgainAfterRefusedRing(surfaceId: surfaceId, attempted: attempted, why: lastNo.why,
+                    started: charge?.at, priorRungEpoch: charge?.priorRungEpoch, priorRungAt: charge?.priorRungAt)
             case .uncertain, .written:
                 self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_uncertain")
                 guard let epoch = strandedEpoch else {
@@ -11127,8 +11156,8 @@ final class Workspace: Identifiable, ObservableObject {
 
     /// C11-407: classify the composer just before a socket Return. A failed
     /// renderer read is nil; a successful but unrecognized read is `.unknown`.
-    /// Socket path; an operator's key reads only through
-    /// `noteRemoteCodexReturnKey` (a remote Codex awaiting its next turn).
+    /// Socket path; an operator's Return reads through `noteOperatorReturnKey`,
+    /// or `noteRemoteCodexReturnKey` (a remote Codex awaiting its next turn).
     func socketReturnInputRead(surfaceId: UUID) -> MailboxNoOpReturn.Read? {
         guard let read = readMailboxComposer(surfaceId) else { return nil }
         let region = read.region, state = read.state
@@ -11334,6 +11363,11 @@ final class Workspace: Identifiable, ObservableObject {
             }
             )
         case .submit:
+            // C11-774: a prompt sent after an Esc is a turn of its own; the Esc's check must not end it. This edge
+            // can arrive late: the Return before the Esc, or one that sent nothing, leaves the check alone.
+            if let check = claudeEscapeChecks[surfaceId], eventAt > check.at, eventAt != check.idleReturnAt {
+                claudeEscapeChecks.removeValue(forKey: surfaceId)
+            }
             mailboxStdinState.buffer.noteSubmit(surfaceId: surfaceId, at: eventAt)
             noteRemoteCodexTurnStart(surfaceId: surfaceId, at: eventAt)
         case .headless:
@@ -13436,7 +13470,9 @@ final class Workspace: Identifiable, ObservableObject {
         return snapshot
     }
 
-    private func appendRemoteCodexJournal(_ draft: JournalDraft) {
+    private func appendRemoteCodexJournal(_ draft: JournalDraft) { appendObservedJournal(draft) }
+
+    private func appendObservedJournal(_ draft: JournalDraft) {
         if let seam = journalAppendForTesting { seam(draft); return }
         DispatchQueue.global(qos: .utility).async { _ = try? JournalCoordinator.shared.append(draft) }
     }
@@ -13452,6 +13488,120 @@ final class Workspace: Identifiable, ObservableObject {
               MailboxNoOpReturn.admits(read.state) else { return }
         checkMailboxNoOpReturn(surfaceId: surfaceId, probe: MailboxNoOpReturn.Probe(
             region: read.region, mark: mailboxStdinState.buffer.noOpReturnMark(surfaceId: surfaceId, at: at)))
+    }
+
+    /// C11-774: the operator's own Return on a composer that holds nothing to submit starts no turn, so the
+    /// submit edge it leaves must not hold an idle agent's mail for the decay window. Same check as a socket
+    /// Return (C11-407). Read only for an agent c11 has at its prompt: a Return, never any other key.
+    /// `newline`: Shift or Option was down, which adds a line in Claude Code's composer.
+    func noteOperatorReturnKey(surfaceId: UUID, at: Date, newline: Bool = false) {
+        if claudeEscapeChecks[surfaceId] != nil,
+           newline || readMailboxComposer(surfaceId).map({ MailboxNoOpReturn.admits($0.state) }) == true {
+            claudeEscapeChecks[surfaceId]?.idleReturnAt = at
+        }
+        guard mailboxStdinState.buffer.agentTurn(surfaceId: surfaceId)?.atPrompt == true,
+              mailboxDeliveryIncludesStdin(surfaceId: surfaceId), let read = readMailboxComposer(surfaceId),
+              MailboxNoOpReturn.admits(read.state) else { return }
+        checkMailboxNoOpReturn(surfaceId: surfaceId, probe: MailboxNoOpReturn.Probe(
+            region: read.region, mark: mailboxStdinState.buffer.noOpReturnMark(surfaceId: surfaceId, at: at)))
+    }
+
+    /// How long after an Esc the screen is first read, soon enough to see the returned prompt before the operator
+    /// clears it, and how long between looks after that.
+    static let claudeEscapeFirstLook: TimeInterval = 0.5
+    static let claudeEscapeSettle: TimeInterval = 1.5
+    /// Looks one Esc may take. A look that settles nothing is taken again.
+    static let claudeEscapeLooks = 5
+
+    /// One Esc under check: the turn it may have taken back, and the looks left.
+    struct ClaudeEscapeCheck: Equatable {
+        let id = UUID()
+        var turnID: String?
+        /// When the Esc was pressed.
+        let at: Date
+        var sawPrompt = false
+        /// Esc was pressed again before any look, so the returned prompt may be cleared already.
+        var pressedAgain = false
+        /// The operator's last Return since that sent nothing.
+        var idleReturnAt: Date?
+        var looksLeft = Workspace.claudeEscapeLooks
+    }
+
+    /// C11-774: an Esc reached a local Claude Code (the operator's key or a socket key). See `ClaudeEscapedPrompt`.
+    func noteClaudeEscape(surfaceId: UUID, at: Date = Date()) {
+        guard surfaceActivityTerminalKind(panelId: surfaceId) == "claude-code",
+              hcRemoteStatusBindings[surfaceId] == nil,
+              (panels[surfaceId] as? TerminalPanel)?.hcRemoteTarget == nil else { return }
+        // The prompt's own hook can land just after the Esc, so the turn may still be unknown here.
+        var check = ClaudeEscapeCheck(turnID: ClaudeEscapedPrompt.turnID(mailboxJournalSnapshot(surfaceId)), at: at)
+        // Esc again clears the returned prompt: what the last check saw of this turn still stands, and before its
+        // first look the prompt may have come back and gone unseen.
+        if let last = claudeEscapeChecks[surfaceId], last.turnID == nil || last.turnID == check.turnID {
+            check.sawPrompt = last.sawPrompt
+            check.pressedAgain = last.pressedAgain || last.looksLeft == Self.claudeEscapeLooks
+        }
+        claudeEscapeChecks[surfaceId] = check
+        scheduleClaudeEscapeLook(surfaceId: surfaceId, id: check.id, after: Self.claudeEscapeFirstLook)
+    }
+
+    private func scheduleClaudeEscapeLook(surfaceId: UUID, id: UUID, after: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.claudeEscapeChecks[surfaceId]?.id == id else { return }
+                if self.takeClaudeEscapeLook(surfaceId: surfaceId) {
+                    self.scheduleClaudeEscapeLook(surfaceId: surfaceId, id: id, after: Self.claudeEscapeSettle)
+                }
+            }
+        }
+    }
+
+    /// One look. Two in a row must show Claude idle at its composer, the first of them with the prompt back in it
+    /// (or, after an Esc pressed again before any look, a composer that Esc cleared). Until then a turn not yet on
+    /// record, a working row or an empty composer only means looking again; a dialog ends the check, and so does
+    /// anything but an idle composer once the prompt was seen. True when another look is due.
+    func takeClaudeEscapeLook(surfaceId: UUID) -> Bool {
+        guard var check = claudeEscapeChecks.removeValue(forKey: surfaceId) else { return false }
+        let snapshot = mailboxJournalSnapshot(surfaceId)
+        let open = ClaudeEscapedPrompt.turnID(snapshot)
+        guard check.turnID == nil || check.turnID == open else { return false }
+        check.turnID = open
+        check.looksLeft -= 1
+        if let open, let owner = snapshot?.owner, let screen = claudeEscapeScreen(surfaceId) {
+            let cleared = MailboxNoOpReturn.admits(screen.state)
+            if check.sawPrompt {
+                if screen.idle == .idle, screen.state == .draft || cleared {
+                    appendObservedJournal(ClaudeEscapedPrompt.draft(owner: owner, workspaceID: id, turnID: open, at: Date()))
+                }
+                return false
+            }
+            guard screen.state != .dialog else { return false }
+            if screen.idle == .idle {
+                check.sawPrompt = screen.state == .draft || (check.pressedAgain && cleared)
+            } else {
+                check.pressedAgain = false
+            }
+        }
+        guard check.looksLeft > 0 else { return false }
+        claudeEscapeChecks[surfaceId] = check
+        return true
+    }
+
+    /// The composer and the doorbell's own reading of an idle screen, with its taller second look. Nil when the
+    /// screen could not be read this time.
+    private func claudeEscapeScreen(_ surfaceId: UUID) -> (state: PromptInputState, idle: MailboxIdleScreen.Verdict)? {
+        let read: (state: PromptInputState, idle: MailboxIdleScreen.Verdict)
+        if let screen = mailboxDoorbellScreenForTesting, let idle = mailboxDoorbellIdleScreenForTesting {
+            guard let state = screen(surfaceId) else { return nil }
+            read = (state, idle(surfaceId) ?? .unread)
+        } else {
+            let harness = surfaceActivityTerminalKind(panelId: surfaceId)
+            guard let native = (panels[surfaceId] as? TerminalPanel)?.surface.surface,
+                  let region = TerminalController.shared.capturePromptInputRegion(surface: native, harness: harness) else { return nil }
+            read = (PromptInputClassifier.classify(region, harness: harness).state,
+                    mailboxIdleScreenVerdict(region: region, harness: harness, native: native))
+        }
+        // A prompt too tall for the composer read, or a view with no composer, says nothing yet. A working row does.
+        return read.idle == .unread || (read.idle == .idle && read.state == .unknown) ? nil : read
     }
 
     /// C11H-87: what the doorbell gate reads for one terminal panel right now
@@ -18680,6 +18830,7 @@ extension Workspace: BonsplitDelegate {
         mailboxJournalTurnEndedAt.removeValue(forKey: panelId)
         mailboxJournalAskOpen.remove(panelId)
         mailboxWaitByPanel.removeValue(forKey: panelId)
+        claudeEscapeChecks.removeValue(forKey: panelId)
         mailboxTurnUnknownClock.removeValue(forKey: panelId)
         panelSheetStatusEntered.removeValue(forKey: panelId)
         if isMoving {

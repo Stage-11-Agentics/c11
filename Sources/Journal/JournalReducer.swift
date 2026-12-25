@@ -55,6 +55,11 @@ enum JournalReducer {
         // C11-751: Claude Code starts the turn of a message queued while it
         // worked with no UserPromptSubmit, under a new prompt id.
         var selfStartedTurn = false
+        // C11-774: likewise the turn an Esc seemed to take back, if the screen was misread: its own next tool
+        // call, question or Stop shows it was running. It is the same turn, so a prompt queued in it stays queued.
+        let resumedAfterEscape = d.turnID != nil && d.turnID == s.turnID && ClaudeEscapedPrompt.ended(s)
+            && ClaudeSelfStartedTurn.starts(d, after: s, historical: context.historical)
+        if resumedAfterEscape { selfStartedTurn = true }
         if let activeTurn = s.turnID, let eventTurn = d.turnID, activeTurn != eventTurn,
            d.kind != .turnStarted && d.kind != .sessionStarted && d.adapter != .hcStatus {
             guard ClaudeSelfStartedTurn.starts(d, after: s, historical: context.historical) else {
@@ -82,7 +87,7 @@ enum JournalReducer {
             s.reason = nil
             s.terminalBarrier = false
             s.terminalRank = 0
-            ClaudeQueuedPrompt.started(in: &s)
+            if !resumedAfterEscape { ClaudeQueuedPrompt.started(in: &s) }
             s.nativeWatermarks.removeValue(forKey: ClaudeAskNotice.key)
         }
         // C11H-123: when Codex's own signal ended a turn, on the Codex's clock.
@@ -261,6 +266,15 @@ enum JournalReducer {
             // turn now running submitted nothing. Only that turn, while no
             // stronger evidence has moved it, goes back to idle; a Return
             // never ends a turn Codex or hc reported.
+            if d.adapter == .keypress, ClaudeEscapedPrompt.ends(d, snapshot: s) {
+                // C11-774: the hook that started the turn outranks a key, and nothing else will end it.
+                s.phase = .idle
+                s.turnOutcome = "interrupted"
+                s.terminalBarrier = true
+                s.terminalRank = s.rank
+                reason = ClaudeEscapedPrompt.reason
+                break
+            }
             if d.adapter == .keypress {
                 guard d.kind == .idleObserved, CodexTurnAuthority.isReturnStartedTurn(s) else {
                     return unchanged(.advisory, "unsupported_turn")
@@ -647,6 +661,41 @@ enum RemoteClaudeTurnAuthority {
               snapshot.adapter == .claudeHook,
               let edge = hookEdgeMs(snapshot), let hcStamp = draft.occurredAtMs, hcStamp >= 0 else { return false }
         return hcStamp > edge
+    }
+}
+
+/// C11-774: Esc pressed before Claude Code has answered anything puts the prompt back in its composer. No hook
+/// fires and its transcript gets no interrupt line, so nothing else says the turn is over. After an Esc, c11 looks
+/// at the screen (`Workspace.noteClaudeEscape`): Claude idle with text back in its composer ends that one turn. An
+/// Esc that interrupts an answer leaves an empty composer, and its transcript line ends the turn as before.
+enum ClaudeEscapedPrompt {
+    static let reason = "escaped_before_answer"
+
+    static func draft(owner: JournalOwner, workspaceID: UUID, turnID: String, at: Date) -> JournalDraft {
+        var draft = JournalDraft(kind: .idleObserved, emittedAtMs: Int64((at.timeIntervalSince1970 * 1000).rounded()),
+                                 panelID: owner.panelID, workspaceID: workspaceID, sessionID: owner.sessionID,
+                                 agentKind: owner.agentKind, source: .keypress, adapter: .keypress,
+                                 nativeEvent: "UserPromptSubmit")
+        draft.turnID = turnID
+        return draft
+    }
+
+    /// The turn an Esc may have ended: a live Claude turn in progress that names its prompt. A dialog is not one.
+    static func turnID(_ snapshot: JournalSnapshot?) -> String? {
+        guard let snapshot, !snapshot.isHistorical, snapshot.owner.agentKind == "claude-code",
+              snapshot.phase == .working else { return nil }
+        return snapshot.turnID
+    }
+
+    /// Whether this is how the snapshot's turn ended, with nothing heard from Claude since.
+    static func ended(_ snapshot: JournalSnapshot) -> Bool {
+        snapshot.owner.agentKind == "claude-code" && snapshot.adapter == .keypress
+            && snapshot.phase == .idle && snapshot.turnOutcome == "interrupted"
+    }
+
+    static func ends(_ draft: JournalDraft, snapshot: JournalSnapshot) -> Bool {
+        guard draft.kind == .idleObserved, let turn = draft.turnID else { return false }
+        return turn == turnID(snapshot)
     }
 }
 

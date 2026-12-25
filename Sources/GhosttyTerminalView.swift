@@ -7647,14 +7647,19 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                (event.keyCode == 36 || event.keyCode == 76),
                !submitFlags.contains(.command),
                !hasMarkedText() {
-                // C11H-123: a terminal on another machine only (a stored
-                // property; nothing for a local panel). Reads the composer
-                // before the Return when a remote Codex's next turn may start.
-                if terminalSurface.hcRemoteTarget != nil {
-                    AppDelegate.shared?.workspaceContainingPanel(
-                        panelId: terminalSurface.id,
-                        preferredWorkspaceId: terminalSurface.workspaceId
-                    )?.workspace.noteRemoteCodexReturnKey(surfaceId: terminalSurface.id, at: keyAt)
+                // The composer is read before the Return, for an agent at its
+                // prompt only (C11-774) or, on another machine, a Codex whose
+                // next turn may start (C11H-123).
+                if let workspace = AppDelegate.shared?.workspaceContainingPanel(
+                    panelId: terminalSurface.id,
+                    preferredWorkspaceId: terminalSurface.workspaceId
+                )?.workspace {
+                    if terminalSurface.hcRemoteTarget != nil {
+                        workspace.noteRemoteCodexReturnKey(surfaceId: terminalSurface.id, at: keyAt)
+                    } else {
+                        workspace.noteOperatorReturnKey(surfaceId: terminalSurface.id, at: keyAt,
+                                                        newline: !submitFlags.isDisjoint(with: [.shift, .option]))
+                    }
                 }
                 PanelLivenessDeriver.onAgentLifecycleChanged(
                     surfaceId: terminalSurface.id,
@@ -7663,6 +7668,12 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                     source: .submit,
                     at: keyAt
                 )
+            }
+            if event.keyCode == 53, !event.isARepeat, !hasMarkedText() {
+                AppDelegate.shared?.workspaceContainingPanel(
+                    panelId: terminalSurface.id,
+                    preferredWorkspaceId: terminalSurface.workspaceId
+                )?.workspace.noteClaudeEscape(surfaceId: terminalSurface.id, at: keyAt)
             }
 #if DEBUG
             dismissNotificationMs = (ProcessInfo.processInfo.systemUptime - dismissNotificationStart) * 1000.0

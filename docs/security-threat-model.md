@@ -70,8 +70,8 @@ Evidence:
 
 ```
 Sources/SocketControlSettings.swift                   (mode definitions)
-Sources/TerminalController.swift:1280-1305            (the peer, read once at accept)
-Sources/TerminalController.swift:2550-2582            (c11Only gate: an identified caller, ancestry, then hc terminal ownership)
+Sources/TerminalController.swift:1285-1310            (the peer, read once at accept)
+Sources/TerminalController.swift:2555-2587            (c11Only gate: an identified caller, ancestry, then hc terminal ownership)
 Sources/HC/HCProcessAdmission.swift:196-218           (admission check against c11's own hc core)
 Sources/HC/HCProcessAdmission.swift:452-495           (the ownership walk)
 ```
@@ -321,7 +321,7 @@ selected workspace, so it is gated on native operator input:
   popups, `window.open`, Cmd/middle/modified clicks and `target=_blank` are
   refused, and every `c11:` or `c11h:` navigation that reaches
   `decidePolicyFor` is cancelled, as is a popup to one; neither is ever
-  handed to macOS (`BrowserPanel.swift:1780-1794`). The omnibar refuses a
+  handed to macOS (`BrowserPanel.swift:1784-1798`). The omnibar refuses a
   typed `c11://` URL
   with a notice; `browser open|goto` and the CLI return
   `operator_activation_required`.
@@ -545,7 +545,9 @@ validate against (`localhost`, `127.0.0.1`, `::1`, `*.localtest.me`)
 were allowed by default before this change. Page content cannot set the
 flag; only the socket caller can.
 
-Browsers in a `c11 ssh` workspace (2.0). Such a panel sends its traffic
+Browsers in a `c11 ssh` workspace (2.0). An operator-only page there is on
+this Mac and uses no proxy, which would hand its sign-in to the other
+machine (C11-754). Any other such panel sends its traffic
 through the workspace's loopback proxy broker, which accepts only clients that
 present its credential (SOCKS5 username and password, or HTTP CONNECT Basic),
 drawn fresh from the system random generator at each broker start and compared
@@ -662,7 +664,7 @@ Evidence:
 Resources/Info.plist:206-220                           (NSAppTransportSecurity)
 Sources/Panels/BrowserPanel.swift                      (browser substrate; websiteDataStore(for:) per profile)
 Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
-Sources/Panels/BrowserPanel.swift:1780-1794            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
+Sources/Panels/BrowserPanel.swift:1784-1798            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
 Sources/PanelLinkActivation.swift:504                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
 Sources/PanelLinkActivation.swift                      (C11-735: PanelLinkOriginSettings, allowsListed, PanelLinkWebClick verdict)
@@ -675,23 +677,23 @@ Sources/Panels/BrowserPageGuards.swift:143-152         (new-panel policy: the po
 Sources/Panels/BrowserPageGuards.swift:156-337         (JS dialog policy, rate limit and gate)
 Sources/Panels/BrowserPageGuards.swift:346-481         (c11-focus world, c11FocusState handler)
 Sources/Panels/BrowserPageGuards.swift:494             (script message handler lease)
-Sources/Panels/BrowserPanel.swift:2845                 (a replaced web view's waiting dialog answers its safe default)
-Sources/Panels/BrowserPanel.swift:3395                 (focus tracking installed in every browser configuration)
-Sources/Panels/BrowserPanel.swift:8143                 (download decision)
-Sources/Panels/BrowserPanel.swift:8213                 (JS dialogs through the gate)
-Sources/Panels/BrowserPanel.swift:3499-3509            (one operator gate for popups and new panels; refusal shows the notice)
-Sources/Panels/BrowserPanel.swift:7980-7997            (no-target-frame and new-panel navigations through the gate)
-Sources/Panels/BrowserPanel.swift:8285-8296            (popups and the new-panel fallback need operator input)
-Sources/Panels/BrowserPanel.swift:1475                 (plain-HTTP and app-link prompts: Return and Escape cancel)
-Sources/Panels/BrowserPopupWindowController.swift:518,668 (a popup's own popups, opener-panel links and no-target navigations through the gate)
+Sources/Panels/BrowserPanel.swift:2849                 (a replaced web view's waiting dialog answers its safe default)
+Sources/Panels/BrowserPanel.swift:3412                 (focus tracking installed in every browser configuration)
+Sources/Panels/BrowserPanel.swift:8263                 (download decision)
+Sources/Panels/BrowserPanel.swift:8338                 (JS dialogs through the gate)
+Sources/Panels/BrowserPanel.swift:3518-3528            (one operator gate for popups and new panels; refusal shows the notice)
+Sources/Panels/BrowserPanel.swift:8100-8117            (no-target-frame and new-panel navigations through the gate)
+Sources/Panels/BrowserPanel.swift:8410-8421            (popups and the new-panel fallback need operator input)
+Sources/Panels/BrowserPanel.swift:1479                 (plain-HTTP and app-link prompts: Return and Escape cancel)
+Sources/Panels/BrowserPopupWindowController.swift:521,672 (a popup's own popups, opener-panel links and no-target navigations through the gate)
 Sources/Panels/BrowserPanel.swift:53-68                (c11 ssh broker credential)
 Sources/Panels/BrowserPanel.swift:81-190               (c11 ssh routing; favicon route and redirect guard)
 Sources/Panels/BrowserPanel.swift:197                  (load gate: waits for broker endpoint and loopback list)
-Sources/Panels/BrowserPanel.swift:251-355              (c11 ssh loopback content rule list)
-Sources/Panels/BrowserPanel.swift:357-430              (refusing 127.0.0.1 listener while the broker is down)
+Sources/Panels/BrowserPanel.swift:255-359              (c11 ssh loopback content rule list)
+Sources/Panels/BrowserPanel.swift:361-434              (refusing 127.0.0.1 listener while the broker is down)
 Sources/Panels/BrowserPanelView.swift:611              (broker-down banner)
-Sources/Workspace.swift:3745-4055                      (broker handshake: credential, constant-time compare)
-Sources/Workspace.swift:4615-4630                      (fresh credential per broker start)
+Sources/Workspace.swift:3756-4066                      (broker handshake: credential, constant-time compare)
+Sources/Workspace.swift:4626-4641                      (fresh credential per broker start)
 Sources/AppDelegate.swift                              (openPanelLink: the only link-driven workspace selection)
 Sources/Panels/MarkdownWebRenderer.swift               (installs the panel-link listener for the markdown entry page)
 Resources/markdown-viewer/viewer.js                    (sanitizer ALLOWED_URI_REGEXP admits c11:)
@@ -994,7 +996,7 @@ Evidence:
 ```
 Resources/Info.plist:106-150                           (NSAppleScriptEnabled, OSAScriptingDefinition, NSServices)
 Resources/c11.sdef                                     (scripting dictionary; 1.0 renames tab terms to workspace, old names kept as hidden synonyms)
-Sources/AppleScriptSupport.swift:83-96                 (isAppleScriptEnabled, validateScript)
+Sources/AppleScriptSupport.swift:86-99                 (isAppleScriptEnabled, validateScript)
 Sources/GhosttyTerminalView.swift:1964-1970            (appleScriptAutomationEnabled reads macos-applescript)
 Sources/AppDelegate.swift:8280                         (openWindow service entry)
 Sources/AppDelegate.swift:8288                         (openTab service entry)
@@ -1023,8 +1025,8 @@ Evidence:
 ```
 Resources/Info.plist:44-47                             (usage descriptions)
 c11.entitlements                                       (device.camera, device.audio-input)
-Sources/Panels/BrowserPanel.swift:8350-8359            (media capture: .prompt, a linked machine's viewer .deny)
-Sources/Panels/BrowserPopupWindowController.swift:646-654 (the same for popups)
+Sources/Panels/BrowserPanel.swift:8477-8486            (media capture: .prompt, a linked machine's viewer .deny)
+Sources/Panels/BrowserPopupWindowController.swift:650-658 (the same for popups)
 ```
 
 ---
@@ -1174,6 +1176,12 @@ only when one of them holds a password, and it makes no Keychain call: the
 built CLI links none, which `CLISocketPasswordTests` checks along with each
 source against a stand-in password socket.
 
+c11 starts ssh and scp without `C11_SOCKET_PASSWORD` and
+`CMUX_SOCKET_PASSWORD`, so an ssh config that sends `C11_*` (`SendEnv`)
+cannot carry the password to another machine, and the shell `c11 ssh` sets
+up there unsets both again (C11-752). An ssh typed in a terminal is not
+c11's and keeps that shell's environment.
+
 Login (`auth` / `auth.login`) lasts for one connection. The mode is read
 per command, so switching to password mode also locks connections that
 are already open, and the `markdown.visible --watch` stream checks the
@@ -1283,8 +1291,11 @@ read the retained event logs, the lifecycle journal databases (opened
 read-only), the model cost catalog (`c11/model-costs.json`), and
 `~/.claude/projects/**/*.jsonl` and `~/.codex/sessions/**/*.jsonl` in the
 CLI process, with no socket, no
-network and no writes, and print to stdout. Their output can contain
-workspace titles and model IDs.
+network and no writes, and print to stdout. DeepSeek Harness (dsh) session
+logs are read by the bundled `Resources/bin/dsh-usage.mjs`, which the CLI
+runs under the first working `node` on the operator's PATH, without
+`NODE_OPTIONS` and `NODE_PATH`; it prints counts, ids, models and times,
+never text. Their output can contain workspace titles and model IDs.
 
 Other local artifacts added in 1.0, all owner-only:
 
@@ -1341,7 +1352,7 @@ Changes to what reaches the socket and agents in 1.0:
   in front of an agent. The typed doorbell is withheld while the operator
   has a draft in the target panel; a native route never reads or edits the
   composer and is not held by a draft
-  (`Sources/Mailbox/MailboxDoorbell.swift:323-324`).
+  (`Sources/Mailbox/MailboxDoorbell.swift:336-337`).
 - `c11 send` reads the panel's prompt state first and refuses to type
   into an operator draft or a Claude question or plan chooser it finds
   there unless `--allow-unguarded` is passed;
@@ -1425,7 +1436,7 @@ Changes in 2.0.2 to 2.0.4:
 - Mail is on by default (2.0.3, C11H-445). A panel that set no
   `mailbox.delivery` takes typed mail (`stdin`) when its live agent kind
   has a typed composer reader or a native mail route (Claude Code, Codex,
-  Grok, OpenCode, Pi, omp). The kind is what detection sees in the
+  Grok, OpenCode, Pi, omp, dsh). The kind is what detection sees in the
   panel's foreground, else its declared `terminal_type`. A value the panel
   set wins, and `mailbox.delivery=off` or `mailbox.doorbell=off` opts out.
   Since 2.0.5 an opt-out lasts while the agent it was set under holds the
@@ -1445,8 +1456,8 @@ Changes in 2.0.2 to 2.0.4:
   between them. When that check withholds the Return, nothing is cut and
   nothing is paused. Unless the check only never saw the line, c11 may
   press Control-U to clear it: after a definite no from the check, or
-  when the panel's input refused the Return. It does so only in a Claude Code or
-  Codex composer, at most three times in a row, and only while a fresh
+  when the panel's input refused the Return. It does so only in a Claude Code, Codex or
+  dsh composer, at most three times in a row, and only while a fresh
   screen shows exactly that line, the panel and terminal are unchanged, an
   agent still holds the foreground, the operator has pressed no key,
   clicked nothing and left no unsent text-box text since the ring, and no
@@ -1607,14 +1618,14 @@ Sources/C11UserRuntime.swift:5-14                      (per-user folder rules)
 Sources/C11UserRuntime.swift:52-64                     (folder location, 0700, owned, not a symlink)
 Sources/C11UserRuntime.swift:100-139                   (breadcrumb write and read)
 Sources/C11UserRuntime.swift:283-322                   (legacy /tmp alias install)
-Sources/TerminalController.swift:462                   (accessMode = .c11Only default)
-Sources/TerminalController.swift:1280-1305             (prepareAcceptedSocket, acceptedPeer: the peer read at accept)
-Sources/TerminalController.swift:1308-1355             (ancestry walk: isDescendant, descends, processLink)
-Sources/TerminalController.swift:2209                  (authResponseIfNeeded, per-connection login)
-Sources/TerminalController.swift:2550-2582             (serveAcceptedClient: the c11Only caller rule and hc ownership admission)
+Sources/TerminalController.swift:467                   (accessMode = .c11Only default)
+Sources/TerminalController.swift:1285-1310             (prepareAcceptedSocket, acceptedPeer: the peer read at accept)
+Sources/TerminalController.swift:1313-1360             (ancestry walk: isDescendant, descends, processLink)
+Sources/TerminalController.swift:2214                  (authResponseIfNeeded, per-connection login)
+Sources/TerminalController.swift:2555-2587             (serveAcceptedClient: the c11Only caller rule and hc ownership admission)
 Sources/HC/HCProcessAdmission.swift:452-495            (ownership walk against c11's own hc core)
-Sources/TerminalController.swift:2594                  (serveClientCommandLines; watch-stream login check :2645)
-Sources/TerminalController.swift:2742-2874             (serveCommandLines: newline framing and the reader bounds)
+Sources/TerminalController.swift:2599                  (serveClientCommandLines; watch-stream login check :2645)
+Sources/TerminalController.swift:2747-2879             (serveCommandLines: newline framing and the reader bounds)
 Sources/PrivateFileWriter.swift:69-91                  (store folders tightened to 0700 at launch)
 Sources/PrivateFileWriter.swift:978-990                (state save --out copy: 0600, non-empty folder refused)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
@@ -1629,30 +1640,30 @@ Sources/Events/EventLogLayout.swift:117-143            (per-launch file names, r
 Sources/SessionPersistence.swift:574-597               (session snapshot scrollback)
 Sources/SocketHandlers/                                (per-domain command dispatch, v0.58.0)
 Sources/Metadata/SocketPanelRefValidator.swift         (unresolvedTarget: routing-key classification, 1.7.9)
-Sources/TerminalController.swift:3932-3956             (v2RejectUnresolvableTargetHandles; stream entry :2671)
+Sources/TerminalController.swift:3937-3961             (v2RejectUnresolvableTargetHandles; stream entry :2671)
 Sources/SocketHandlers/SocketDispatch.swift:88         (worker v2 entry; main v2 entry :1188)
 Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store and c11.relaunch envelope)
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)
 CLI/ClaudeMailboxCommand.swift                         (c11 grok-mailbox sidecar)
 Sources/Mailbox/MailboxPanelResolver.swift:308-382     (MailboxDeliveryPolicy: mail on by default)
-Sources/Mailbox/MailboxDoorbell.swift:1225-1325        (MailboxDoorbellRing: the line, the checks, the Return alone)
-Sources/Mailbox/MailboxDoorbell.swift:1356-1558        (MailboxDoorbellRecovery: clearing c11's own line)
-Sources/Mailbox/MailboxDoorbell.swift:760-776          (submitsStranded: when a later look presses Return)
-Sources/Mailbox/MailboxDoorbell.swift:294-343          (decide: the ring's checks; no flag check)
-Sources/Workspace.swift:10534-10582                    (recovery: look, other writers, Control-U, look)
-Sources/Workspace.swift:8856-8866,8914-8940            (stranded look: operator stamps and other writers' count)
+Sources/Mailbox/MailboxDoorbell.swift:1240-1340        (MailboxDoorbellRing: the line, the checks, the Return alone)
+Sources/Mailbox/MailboxDoorbell.swift:1371-1580        (MailboxDoorbellRecovery: clearing c11's own line)
+Sources/Mailbox/MailboxDoorbell.swift:773-789          (submitsStranded: when a later look presses Return)
+Sources/Mailbox/MailboxDoorbell.swift:300-356          (decide: the ring's checks; no flag check)
+Sources/Workspace.swift:10558-10606                    (recovery: look, other writers, Control-U, look)
+Sources/Workspace.swift:8874-8884,8932-8958            (stranded look: operator stamps and other writers' count)
 Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
 Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)
 Sources/Mailbox/MailboxLayout.swift:453-609            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
 Sources/Journal/JournalStorageLayout.swift:44-83       (adoption link resolved; other links refused)
-Sources/PanelMetadataStore.swift:1511-1524             (one address per workspace: the newest claim holds it)
-Sources/PanelMetadataStore.swift:1543-1633             (the five mailbox identity keys: taken off a panel, given back)
+Sources/PanelMetadataStore.swift:1514-1527             (one address per workspace: the newest claim holds it)
+Sources/PanelMetadataStore.swift:1546-1636             (the five mailbox identity keys: taken off a panel, given back)
 Sources/Conversation/Store.swift:1833-1929             (MailboxIdentityTransition: when another agent took the panel)
 Sources/Conversation/Store.swift:1938-1978             (agent process token: PID with its start time; the alive check)
 Sources/Conversation/Store.swift:1985-2068             (held on a skipped resume; returned on a resume or a live report)
 Sources/Events/EventEmitter.swift:490-518              (mailbox identity move reasons and their event)
-Sources/TerminalController.swift:5311-5322             (set_metadata reply: mailbox_address_taken_from)
+Sources/TerminalController.swift:5316-5327             (set_metadata reply: mailbox_address_taken_from)
 Sources/Relay/C11RelayPolicy.swift:604-612             (a relayed write cannot take a held or reserved identity)
 Sources/Relay/C11RelayService.swift:386-400            (which identities count as held: address, role or title)
 Sources/SocketHandlers/ConversationHandlers.swift:375-381 (conversation.push: transcript_path, agent_pid, session_source)
@@ -1783,8 +1794,8 @@ Sources/PrivateFileWriter.swift:937-956                (volumes that keep no own
 Sources/PrivateFileWriter.swift:1040-1044              (a write that judges the file it makes)
 Sources/PrivateFileWriter.swift:1119-1137              (a read by path: the full check, and refused on a volume that keeps no owners)
 Sources/PrivateFileWriter.swift:1139-1148              (a browser state save's folder on such a volume refused)
-Sources/SocketHandlers/BrowserQueryHandlers.swift:1655-1661 (state save refused there before cookies and storage are gathered)
-Sources/SocketHandlers/BrowserQueryHandlers.swift:1707-1709 (and again on the file it writes)
+Sources/SocketHandlers/BrowserQueryHandlers.swift:1660-1666 (state save refused there before cookies and storage are gathered)
+Sources/SocketHandlers/BrowserQueryHandlers.swift:1712-1714 (and again on the file it writes)
 Sources/C11Identity.swift:444-503                      (the migration's own links)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
 Sources/WorkspaceSnapshotStore.swift:232-240           (snapshot write in the folder checked)
@@ -1793,7 +1804,7 @@ Sources/WorkspaceSnapshotStore.swift:457-481           (read by id; a store on a
 Sources/WorkspaceSnapshotStore.swift:522-538           (listing in the folder checked)
 Sources/WorkspaceSnapshotConverter.swift:76-114        (withheld commands and agent resume keys left out; no restart registry)
 Sources/SocketHandlers/SnapshotHandlers.swift:311-314  (restore options and warning, single restore)
-Sources/SocketHandlers/SnapshotHandlers.swift:484-487  (restore options and warning, per set entry)
+Sources/SocketHandlers/SnapshotHandlers.swift:487-490  (restore options and warning, per set entry)
 CLI/CMUXCLI+Snapshot.swift:94-111                      (snapshot --out: read and removed in the folder checked)
 CLI/CMUXCLI+Snapshot.swift:320                         (CLI set probe)
 CLI/CMUXCLI+Snapshot.swift:398-417                     (CLI restore staging)
@@ -1812,16 +1823,16 @@ Sources/Messages/MessagesPageWriter.swift:435-461      (the page written 0600 in
 Sources/Messages/MessagesPageWriter.swift:463-504      (a view request gets only the page where the writer keeps it)
 Sources/PrivateFileWriter.swift:465-472                (a page found from an earlier run judged as a private file, unread)
 Sources/Messages/MessagesPageWriter.swift:506-580      (every browser load of the page goes where it is kept, or waits)
-Sources/Panels/BrowserPanel.swift:5013-5033            (the panel's loads of the page through the writer)
-Sources/Panels/BrowserPanel.swift:4970-4983            (a load WebKit starts for the page from elsewhere is taken over)
-Sources/Panels/BrowserPanel.swift:8019-8029            (the main-frame policy check that hands it over)
+Sources/Panels/BrowserPanel.swift:5073-5093            (the panel's loads of the page through the writer)
+Sources/Panels/BrowserPanel.swift:5025-5038            (a load WebKit starts for the page from elsewhere is taken over)
+Sources/Panels/BrowserPanel.swift:8139-8149            (the main-frame policy check that hands it over)
 Sources/Messages/MessagesPageWriter.swift:582-625      (the page kept under a path no other account can change, else c11's per-user folder)
 Sources/Messages/MessagesPage.swift:24-30              (the page's per-user folder)
 Sources/SocketHandlers/MiscHandlers.swift:76-78        (messages view opens the writer's page, never the default path unchecked)
-Sources/Panels/BrowserPanel.swift:4918-4951            (a page panel follows the page when it is written elsewhere)
+Sources/Panels/BrowserPanel.swift:4973-5006            (a page panel follows the page when it is written elsewhere)
 Sources/HC/HCRemoteArtifacts.swift:148-191             (cache read and cleared in the folder checked)
 Sources/HC/HCRemoteArtifacts.swift:194-213             (hash-checked copy written in the folder checked)
-Sources/HC/HCMachineSetup.swift:638-697                (the Linux CLI read as a plain file and hashed again as it is packed)
+Sources/HC/HCMachineSetup.swift:641-701                (the Linux CLI read as a plain file and hashed again as it is packed)
 ```
 
 ---
@@ -2076,16 +2087,16 @@ Sources/Show/ShowPointAndSay.swift:5-26                (point and say: native Op
 Sources/Show/ShowPointAndSay.swift:55-90               (element read and embedded-content check scripts)
 Sources/Show/ShowPointAndSay.swift:348-349             (element read in .defaultClient world)
 Sources/Panels/BrowserPageGuards.swift:185-205         (a viewer shows no JS dialog)
-Sources/Panels/BrowserPanel.swift:1280                 (viewer insecure-HTTP list excludes localtest.me)
-Sources/Panels/BrowserPanel.swift:3329                 (viewer never downloads)
-Sources/Panels/BrowserPanel.swift:3364-3383            (viewer store, scheme handler, probe, script off, peer connections off)
-Sources/Panels/BrowserPanel.swift:3749-3756            (no popup window in a viewer)
-Sources/Panels/BrowserPanel.swift:3873-3880            (guard proxy pinned on a fenced viewer's store)
-Sources/Panels/BrowserPanel.swift:3906-3931            (own-address list installed before load)
-Sources/Panels/BrowserPanel.swift:4678-4679            (no favicon fetch for a fenced viewer)
-Sources/Panels/BrowserPanel.swift:5252-5263            (c11-show addresses never searched)
-Sources/Panels/BrowserPanel.swift:7921-7937            (navigation and redirect rule; script per main-frame document)
-Sources/Panels/BrowserPanel.swift:8251-8258            (popup rule)
+Sources/Panels/BrowserPanel.swift:1284                 (viewer insecure-HTTP list excludes localtest.me)
+Sources/Panels/BrowserPanel.swift:3346                 (viewer never downloads)
+Sources/Panels/BrowserPanel.swift:3381-3400            (viewer store, scheme handler, probe, script off, peer connections off)
+Sources/Panels/BrowserPanel.swift:3781-3788            (no popup window in a viewer)
+Sources/Panels/BrowserPanel.swift:3906-3913            (guard proxy pinned on a fenced viewer's store)
+Sources/Panels/BrowserPanel.swift:3939-3982            (own-address list installed before load)
+Sources/Panels/BrowserPanel.swift:4733-4734            (no favicon fetch for a fenced viewer)
+Sources/Panels/BrowserPanel.swift:5354-5365            (c11-show addresses never searched)
+Sources/Panels/BrowserPanel.swift:8037-8053            (navigation and redirect rule; script per main-frame document)
+Sources/Panels/BrowserPanel.swift:8376-8383            (popup rule)
 Sources/Show/ShowViewers.swift:995-1035                (operator link from a linked machine's markdown: rule, refusals, focus)
 Sources/Show/ShowViewers.swift:1060-1076               (menu items and drag sources a fence refuses)
 Sources/Show/ShowViewers.swift:451                     (a show whose record cannot be kept closes its viewer)
@@ -2099,22 +2110,22 @@ Sources/Panels/MarkdownWebRenderer.swift:1075-1076     (no image root for a link
 Sources/Panels/MarkdownWebRenderer.swift:612           (no local base URL)
 Sources/Panels/MarkdownWebRenderer.swift:97-99         (no Services in its menu)
 Sources/Panels/MarkdownWebRenderer.swift:1097-1100     (no panel links, no force-click preview)
-Sources/Panels/BrowserPanel.swift:3334-3337            (no panel links in a linked machine's browser viewer)
+Sources/Panels/BrowserPanel.swift:3351-3354            (no panel links in a linked machine's browser viewer)
 Sources/PanelLinkActivation.swift:465-466              (admits: a refusing viewer admits no origin)
 Sources/Panels/MarkdownPanel.swift:221                 (a linked machine's markdown navigates nowhere)
 Sources/Panels/MarkdownPanel.swift:649                 (a show address is never a local path)
-Sources/Panels/CmuxWebView.swift:1033                  (no force-click preview in a fenced viewer)
-Sources/Panels/CmuxWebView.swift:1038-1045             (menu fence, no Services)
-Sources/Panels/CmuxWebView.swift:1470-1473             (no drop across the fence)
-Sources/Panels/BrowserPanel.swift:5763                 (Open Link in New Panel passes the viewer's rule)
-Sources/Panels/BrowserPanel.swift:8337-8339            (the file chooser gets nothing)
-Sources/Panels/BrowserPanel.swift:8358                 (camera and microphone denied)
+Sources/Panels/CmuxWebView.swift:1035                  (no force-click preview in a fenced viewer)
+Sources/Panels/CmuxWebView.swift:1040-1047             (menu fence, no Services)
+Sources/Panels/CmuxWebView.swift:1473-1476             (no drop across the fence)
+Sources/Panels/BrowserPanel.swift:5873                 (Open Link in New Panel passes the viewer's rule)
+Sources/Panels/BrowserPanel.swift:8464-8466            (the file chooser gets nothing)
+Sources/Panels/BrowserPanel.swift:8485                 (camera and microphone denied)
 Sources/WorkspacePlanCapture.swift:177                 (plans drop the show record)
-Sources/WorkspacePlanCapture.swift:264-276             (plans drop a linked machine's page or file)
+Sources/WorkspacePlanCapture.swift:264-277             (plans drop a linked machine's page or file)
 Sources/SocketHandlers/ShowHandlers.swift:108-125      (show.open load reply)
-Sources/SocketHandlers/ShowHandlers.swift:201-245      (relayed-read filter)
+Sources/SocketHandlers/ShowHandlers.swift:222-266      (relayed-read filter)
 Sources/Relay/C11RelayHC.swift:130                     (every relayed v2 reply passes the filter)
-Sources/TerminalController.swift:8991-8997             (v1 browser verbs refuse a linked machine's viewer)
+Sources/TerminalController.swift:9005-9012             (v1 browser verbs refuse a linked machine's viewer)
 Sources/MarkdownAssetPolicy.swift:182                  (link scheme read from its text)
 ```
 

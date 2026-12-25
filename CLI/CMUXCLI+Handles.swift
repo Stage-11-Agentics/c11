@@ -729,7 +729,7 @@ extension CMUXCLI {
         case "app": return sub(["restart": 1, "help": 1])
         case "claude-hook":
             return sub(["session-start": 1, "active": 1, "stop": 1, "idle": 1, "prompt-submit": 1,
-                        "notification": 1, "notify": 1, "session-end": 1, "pre-tool-use": 1, "post-tool-use": 1,
+                        "notification": 1, "notify": 1, "session-end": 1, "pre-tool-use": 1, "post-tool-use": 1, "tool-mail": 1,
                         "stop-failure": 1, "subagent-start": 1, "subagent-stop": 1, "pre-compact": 1,
                         "permission-request": 1, "help": 1])
         case "messages": return sub(["view": 1, "help": 1])

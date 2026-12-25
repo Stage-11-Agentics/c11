@@ -339,6 +339,17 @@ if [[ "$claude_interactive" == "1" && "${C11_CLAUDE_NATIVE_MAIL:-}" == "1" &&
     SESSION_START_HOOKS+=',{"type":"command","command":"c11 claude-mailbox","timeout":5,"async":true}'
 fi
 
+# C11-774: mail that lands while Claude works arrives beside the next tool result.
+# Claude waits for this hook, so it answers from the panel's inbox folder alone when no
+# mail waits. Interactive launches only: a `claude -p` is never its panel's reader. Not
+# with the native inbox route, whose turn c11 claims only once Claude has shown the text:
+# a tool call that finishes before that would hand the same mail over twice.
+TOOL_MAIL_HOOK=''
+if [[ "$claude_interactive" == "1" && ( "${C11_CLAUDE_NATIVE_MAIL:-}" != "1" ||
+      "${C11_CLAUDE_NATIVE_MAIL_DISABLED:-}" == "1" ) ]]; then
+    TOOL_MAIL_HOOK=',{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook tool-mail","timeout":10}]}'
+fi
+
 # Build hooks settings JSON.
 # Claude Code merges --settings additively with the user's own settings.json.
 # - SessionStart/Stop/Notification: existing lifecycle hooks
@@ -347,9 +358,10 @@ fi
 # - PreToolUse: tool observations, delivered asynchronously.
 # - PostToolUse: ordinary tool observations are asynchronous; AskUserQuestion and
 #   ExitPlanMode stay synchronous so their answer edge cannot pass Stop first.
+#   A second, synchronous entry delivers waiting mail (TOOL_MAIL_HOOK above).
 # - StopFailure, SubagentStart, SubagentStop, PreCompact: lifecycle observations
 # - PermissionRequest: synchronous, timeout 1, stdout {} from the hook. It must not answer Claude.
-HOOKS_JSON='{"hooks":{"SessionStart":[{"matcher":"","hooks":['"$SESSION_START_HOOKS"']}],"Stop":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook stop","timeout":10}]}],"SessionEnd":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook session-end","timeout":1}]}],"Notification":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook notification","timeout":10}]}],"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook prompt-submit","timeout":10}]}],"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook pre-tool-use","timeout":5,"async":true}]}],"PostToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"c11 claude-hook post-tool-use","timeout":5}]},{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"c11 claude-hook post-tool-use","timeout":5,"async":true}]}],"StopFailure":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook stop-failure","timeout":10}]}],"PermissionRequest":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook permission-request","timeout":1}]}],"SubagentStart":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook subagent-start","timeout":5,"async":true}]}],"SubagentStop":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook subagent-stop","timeout":5,"async":true}]}],"PreCompact":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook pre-compact","timeout":5,"async":true}]}]}}'
+HOOKS_JSON='{"hooks":{"SessionStart":[{"matcher":"","hooks":['"$SESSION_START_HOOKS"']}],"Stop":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook stop","timeout":10}]}],"SessionEnd":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook session-end","timeout":1}]}],"Notification":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook notification","timeout":10}]}],"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook prompt-submit","timeout":10}]}],"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook pre-tool-use","timeout":5,"async":true}]}],"PostToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"c11 claude-hook post-tool-use","timeout":5}]},{"matcher":"^(?!(AskUserQuestion|ExitPlanMode)$).*","hooks":[{"type":"command","command":"c11 claude-hook post-tool-use","timeout":5,"async":true}]}'"$TOOL_MAIL_HOOK"'],"StopFailure":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook stop-failure","timeout":10}]}],"PermissionRequest":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook permission-request","timeout":1}]}],"SubagentStart":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook subagent-start","timeout":5,"async":true}]}],"SubagentStop":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook subagent-stop","timeout":5,"async":true}]}],"PreCompact":[{"matcher":"","hooks":[{"type":"command","command":"c11 claude-hook pre-compact","timeout":5,"async":true}]}]}}'
 
 # C11H-134: through the relay, each hook command is the relay's c11 by absolute
 # path, and only the turn and attention edges are hooked: the relay is a

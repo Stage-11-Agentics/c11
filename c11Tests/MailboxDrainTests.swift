@@ -1669,6 +1669,84 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: MailboxLayout.readURL(inbox: inbox).path))
     }
 
+    // MARK: claude-hook tool-mail (C11-774)
+
+    private func toolCall(_ extra: String = "") -> String {
+        "{\"session_id\":\"c11-774-session\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"t1\"\(extra)}"
+    }
+
+    private func seatEnvironment(_ extra: [String: String] = [:]) -> [String: String] {
+        ["C11_PANEL_ID": caller.uuidString, "C11_WORKSPACE_ID": workspace.uuidString,
+         Self.timeBudgetKey: Self.loadedHostTimeBudgetMs].merging(extra) { _, new in new }
+    }
+
+    /// Mail that lands mid-turn is delivered beside the next tool result, claimed once, and the turn's
+    /// Stop has nothing left to deliver.
+    func testAToolCallDeliversWaitingMailOnceAndTheStopAfterItDeliversNothing() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let tool = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertEqual(tool.status, 0, tool.stderr)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(tool.stdout.utf8)) as? [String: Any], tool.stdout)
+        let output = try XCTUnwrap(json["hookSpecificOutput"] as? [String: Any])
+        XCTAssertEqual(output["hookEventName"] as? String, "PostToolUse")
+        let context = try XCTUnwrap(output["additionalContext"] as? String)
+        XCTAssertTrue(context.hasPrefix("<c11-mail-"), context)
+        XCTAssertEqual(context.components(separatedBy: "c11-40 seeded mail").count, 2, "the body appears once")
+        XCTAssertNil(json["decision"], "a tool call's mail never blocks the turn")
+        XCTAssertFalse(pending(inbox), "the tool call left the mail unread")
+
+        let again = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertEqual(again.stdout, "")
+        let stop = try run(["claude-hook", "stop"],
+                           stdin: "{\"session_id\":\"c11-774-session\",\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}",
+                           extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertFalse(stop.stdout.contains("c11-40 seeded mail"), "the Stop delivered it a second time")
+    }
+
+    /// Each caller here must leave the mail for the panel's own agent.
+    func testAToolCallThatIsNotThePanelsOwnAgentLeavesTheMail() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let cases: [(String, String, [String: String], [String: Answer])] = [
+            ("a subagent", toolCall(",\"agent_id\":\"a1\",\"agent_type\":\"Explore\""), [:], [:]),
+            ("an unreadable agent id", toolCall(",\"agent_id\":7"), [:], [:]),
+            ("input that is not JSON", "not json", [:], [:]),
+            ("the opt-out", toolCall(), ["C11_MAILBOX_HOOK_DRAIN": "0"], [:]),
+            ("a claude -p the agent runs", toolCall(), ["C11_AGENT_PARENT_PID": "4242"], [:]),
+            ("a caller c11 refuses", toolCall(), [:], ["panel.list": .refuse]),
+        ]
+        for (name, input, environment, answer) in cases {
+            let result = try run(["claude-hook", "tool-mail"], stdin: input,
+                                 extraEnvironment: seatEnvironment(environment), answer: answer)
+            XCTAssertEqual(result.status, 0, name)
+            XCTAssertFalse(result.stdout.contains("c11-40 seeded mail"), name)
+            XCTAssertTrue(pending(inbox), "\(name) claimed the panel's mail")
+        }
+        let own = try run(["claude-hook", "tool-mail"], stdin: toolCall(), extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertTrue(own.stdout.contains("c11-40 seeded mail"), "control: \(own.stdout) \(own.stderr)")
+    }
+
+    /// A `claude -p` run from the agent's own tools ends its turn long before the agent does.
+    func testAStopOfARunUnderThePanelsAgentLeavesTheMail() throws {
+        let inbox = MailboxLayout.inboxURL(state: state, workspaceId: workspace, panelId: caller)
+        _ = try seed(inbox)
+        let nested = try run(["claude-hook", "stop"], stdin: "{\"hook_event_name\":\"Stop\",\"stop_hook_active\":false}",
+                             extraEnvironment: seatEnvironment(["C11_AGENT_PARENT_PID": "4242"]), answer: [:])
+        XCTAssertFalse(nested.stdout.contains("c11-40 seeded mail"), nested.stdout)
+        XCTAssertTrue(pending(inbox), "a nested run took the panel's mail")
+    }
+
+    /// With no mail the hook never reaches for c11: it answers with c11 down, and reads a tool result
+    /// larger than a pipe holds.
+    func testAToolCallWithNoMailNeedsNoSocket() throws {
+        let big = toolCall(",\"tool_response\":\"" + String(repeating: "x", count: 300_000) + "\"")
+        let result = try run(["claude-hook", "tool-mail"], stdin: big, extraEnvironment: seatEnvironment(),
+                             appDown: true, answer: [:])
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertEqual(result.stdout + result.stderr, "")
+    }
+
     // Exercise the bundled send command, not just the decision helper. Every
     // failure must leave even the sender's fallback outbox absent.
     func testCaptainSendFailuresCreateNoOutbox() throws {

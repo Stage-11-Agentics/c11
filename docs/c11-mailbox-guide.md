@@ -775,15 +775,23 @@ Each claim also appends one `claimed` row per envelope to the `_dispatch.log` of
 
 ### Turn-boundary drain (harness hooks)
 
-Claude Code, when busy, sees waiting mail at its next Stop hook as additional context, without a hook error, and takes one more turn to act on it. `Resources/bin/claude` is the only wrapper that runs that hook, so every other seat (Codex, Grok, OpenCode, Pi, omp) reads mail with `c11 mailbox recv --ack`. Prompt-submit does not drain (`MailboxDrain.shouldDrain`).
+Claude Code, when busy, sees waiting mail beside its next tool result, and mail that no tool call picked up at its next Stop hook. Both arrive as additional context, without a hook error; at a Stop it takes one more turn to act on it. `Resources/bin/claude` is the only wrapper that runs those hooks, so every other seat (Codex, Grok, OpenCode, Pi, omp) reads mail with `c11 mailbox recv --ack`. Prompt-submit does not drain (`MailboxDrain.shouldDrain`).
 
 Claude Code 2.1.163 or newer is required for Stop-hook `additionalContext`.
 
+**Between tool calls.** On an interactive launch the wrapper adds a synchronous `PostToolUse` hook, `c11 claude-hook tool-mail`. Claude waits for it after every tool call, so with no mail it answers from the panel's inbox folder alone: no socket, no telemetry. With mail it claims exactly as the Stop drain does (same lookup, budget, boundary, receipts and `claimed` row, `via` `hook`) and prints `hookSpecificOutput.additionalContext` for `PostToolUse`, which Claude Code places next to the tool result. Parallel tool calls each run the hook; the claim's rename lets one of them have each envelope. These leave the mail alone:
+
+- a subagent's tool call (`agent_id` in the hook's JSON), whose hook output belongs to that subagent;
+- a `claude -p` the panel's agent runs from its own tools (`C11_AGENT_PARENT_PID`), at its Stop too;
+- hook input c11 cannot read, a caller c11 refuses, and `C11_MAILBOX_HOOK_DRAIN=0`.
+
+A tool call that fails fires another Claude event and delivers nothing; the next one does. The hook is left out of a launch with the native inbox route, whose inline turn c11 claims only once Claude has shown the text: a tool call that finished first would hand the same mail over twice. It is also left out on a linked machine, where each check would cross the relay.
+
 Mail is never drained at prompt submit. Added to a turn the operator just started, an agent treats it as non-operator input and does not act on it. So when the operator submits a draft while mail is waiting, the draft's turn runs first and the mail follows as its own turn right after.
 
-| Harness | Stop | How c11 wires it |
+| Harness | Tool result and Stop | How c11 wires it |
 |---|---|---|
-| Claude Code | `hookSpecificOutput.additionalContext`; Claude takes one more turn without a hook error | folded into the `c11 claude-hook stop` hook `Resources/bin/claude` already injects via `--settings` |
+| Claude Code | `hookSpecificOutput.additionalContext`; at a Stop, Claude takes one more turn without a hook error | `c11 claude-hook tool-mail` after each tool call, and folded into `c11 claude-hook stop`; `Resources/bin/claude` injects both via `--settings` |
 | Codex | does not drain | `Resources/bin/codex` passes `notify` only. It does not pass a Stop hook, a hooks config, or `--enable hooks`. Codex reads the doorbell with `c11 mailbox recv --ack` |
 | Grok Build | does not drain | no per-launch Stop hook; Grok reads the doorbell with `c11 mailbox recv --ack` |
 | OpenCode, Pi, omp, dsh | do not drain | their wrappers install no Stop hook; they read the doorbell with `c11 mailbox recv --ack` |
@@ -796,7 +804,7 @@ c11 mailbox recv --drain --hook-format claude|codex|grok --ack [--event stop]
 
 `--ack` is required here: a hook's stdout is not a terminal, and without it the drain claims nothing. `c11 claude-hook stop` acknowledges internally, because the harness reads that hook's JSON. A `--hook-format` drain that omits `--ack` still exits 0, so a missed flag cannot fail the harness; the mail stays in the inbox.
 
-It reads the hook's stdin JSON and takes the event from `hook_event_name` (Claude, Codex) or `hookEventName` (Grok); `--event` overrides it. It prints the harness's hook JSON only when it claimed mail at a Stop:
+It reads the hook's stdin JSON and takes the event from `hook_event_name` (Claude, Codex) or `hookEventName` (Grok); `--event` overrides it. It prints the harness's hook JSON only when it claimed mail at a Stop, or for Claude after a tool call:
 
 Claude Code receives a Stop-specific context payload:
 
@@ -810,7 +818,7 @@ This output keeps the conversation going and is shown as Stop-hook feedback, not
 - **Empty inbox, c11 unreachable, or any error:** prints nothing and exits 0. It runs on every turn, so it never blocks or errors the harness. A hook process older than 6 seconds claims nothing (its mail waits for the next boundary). Every socket request a hook process makes (auth included, and `claude-hook prompt-submit`'s own status calls) stops at that 6-second cutoff. After a claim, the hook writes its JSON and one delivery receipt file, then exits: no socket I/O, so a stalled c11 can never push a claimed message past the harness's 10-second hook timeout.
 - **No loops.** Stop drains only when the stop is not already a Stop-hook continuation (`stop_hook_active` / `stopHookActive` is false), and continues only when it actually claimed mail. A turn that received mail therefore always ends at its next Stop; mail that arrives during that extra turn waits for the next boundary or the stdin push.
 - **Budget and order.** One hook delivers at most about 8,000 characters of framed messages, always whole and always oldest first: it stops at the first message that does not fit (the oldest is always taken), so newer mail never overtakes older mail. A last line names how many more are waiting, and the agent can run `c11 mailbox recv` for the rest. Each message's header entry counts toward the budget.
-- **Opt out:** `C11_MAILBOX_HOOK_DRAIN=0` in the environment disables the hook drain for that process; plain `recv` is unaffected.
+- **Opt out:** `C11_MAILBOX_HOOK_DRAIN=0` in the environment disables both hook drains for that process; plain `recv` is unaffected.
 
 ### Exact framed shape
 

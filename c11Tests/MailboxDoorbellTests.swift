@@ -4377,6 +4377,111 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
             XCTAssertEqual(seat.wait, "operator_active", "flag up \(flagUp)")
         }
     }
+
+    // MARK: C11-774: an idle seat nothing would have woken
+
+    private func composer(_ text: String) -> PromptRegionSnapshot {
+        let cells = text.unicodeScalars.reduce(into: [PromptRegionCell]()) { cells, scalar in
+            let offset = cells.last.map { $0.textOffset + $0.textLength } ?? 0
+            cells.append(PromptRegionCell(textOffset: offset, textLength: String(scalar).utf8.count, faint: false, italic: false))
+        }
+        return PromptRegionSnapshot(cursorX: 2, cursorY: 0, cursorPendingWrap: false, complete: true,
+            rows: [PromptRegionRow(screenY: 0, cellRange: 0..<cells.count, softWrap: false, wrapContinuation: false)],
+            cells: cells, text: Data(text.utf8))
+    }
+
+    /// The operator presses Return on an empty prompt. It starts nothing, so mail that lands behind it rings once
+    /// the composer shows that, not two minutes later. A Return that submits text still holds the mail.
+    func testAnOperatorsReturnOnAnEmptyPromptDoesNotHoldTheMail() async throws {
+        let seat = try idleClaudeSeat()
+        var read: (region: PromptRegionSnapshot, state: PromptInputState) = (composer("❯ "), .empty)
+        seat.workspace.mailboxComposerReadForTesting = { _ in read }
+        var probes: [MailboxNoOpReturn.Probe] = []
+        seat.workspace.mailboxNoOpReturnCheckForTesting = { probes.append($1) }
+        try await Task.sleep(nanoseconds: 20_000_000)
+
+        let keyAt = Date()
+        seat.workspace.noteOperatorReturnKey(surfaceId: seat.panel, at: keyAt)
+        seat.workspace.noteMailboxAgentLifecycle(surfaceId: seat.panel, source: .submit, activity: .working, at: keyAt)
+        mail(seat, "01MEMPTYRETURN000000000001")
+        XCTAssertEqual(seat.rings, 0)
+        XCTAssertEqual(seat.wait, "working_edge", "held behind the Return")
+        seat.workspace.finishMailboxNoOpReturn(surfaceId: seat.panel, probe: try XCTUnwrap(probes.first))
+        XCTAssertEqual(seat.rings, 1, "the empty Return started nothing: the mail rings")
+
+        read = (composer("❯ ship it"), .draft)
+        seat.workspace.noteOperatorReturnKey(surfaceId: seat.panel, at: Date())
+        XCTAssertEqual(probes.count, 1, "a Return that submits text is a real one")
+    }
+
+    /// Esc before Claude answers: no hook, no transcript line. Two looks at a screen that shows it idle end that
+    /// turn, and the mail rings.
+    func testAnEscBeforeClaudeAnswersEndsTheTurnAndTheMailRings() throws {
+        let seat = try idleClaudeSeat()
+        var idle = MailboxIdleScreen.Verdict.idle
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in idle }
+        seat.workspace.journalAppendForTesting = { [weak seat, instance, agentPID] draft in
+            guard let seat else { return }
+            seat.seq += 1
+            let committed = Int64(Date().timeIntervalSince1970 * 1000) + 1
+            let folded = JournalReducer.fold(previous: seat.journal, draft: draft, sequence: seat.seq, committedAtMs: committed,
+                tick: UInt64(seat.seq), instanceID: instance, context: JournalContext(eligible: true))
+            seat.journal = folded.snapshot
+            let result = JournalAppendResult(receipt: JournalReceipt(eventID: draft.eventID, sequence: seat.seq,
+                committedAtMs: committed, replayed: false, projectionEffect: folded.effect), changedSnapshot: folded.snapshot)
+            seat.workspace.noteJournalProjectionForMailbox(folded.snapshot,
+                boundary: JournalMailboxBoundary.make(draft: draft, result: result, historical: false, pid: agentPID),
+                panelID: seat.panel)
+        }
+        func escape(secondLook turn: String) throws {
+            seat.workspace.noteClaudeEscape(surfaceId: seat.panel)
+            let token = try XCTUnwrap(seat.workspace.claudeEscapeTokenForTesting(seat.panel))
+            seat.workspace.finishClaudeEscapeLook(surfaceId: seat.panel, token: token, turnID: nil)
+            seat.workspace.finishClaudeEscapeLook(surfaceId: seat.panel, token: token, turnID: turn)
+        }
+        try hook(seat, "prompt-submit", prompt: "p2")
+        mail(seat, "01MESCAPED0000000000000001")
+        XCTAssertEqual(seat.wait, "journal_turn")
+
+        idle = .liveTurn
+        try escape(secondLook: "p2")
+        XCTAssertEqual(seat.journal?.phase, .working, "an Esc that closed a menu in a running turn ends nothing")
+        idle = .idle
+        try escape(secondLook: "p1")
+        XCTAssertEqual(seat.journal?.phase, .working, "a newer turn since the first look is not the one Esc took back")
+        XCTAssertEqual(seat.rings, 0)
+
+        try escape(secondLook: "p2")
+        XCTAssertEqual(seat.journal?.phase, .idle)
+        XCTAssertEqual(seat.rings, 1, "the seat is idle: its mail rings")
+        try hook(seat, "prompt-submit", prompt: "p3")
+        XCTAssertEqual(seat.journal?.phase, .working, "the next prompt starts a turn as usual")
+    }
+
+    /// A ring its last check refused is looked at again on the held series, under a named hold. An idle agent
+    /// sends no edge that would do it.
+    func testARefusedRingIsLookedAtAgain() async throws {
+        let seat = try idleClaudeSeat()
+        var delays: [TimeInterval] = []
+        seat.workspace.mailboxDoorbellDelayScaleForTesting = 0.002
+        seat.workspace.onMailboxDoorbellRecheckScheduledForTesting = { delays.append($1) }
+        let id = "01MREFUSED0000000000000001"
+        mail(seat, id)
+        XCTAssertEqual(seat.rings, 1)
+        let entry = MailboxStdinBuffer.Entry(id: id, recipientName: "seat", block: "", bufferedAt: Date(),
+                                             recipientPanelId: seat.panel)
+        for look in 1...2 {
+            seat.workspace.lookAgainAfterRefusedRing(surfaceId: seat.panel, attempted: [entry], why: "turn_open",
+                                                     started: nil, priorRungEpoch: nil, priorRungAt: nil)
+            XCTAssertEqual(seat.wait, MailboxIdleScreen.hold)
+            for _ in 0..<200 where seat.rings == look { try await Task.sleep(nanoseconds: 5_000_000) }
+            XCTAssertEqual(seat.rings, look + 1, "the look rings again")
+        }
+        XCTAssertEqual(delays.first, 5)
+        seat.workspace.lookAgainAfterRefusedRing(surfaceId: seat.panel, attempted: [entry], why: "read_busy",
+                                                 started: nil, priorRungEpoch: nil, priorRungAt: nil)
+        XCTAssertEqual(seat.wait, "unknown_prompt")
+    }
 }
 
 // C11-748: a doorbell line whose Return was withheld recovers. Each case runs a local Claude seat through the real

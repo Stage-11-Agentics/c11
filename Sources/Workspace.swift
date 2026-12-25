@@ -6879,6 +6879,8 @@ final class Workspace: Identifiable, ObservableObject {
     private var mailboxJournalTurnEndedAt: [UUID: Date] = [:]
     /// C11H-237: why each panel's waiting mail is not rung yet, for `fleet`.
     private(set) var mailboxWaitByPanel: [UUID: MailboxStdinDelivery.GateHold] = [:]
+    /// C11-774: the newest Esc under check in each Claude panel (`noteClaudeEscape`).
+    private var claudeEscapeChecks: [UUID: UUID] = [:]
     /// C11-712: when each panel's turn-unknown hold began (`MailboxIdleScreen.holdClock`).
     private var mailboxTurnUnknownClock: [UUID: MailboxIdleScreen.HoldClock] = [:]
 
@@ -9110,6 +9112,26 @@ final class Workspace: Identifiable, ObservableObject {
 
     /// Run the sequence and keep its draft backoff on the ledger. The timer
     /// is the effect; the watch is what makes the next look the next step.
+    /// C11-774: a fresh ring was refused before any byte. `turn_open` means the turn clock and the journal
+    /// disagree about whether the agent works, so the hold is `turn_unknown`; any other refusal is a prompt c11
+    /// could not use.
+    func lookAgainAfterRefusedRing(surfaceId: UUID, attempted: [MailboxStdinBuffer.Entry], why: String?,
+                                   started: Date?, priorRungEpoch: String?, priorRungAt: Date?) {
+        let epoch = mailboxStdinState.buffer.ringEpoch(surfaceId: surfaceId)
+        mailboxStdinState.doorbell.update(surfaceId: surfaceId) { ledger in
+            if let started {
+                ledger.refundAttempt(at: started, epoch: epoch, priorRungEpoch: priorRungEpoch, priorRungAt: priorRungAt)
+            }
+            ledger.draftWatch = ledger.seriesBeforeRing
+        }
+        let held = why == "turn_open" ? MailboxIdleScreen.hold : "unknown_prompt"
+        logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: held)
+        let plan = mailboxDoorbellPlan(decision: .skip(reason: held), surfaceId: surfaceId, epoch: epoch,
+                                       busyExhausted: false, strandedDoorbell: false)
+        logMailboxDoorbellRelook(attempted, plan: plan, surfaceId: surfaceId)
+        scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
+    }
+
     private func mailboxDoorbellPlan(
         decision: MailboxDoorbell.Decision,
         surfaceId: UUID,
@@ -10519,8 +10541,13 @@ final class Workspace: Identifiable, ObservableObject {
                     self.scheduleMailboxDoorbellRearm(surfaceId: surfaceId, rearm: plan.rearm)
                 }
             case .refused(let reason):
-                self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_" + reason.rawValue)
-                // Zero bytes: a later prompt edge may make a new guarded attempt.
+                // C11-774: zero bytes. No prompt edge may ever come to an idle agent, so the attempt gives back
+                // its idle period and the mail is looked at again on the held series (5 s, 15, 30, then 60).
+                // The row says which check refused it.
+                self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_" + reason.rawValue,
+                                               why: lastNo.why)
+                self.lookAgainAfterRefusedRing(surfaceId: surfaceId, attempted: attempted, why: lastNo.why,
+                    started: charge?.at, priorRungEpoch: charge?.priorRungEpoch, priorRungAt: charge?.priorRungAt)
             case .uncertain, .written:
                 self.logMailboxDoorbellEntries(attempted, outcome: .doorbellFailed, reason: "hc_input_uncertain")
                 guard let epoch = strandedEpoch else {
@@ -11128,8 +11155,8 @@ final class Workspace: Identifiable, ObservableObject {
 
     /// C11-407: classify the composer just before a socket Return. A failed
     /// renderer read is nil; a successful but unrecognized read is `.unknown`.
-    /// Socket path; an operator's key reads only through
-    /// `noteRemoteCodexReturnKey` (a remote Codex awaiting its next turn).
+    /// Socket path; an operator's Return reads through `noteOperatorReturnKey`,
+    /// or `noteRemoteCodexReturnKey` (a remote Codex awaiting its next turn).
     func socketReturnInputRead(surfaceId: UUID) -> MailboxNoOpReturn.Read? {
         guard let read = readMailboxComposer(surfaceId) else { return nil }
         let region = read.region, state = read.state
@@ -13437,7 +13464,9 @@ final class Workspace: Identifiable, ObservableObject {
         return snapshot
     }
 
-    private func appendRemoteCodexJournal(_ draft: JournalDraft) {
+    private func appendRemoteCodexJournal(_ draft: JournalDraft) { appendObservedJournal(draft) }
+
+    private func appendObservedJournal(_ draft: JournalDraft) {
         if let seam = journalAppendForTesting { seam(draft); return }
         DispatchQueue.global(qos: .utility).async { _ = try? JournalCoordinator.shared.append(draft) }
     }
@@ -13453,6 +13482,65 @@ final class Workspace: Identifiable, ObservableObject {
               MailboxNoOpReturn.admits(read.state) else { return }
         checkMailboxNoOpReturn(surfaceId: surfaceId, probe: MailboxNoOpReturn.Probe(
             region: read.region, mark: mailboxStdinState.buffer.noOpReturnMark(surfaceId: surfaceId, at: at)))
+    }
+
+    /// C11-774: the operator's own Return on a composer that holds nothing to submit starts no turn, so the
+    /// submit edge it leaves must not hold an idle agent's mail for the decay window. Same check as a socket
+    /// Return (C11-407). Read only for an agent c11 has at its prompt: a Return, never any other key.
+    func noteOperatorReturnKey(surfaceId: UUID, at: Date) {
+        guard mailboxStdinState.buffer.agentTurn(surfaceId: surfaceId)?.atPrompt == true,
+              mailboxDeliveryIncludesStdin(surfaceId: surfaceId), let read = readMailboxComposer(surfaceId),
+              MailboxNoOpReturn.admits(read.state) else { return }
+        checkMailboxNoOpReturn(surfaceId: surfaceId, probe: MailboxNoOpReturn.Probe(
+            region: read.region, mark: mailboxStdinState.buffer.noOpReturnMark(surfaceId: surfaceId, at: at)))
+    }
+
+    /// How long after an Esc the screen is read, and then read again: both must show Claude idle.
+    static let claudeEscapeSettle: TimeInterval = 1.5
+
+    /// C11-774: an Esc reached a local Claude Code (the operator's key or a socket key). See `ClaudeEscapedPrompt`.
+    func noteClaudeEscape(surfaceId: UUID) {
+        guard surfaceActivityTerminalKind(panelId: surfaceId) == "claude-code",
+              hcRemoteStatusBindings[surfaceId] == nil,
+              (panels[surfaceId] as? TerminalPanel)?.hcRemoteTarget == nil else { return }
+        let token = UUID()
+        claudeEscapeChecks[surfaceId] = token
+        scheduleClaudeEscapeLook(surfaceId: surfaceId, token: token, turnID: nil)
+    }
+
+    private func scheduleClaudeEscapeLook(surfaceId: UUID, token: UUID, turnID: String?) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.claudeEscapeSettle) { [weak self] in
+            MainActor.assumeIsolated { self?.finishClaudeEscapeLook(surfaceId: surfaceId, token: token, turnID: turnID) }
+        }
+    }
+
+    /// `turnID` is the turn the first look saw; nil on the first look.
+    func finishClaudeEscapeLook(surfaceId: UUID, token: UUID, turnID: String?) {
+        guard claudeEscapeChecks[surfaceId] == token else { return }
+        guard let snapshot = mailboxJournalSnapshot(surfaceId), let open = ClaudeEscapedPrompt.turnID(snapshot),
+              turnID == nil || turnID == open, claudeScreenShowsIdle(surfaceId) else {
+            claudeEscapeChecks.removeValue(forKey: surfaceId)
+            return
+        }
+        guard turnID != nil else {
+            scheduleClaudeEscapeLook(surfaceId: surfaceId, token: token, turnID: open)
+            return
+        }
+        claudeEscapeChecks.removeValue(forKey: surfaceId)
+        appendObservedJournal(ClaudeEscapedPrompt.draft(owner: snapshot.owner, workspaceID: id, turnID: open, at: Date()))
+    }
+
+    var claudeEscapeTokenForTesting: (UUID) -> UUID? { { [weak self] in self?.claudeEscapeChecks[$0] } }
+
+    /// The doorbell's own reading of an idle screen, with the taller second look.
+    private func claudeScreenShowsIdle(_ surfaceId: UUID) -> Bool {
+        if let seam = mailboxDoorbellIdleScreenForTesting { return seam(surfaceId) == .idle }
+        let harness = surfaceActivityTerminalKind(panelId: surfaceId)
+        guard let native = (panels[surfaceId] as? TerminalPanel)?.surface.surface,
+              let region = TerminalController.shared.capturePromptInputRegion(surface: native, harness: harness) else {
+            return false
+        }
+        return mailboxIdleScreenVerdict(region: region, harness: harness, native: native) == .idle
     }
 
     /// C11H-87: what the doorbell gate reads for one terminal panel right now
@@ -18681,6 +18769,7 @@ extension Workspace: BonsplitDelegate {
         mailboxJournalTurnEndedAt.removeValue(forKey: panelId)
         mailboxJournalAskOpen.remove(panelId)
         mailboxWaitByPanel.removeValue(forKey: panelId)
+        claudeEscapeChecks.removeValue(forKey: panelId)
         mailboxTurnUnknownClock.removeValue(forKey: panelId)
         panelSheetStatusEntered.removeValue(forKey: panelId)
         if isMoving {

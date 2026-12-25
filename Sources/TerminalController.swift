@@ -8267,6 +8267,13 @@ class TerminalController {
                     source: .submit
                 )
                 Self.checkNoOpReturn(noOpProbe, for: terminalSurface)
+            } else if keycode == UInt32(kVK_Escape), mods == GHOSTTY_MODS_NONE {
+                MainActor.assumeIsolated {
+                    AppDelegate.shared?.workspaceContainingPanel(
+                        panelId: terminalSurface.id,
+                        preferredWorkspaceId: terminalSurface.workspaceId
+                    )?.workspace.noteClaudeEscape(surfaceId: terminalSurface.id)
+                }
             } else if Self.socketKeyTextIsDraft(mods: mods, text: text) {
                 // Typed text sits in the input line until a Return: a draft.
                 terminalSurface.lastOperatorKeyAt = Date()

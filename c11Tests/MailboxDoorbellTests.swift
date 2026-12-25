@@ -4414,13 +4414,8 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
         XCTAssertEqual(probes.count, 1, "a Return that submits text is a real one")
     }
 
-    /// Esc before Claude answers: no hook, no transcript line, and the prompt back in the composer. Two looks at
-    /// that screen end the turn. The mail then waits behind the returned prompt, as behind any draft, and rings
-    /// once the operator clears it.
-    func testAnEscBeforeClaudeAnswersEndsTheTurnAndTheMailRings() async throws {
-        let seat = try idleClaudeSeat()
-        var idle = MailboxIdleScreen.Verdict.idle
-        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in idle }
+    /// What c11 itself observes is folded into the seat's journal, as the running app does.
+    private func foldsObservations(_ seat: Seat) {
         seat.workspace.journalAppendForTesting = { [weak seat, instance, agentPID] draft in
             guard let seat else { return }
             seat.seq += 1
@@ -4434,54 +4429,63 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
                 boundary: JournalMailboxBoundary.make(draft: draft, result: result, historical: false, pid: agentPID),
                 panelID: seat.panel)
         }
-        /// One Esc and its looks, each at the next of `screens`. Returns how many looks it took.
-        func escape(_ screens: [PromptInputState]) -> Int {
-            seat.workspace.noteClaudeEscape(surfaceId: seat.panel)
-            var taken = 0
-            for screen in screens {
-                seat.screen = screen
-                taken += 1
-                if !seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel) { break }
-            }
-            return taken
+    }
+
+    /// One Esc and its looks, each at the next of `screens`. Returns how many looks it took.
+    private func escape(_ seat: Seat, _ screens: [PromptInputState]) -> Int {
+        seat.workspace.noteClaudeEscape(surfaceId: seat.panel)
+        var taken = 0
+        for screen in screens {
+            seat.screen = screen
+            taken += 1
+            if !seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel) { break }
         }
+        return taken
+    }
+
+    /// Esc before Claude answers: no hook, no transcript line, and the prompt back in the composer. Two looks at
+    /// that screen end the turn. The mail then waits behind the returned prompt, as behind any draft, and rings
+    /// once the operator clears it.
+    func testAnEscBeforeClaudeAnswersEndsTheTurnAndTheMailRings() async throws {
+        let seat = try idleClaudeSeat()
+        var idle = MailboxIdleScreen.Verdict.idle
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in idle }
+        foldsObservations(seat)
         try hook(seat, "prompt-submit", prompt: "p2")
         mail(seat, "01MESCAPED0000000000000001")
         XCTAssertEqual(seat.wait, "journal_turn")
 
         idle = .liveTurn
-        XCTAssertEqual(escape([.draft, .draft]), 1)
+        XCTAssertEqual(escape(seat, Array(repeating: .draft, count: 9)), Workspace.claudeEscapeLooks)
         XCTAssertEqual(seat.journal?.phase, .working, "a working row on screen: the turn runs on")
         idle = .idle
-        for hidden in [PromptInputState.dialog, .empty] {
-            XCTAssertEqual(escape([hidden, .draft]), 1)
-            XCTAssertEqual(seat.journal?.phase, .working, "\(hidden): an Esc that closed something in a turn ends nothing")
-        }
-        XCTAssertEqual(escape([.draft]), 1)
+        XCTAssertEqual(escape(seat, [.dialog, .draft]), 1)
+        XCTAssertEqual(escape(seat, Array(repeating: .empty, count: 9)), Workspace.claudeEscapeLooks)
+        XCTAssertEqual(seat.journal?.phase, .working, "an Esc that closed something in a turn ends nothing")
+        XCTAssertEqual(escape(seat, [.draft]), 1)
         seat.workspace.noteMailboxAgentLifecycle(surfaceId: seat.panel, source: .submit, activity: .working)
         XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel), "a prompt sent since is not the Esc's to end")
         XCTAssertEqual(seat.journal?.phase, .working)
         XCTAssertEqual(seat.rings, 0)
 
         // The prompt is seen once it can be read; Esc again clears it, and the check carries on.
-        XCTAssertEqual(escape([.unknown, .draft]), 2)
-        XCTAssertEqual(escape([.empty]), 1)
+        XCTAssertEqual(escape(seat, [.unknown, .draft]), 2)
+        XCTAssertEqual(escape(seat, [.empty]), 1)
         XCTAssertEqual(seat.journal?.phase, .idle)
         XCTAssertEqual(seat.rings, 1, "the returned prompt was cleared: the mail rings")
 
         try hook(seat, "prompt-submit", prompt: "p2b")
         mail(seat, "01MESCAPED0000000000000009")
-        XCTAssertEqual(escape([.draft, .draft]), 2)
+        XCTAssertEqual(escape(seat, [.draft, .draft]), 2)
         XCTAssertEqual(seat.journal?.phase, .idle)
-        seat.rings = 0
-        XCTAssertEqual(seat.rings, 0, "the returned prompt is the operator's draft")
+        XCTAssertEqual(seat.rings, 1, "the returned prompt is the operator's draft")
         // A look's own hold is logged through the dispatcher a test workspace lacks; the next arrival names it.
         mail(seat, "01MESCAPED0000000000000002")
         XCTAssertEqual(seat.wait, "draft")
-        XCTAssertEqual(seat.rings, 0)
+        XCTAssertEqual(seat.rings, 1)
         seat.screen = .empty
         mail(seat, "01MESCAPED0000000000000003")
-        XCTAssertEqual(seat.rings, 1, "cleared: the mail rings")
+        XCTAssertEqual(seat.rings, 2, "cleared: the mail rings")
 
         // Were the screen ever misread, the turn's own next hook starts it again.
         try await Task.sleep(nanoseconds: 20_000_000)
@@ -4492,6 +4496,93 @@ final class MailboxSelfFlagDoorbellTests: XCTestCase {
         XCTAssertEqual(seat.journal?.turnOutcome, "completed")
         try hook(seat, "prompt-submit", prompt: "p3")
         XCTAssertEqual(seat.journal?.phase, .working, "the next prompt starts a turn as usual")
+    }
+
+    /// On a loaded Mac the prompt's hook, and Claude's redraw, can come after the first look. The check waits for them.
+    func testAnEscIsStillCheckedWhenThePromptsHookLandsLate() async throws {
+        let seat = try idleClaudeSeat()
+        var idle = MailboxIdleScreen.Verdict.idle
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in idle }
+        foldsObservations(seat)
+        XCTAssertEqual(escape(seat, [.draft]), 1)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        try hook(seat, "prompt-submit", prompt: "p2")
+        idle = .liveTurn
+        XCTAssertTrue(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel), "the working row is not gone yet")
+        idle = .idle
+        XCTAssertTrue(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel), "the prompt is back")
+        XCTAssertEqual(seat.journal?.phase, .working)
+        XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel))
+        XCTAssertEqual(seat.journal?.phase, .idle)
+    }
+
+    /// Esc pressed again before the first look clears a returned prompt no look saw. Two idle looks still end the
+    /// turn; a working row between them does not.
+    func testAFastDoubleEscEndsTheTurn() async throws {
+        let seat = try idleClaudeSeat()
+        var idle = MailboxIdleScreen.Verdict.liveTurn
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in idle }
+        foldsObservations(seat)
+        try hook(seat, "prompt-submit", prompt: "p2")
+        mail(seat, "01MDOUBLEESC00000000000001")
+        XCTAssertEqual(escape(seat, []), 0)
+        XCTAssertEqual(escape(seat, [.empty]), 1)
+        idle = .idle
+        for _ in 1..<Workspace.claudeEscapeLooks { _ = seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel) }
+        XCTAssertEqual(seat.journal?.phase, .working, "Claude was working after the second Esc")
+
+        XCTAssertEqual(escape(seat, []), 0)
+        XCTAssertEqual(escape(seat, [.empty]), 1)
+        XCTAssertEqual(seat.journal?.phase, .working, "one look ends nothing")
+        XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel))
+        XCTAssertEqual(seat.journal?.phase, .idle)
+        XCTAssertEqual(seat.rings, 1)
+    }
+
+    /// Only a Return that sends a prompt after the Esc ends its check: not a new line in the returned prompt, not
+    /// a Return on an empty composer, not the prompt's own Return arriving late.
+    func testAReturnThatSendsNothingLeavesTheEscCheck() async throws {
+        let seat = try idleClaudeSeat()
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in .idle }
+        foldsObservations(seat)
+        var read: (region: PromptRegionSnapshot, state: PromptInputState) = (composer("❯ ship it"), .draft)
+        seat.workspace.mailboxComposerReadForTesting = { _ in read }
+        func pressReturn(newline: Bool = false, at: Date = Date()) {
+            seat.workspace.noteOperatorReturnKey(surfaceId: seat.panel, at: at, newline: newline)
+            seat.workspace.noteMailboxAgentLifecycle(surfaceId: seat.panel, source: .submit, activity: .working, at: at)
+        }
+        try hook(seat, "prompt-submit", prompt: "p2")
+        XCTAssertEqual(escape(seat, []), 0)
+        seat.workspace.noteMailboxAgentLifecycle(surfaceId: seat.panel, source: .submit, activity: .working,
+                                                 at: Date(timeIntervalSinceNow: -1))
+        seat.screen = .draft
+        XCTAssertTrue(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel), "the prompt's own Return, late")
+        pressReturn()
+        XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel), "a new prompt was sent")
+        XCTAssertEqual(seat.journal?.phase, .working)
+
+        XCTAssertEqual(escape(seat, [.draft]), 1)
+        pressReturn(newline: true)
+        read = (composer("❯ "), .empty)
+        pressReturn()
+        XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel))
+        XCTAssertEqual(seat.journal?.phase, .idle, "neither Return sent anything")
+    }
+
+    /// A composer c11 cannot read says nothing while the screen is idle. With a working row it says Claude is busy.
+    func testAnUnreadComposerWithAWorkingRowEndsTheEscCheck() async throws {
+        let seat = try idleClaudeSeat()
+        var idle = MailboxIdleScreen.Verdict.idle
+        seat.workspace.mailboxDoorbellIdleScreenForTesting = { _ in idle }
+        foldsObservations(seat)
+        try hook(seat, "prompt-submit", prompt: "p2")
+        XCTAssertEqual(escape(seat, [.draft, .unknown]), 2)
+        idle = .liveTurn
+        XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel))
+        XCTAssertEqual(seat.journal?.phase, .working)
+        idle = .idle
+        XCTAssertFalse(seat.workspace.takeClaudeEscapeLook(surfaceId: seat.panel), "the check is over")
+        XCTAssertEqual(seat.journal?.phase, .working)
     }
 
     /// A ring its last check refused is looked at again on the held series, under a named hold. An idle agent

@@ -7657,7 +7657,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                     if terminalSurface.hcRemoteTarget != nil {
                         workspace.noteRemoteCodexReturnKey(surfaceId: terminalSurface.id, at: keyAt)
                     } else {
-                        workspace.noteOperatorReturnKey(surfaceId: terminalSurface.id, at: keyAt)
+                        workspace.noteOperatorReturnKey(surfaceId: terminalSurface.id, at: keyAt,
+                                                        newline: !submitFlags.isDisjoint(with: [.shift, .option]))
                     }
                 }
                 PanelLivenessDeriver.onAgentLifecycleChanged(
@@ -7672,7 +7673,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                 AppDelegate.shared?.workspaceContainingPanel(
                     panelId: terminalSurface.id,
                     preferredWorkspaceId: terminalSurface.workspaceId
-                )?.workspace.noteClaudeEscape(surfaceId: terminalSurface.id)
+                )?.workspace.noteClaudeEscape(surfaceId: terminalSurface.id, at: keyAt)
             }
 #if DEBUG
             dismissNotificationMs = (ProcessInfo.processInfo.systemUptime - dismissNotificationStart) * 1000.0

@@ -478,6 +478,18 @@ extension SessionPlacementTests {
         XCTAssertTrue(cores[0].isCurrent)
         XCTAssertEqual(HerderCoresPopover.detail(cores[0]), "This Mac · 1 terminal")
     }
+
+    @MainActor
+    func testCopyPromptPutsExactlyTheAgentPromptOnThePasteboard() {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("c11.test.copyPrompt.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("before", forType: .string)
+        let copier = HerderTopographyPromptCopier(pasteboard: pasteboard)
+        XCTAssertFalse(copier.copied)
+        copier.copy()
+        XCTAssertEqual(pasteboard.string(forType: .string), HerderTopography.agentPrompt)
+        XCTAssertTrue(copier.copied)
+    }
 }
 
 extension SessionPlacementTests {

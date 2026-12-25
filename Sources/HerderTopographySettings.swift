@@ -426,11 +426,9 @@ struct HerderTopographyMapSection: View {
                         HerderTopographyPromptCopier.shared.copy()
                     } label: {
                         HerderTopographyCopyPromptLabel()
-                            .foregroundStyle(Color.primary)
                             .frame(maxWidth: .infinity, minHeight: Self.addWayLabelHeight)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(Color.accentColor)
+                    .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("SettingsMachineCopyPrompt")
                 }
             }

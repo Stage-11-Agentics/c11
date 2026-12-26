@@ -130,12 +130,6 @@ extension CMUXCLI {
             }
             return
         }
-        if command == "claude-hook", commandArgs.first?.lowercased() == "tool-mail",
-           !Self.claudeToolMailWaits(environment: processEnv) {
-            // Read what Claude is writing, so a large tool result never meets a closed pipe.
-            _ = FileHandle.standardInput.readDataToEndOfFile()
-            return
-        }
         if command == "grok-mailbox" {
             // Internal, launch-scoped sidecar of the c11 Grok wrapper; same
             // silent contract as claude-mailbox. It waits for the panel's

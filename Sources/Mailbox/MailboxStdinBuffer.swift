@@ -1071,8 +1071,7 @@ struct HCLocalOwnershipTracker {
 /// path reads the composer before the Return, which is not the operator's
 /// typing path, and looks again after `settle`: an unchanged composer and no
 /// agent report in between mean no turn started, so that submit is taken
-/// back. The operator's own Return is read only for an agent at its prompt
-/// (`Workspace.noteOperatorReturnKey`).
+/// back. A keystroke Return is never read here.
 enum MailboxNoOpReturn {
     /// How long after the Return the composer is read again. A real submit
     /// clears or changes it within a frame or two.

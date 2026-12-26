@@ -2321,7 +2321,7 @@ extension CMUXCLI {
             """
         case "claude-hook":
             return """
-            Usage: c11 claude-hook <session-start|active|stop|idle|notification|notify|prompt-submit|tool-mail|stop-failure|permission-request|subagent-start|subagent-stop|pre-compact> [flags]
+            Usage: c11 claude-hook <session-start|active|stop|idle|notification|notify|prompt-submit|stop-failure|permission-request|subagent-start|subagent-stop|pre-compact> [flags]
 
             Hook for Claude Code integration. Reads JSON from stdin.
 
@@ -2333,7 +2333,6 @@ extension CMUXCLI {
               notification       Forward a Claude notification
               notify             Alias for notification
               prompt-submit      Clear notification and set Running on user prompt
-              tool-mail          Deliver waiting mail beside a tool result
               stop-failure       Record a StopFailure observation
               permission-request Record a non-ask permission observation and print {}
               subagent-start     Record a child spawn

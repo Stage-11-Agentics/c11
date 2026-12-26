@@ -46,6 +46,7 @@ BUILD_TIMEOUT_S = 1800      # after slot admission
 GUEST_TIMEOUT_S = 1500      # clone through teardown
 SLOT_ADMISSION_S = 1200     # waiting for a fleet build slot; past it the run defers
 GUEST_WAIT_S = 900          # how long a built run waits for a free guest before deferring
+GUEST_CORES = 4             # the guest's virtual CPUs, so all it can take
 RUN_TIMEOUT_S = 5400        # the whole run: covers admission + build + guest wait + guest phase
 QUIET_AFTER_SANDBOX_S = 600 # an owner between sandbox-down and sandbox-up keeps the guest
 MAX_LOAD = 40.0
@@ -290,6 +291,20 @@ def summarize(summary: object) -> tuple[str, str, list[str], dict]:
 
 
 # ---------------------------------------------------------------- the host side
+
+def guest_reservation(worktree: Path, job: str, events: Path):
+    """The guest's own turn at the build host's reservation (the tested commit's atlas_build_slots.py), or
+    None when that commit has none. A wait is one row in the lane's event log."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("c11_build_slots", worktree / "scripts" / "atlas_build_slots.py")
+        slots = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(slots)
+        return slots.Reservation(job, GUEST_CORES, report=lambda row: append_jsonl(events, row), say=log)
+    except (OSError, AttributeError, SyntaxError) as error:
+        log(f"reservation gate skipped: {error}")
+        return None
+
 
 def tart(*args: str, timeout: int = 120, check: bool = True) -> str:
     result = subprocess.run([TART, *args], capture_output=True, text=True, timeout=timeout)
@@ -565,6 +580,7 @@ def build_for_testing(root: Path, worktree: Path, run_dir: Path, live: dict) -> 
     env.update(DEVELOPER_DIR=str(XCODE_APP / "Contents/Developer"),
                C11_ATLAS_SLOT_RECORD_PATH=str(slot_record),
                C11_BUILD_LOCK_TIMEOUT=str(SLOT_ADMISSION_S),
+               C11_RESERVE_EVENTS=str(root / "state" / "events.jsonl"),
                PATH=":".join((str(Path.home() / "zig-0.15.2"), "/opt/homebrew/bin", "/usr/bin", "/bin")))
     env.pop("C11_BUILD_LOCK", None)
     started = time.monotonic()
@@ -596,7 +612,9 @@ def build_for_testing(root: Path, worktree: Path, run_dir: Path, live: dict) -> 
     }
     text = build_log.read_text(errors="replace")
     if proc.returncode == 75 and "admission timed out" in text:
-        result.update(infra=True, deferred=True, reason="slot admission timed out")
+        held = re.search(r"admission timed out waiting for the build host: (.+)", text)
+        result.update(infra=True, deferred=True,
+                      reason=f"build host: {held.group(1)}" if held else "slot admission timed out")
     elif proc.returncode != 0:
         # Red only for the code's own errors; a fetch, disk or cache fault is infrastructure.
         diagnostics = [l for l in text.splitlines() if re.search(
@@ -1160,11 +1178,16 @@ def run(root: Path, ref: str, force: bool, dry_run: bool) -> int:
             return finish(root, row, records, records_path, dry_run)
         # Wait for a free guest; owners always come first.
         waited = time.monotonic()
+        host = guest_reservation(worktree, "host-tests-guest", events)
         while True:
             reason = guest_gate(running_vms(), sandbox_activity_age(), load_average(), free_gib(vm_folder()))
+            if reason is None and host is not None and host.look() is not None:
+                reason = f"build host: {host.waiting}"
             if reason is None:
                 break
             if time.monotonic() - waited > GUEST_WAIT_S:
+                if host is not None:
+                    host.give_up()
                 append_jsonl(events, {"time": now_iso(), "event": "deferred", "tip": tip, "reason": reason,
                                       "after": "build"})
                 log(f"deferred after build: {reason}")

@@ -35,6 +35,7 @@ C11_SIGNING_KEYCHAIN=$HOME/Library/Keychains/acetate-release.keychain-db scripts
 ```
 
 Drop `--reuse-build` when there is no dry-run build of this HEAD; the run then builds first. Notes:
+- Each run holds the shared build host while it lasts and lets go at its end (skill, The build host). If it stops with "Needs you", put that item to the operator and run it again after.
 - Notarization uses `c11-notary`, else `acetate-notary` (team UKQ4QALWD4), or the one `C11_NOTARY_PROFILE` names. The log names the profile and team.
 - The build matches the release toolchain pin, `RELEASE_DTXCODE` 2630 (Xcode 26.3). Moving the pin (`C11_RELEASE_DTXCODE`) is a deliberate SDK change and should move `release.yml` with it.
 

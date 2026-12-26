@@ -680,6 +680,9 @@ def remote(payload, locked=False):
         slot_record_path = artifacts / "slot.json"
         slot_env = os.environ.copy()
         slot_env["C11_ATLAS_SLOT_RECORD_PATH"] = str(slot_record_path)
+        if manifest.get("release_cut"):
+            # The cut holds the build host and has checked its cores (scripts/release_hold.py).
+            slot_env.update(C11_RESERVE_JOB="release-cut", C11_RESERVE_NEED="0")
         # The prefix sits inside admission, so waiting for a slot is unaffected and every process
         # after it (source preparation, compilers, tests, mutation proofs) inherits the priority.
         priority = [] if manifest.get("release_cut") else ["nice", "-n", str(SEAT_NICE)]
@@ -908,12 +911,16 @@ def client(args):
         command = shlex.join(["python3", relative + "/remote_build.py", "--remote", relative])
         print(f"[remote-build] host={host} tag={args.tag} invocation={manifest['invocation']} head={manifest['head']}", flush=True)
         print(f"[remote-build] remote log: ~/{BUILD_DIR}/{manifest['slug']}/artifacts/{manifest['invocation']}/build.log", flush=True)
-        process = subprocess.run(transport.command(command), cwd=transport.cwd(),
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        print(process.stdout, end="", flush=True)
+        # Printed as it arrives, so a build that waits for a lane or for the host says so while it waits.
+        said = []
+        with subprocess.Popen(transport.command(command), cwd=transport.cwd(), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as process:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                said.append(line)
         local = root / "build-remote" / manifest["invocation"]
         local.mkdir(parents=True)
-        (local / "transport.log").write_text(process.stdout)
+        (local / "transport.log").write_text("".join(said))
         remote_artifacts = f"{BUILD_DIR}/{manifest['slug']}/artifacts/{manifest['invocation']}/"
         retrieved = subprocess.run([*transport.rsync("-az"), transport.location(remote_artifacts), str(local) + "/"])
         print(f"[remote-build] logs and identity: {local}")

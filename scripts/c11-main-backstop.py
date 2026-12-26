@@ -324,7 +324,7 @@ def note_unjudged(root, tip):
         hours = (time.time() - seen["since"]) / 3600
         push_report(root, tip, True, f"{CONTEXT} has not judged main for {hours:.0f} hours",
                     f"{CONTEXT} has not judged main for {hours:.1f} hours; its tip is {tip}. "
-                    "state/events.jsonl says what deferred it (no free fleet lane, or a sandbox guest).")
+                    "state/events.jsonl says what deferred it (no free fleet lane, a held build host, or a sandbox guest).")
         seen["told"] = True
     write(path, seen)
 
@@ -364,6 +364,13 @@ def deliver_reports(root):
     record(root, "board", sha=report["sha"], action=action)
 
 
+def not_admitted(attempt):
+    """Why admission gave up: the host was held or busy, or no lane came free."""
+    lines = (attempt / "admission.log").read_text(errors="replace").splitlines()
+    marker = "admission timed out waiting for the build host: "
+    return next((line.split(marker, 1)[1] for line in reversed(lines) if marker in line), "no fleet lane is free")
+
+
 def cycle(root, publish=False, force=False):
     tip = remote_tip()
     last = read(root / "state/last.json", {})
@@ -386,6 +393,7 @@ def cycle(root, publish=False, force=False):
     env = poller.build_env()
     # It queues for a lane like a seat's build: one try every 30 s would lose each free lane to them.
     env["C11_BUILD_LOCK_TIMEOUT"] = str(LANE_WAIT)
+    env["C11_RESERVE_EVENTS"] = str(root / "state/events.jsonl")  # a wait for the host, beside this lane's own rows
     argv = ["/usr/bin/python3", str(SLOTS), "astra-466", "/usr/bin/python3",
             str(Path(__file__).resolve()), "child", "--root", str(root), "--attempt", str(attempt)]
     with (attempt / "admission.log").open("w") as log:
@@ -408,7 +416,7 @@ def cycle(root, publish=False, force=False):
             process.wait(timeout=15)
     result = read(attempt / "result.json")
     if interruption or process.returncode == 75:
-        record(root, "deferred", reason=interruption or "no fleet lane is free", attempt=str(attempt))
+        record(root, "deferred", reason=interruption or not_admitted(attempt), attempt=str(attempt))
         return "deferred"
     if result is None:
         record(root, "error", reason="child produced no result", exit=process.returncode, attempt=str(attempt))

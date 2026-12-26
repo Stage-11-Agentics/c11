@@ -1,30 +1,30 @@
 # Build-host main-tip backstop
 
-`c11/main-atlas` reports an app build, the full eight-worker logic suite, serial host tests, six built-CLI Python checks and the shell watcher checks. The build host applies both `all` and `remote` quarantine rows and records them. Every native suite must execute at least one test. A successful slow run stays successful; build/test failures are `failure`, infrastructure/result-reading faults are `error`, and yields post nothing. An xcodebuild stage (app, logic or host) that fails in under a minute with a linker or CodeSign stale-cache shape logs `stale-cache`, empties that dependency key's DerivedData except `SourcePackages` and reruns the gate once from the app build, with new result bundle paths; the rerun's result is the status. Result bundles are read through the poller's reader: 120 seconds, one retry, then `error` whose `c11/main-atlas` description is the reason (`result unreadable: xcresulttool timed out after 120s 104s`).
+PRs run only the logic tests near their change and no host-app class, so this lane is where the rest first runs. `c11/main-atlas` reports an app build, the full eight-worker logic suite, serial host tests, six built-CLI Python checks and the shell watcher checks. The build host applies both `all` and `remote` quarantine rows and records them. Every native suite must execute at least one test. A successful slow run stays successful; build/test failures are `failure`, infrastructure/result-reading faults are `error`, and yields post nothing. An xcodebuild stage (app, logic or host) that fails in under a minute with a linker or CodeSign stale-cache shape logs `stale-cache`, empties that dependency key's DerivedData except `SourcePackages` and reruns the gate once from the app build, with new result bundle paths; the rerun's result is the status. Result bundles are read through the poller's reader: 120 seconds, one retry, then `error` whose `c11/main-atlas` description is the reason (`result unreadable: xcresulttool timed out after 120s 104s`).
 
 GitHub's `CI main (macOS)` remains a separate hourly/dispatch clean-machine check, with its own status and green-record skip. A build-host pass cannot skip or overwrite that check. Neither lane is a self-hosted Actions runner.
 
-## Deployment gate
-
-C11-466's overnight run authorizes manual dry runs only. Do not install or change any LaunchAgent until the Orchestrator sends `GO-INSTALL C11-466`. The PR poller's installation, credentials and slot script stay untouched by every command below. Maintenance owner: Atin and the Orchestrator fleet.
+Maintenance owner: Atin and the Orchestrator fleet. The PR poller's installation and credentials stay untouched by every command below.
 
 ## Trust and scheduling
 
 The installed controller and its helper copies live outside the build checkout in `~/c11-main-backstop/bin`. Install/update fetch these bytes from the fixed Stage-11-Agentics/c11 main tip and save a SHA-256 manifest. There is no input for a branch, SHA, repository URL or arbitrary build command. The clone fetches only pinned main and the two pinned Stage 11 submodule repositories. A persistent accepted-main SHA detects history rewrites; a non-fast-forward update refuses to build until an operator reconciles that history. Main is resolved after slot admission and revalidated after preparation, immediately before any checkout code runs.
 
-A single supervisor owns the root. It tries the existing poller slot runner with `--poller`, taking slot 1 and its normal high-load guard. Admission is nonblocking: a busy slot returns capacity deferral. Eligible same-repository PR heads without a terminal `c11/pr-swift` status get priority before admission, again in the admitted child, and every 30 seconds during a build. A new PR or sandbox guest terminates the backstop's process tree and releases the slot. Unknown queue state prevents admission. Queue inspection uses GitHub; it never modifies the poller's memory or files. A PR head the poller itself has suppressed for an infrastructure problem can conservatively hold the backstop; health logs make that visible.
+A single supervisor owns the root. It takes one of the shared fleet lanes (slots 3-5) through its own copy of `atlas_build_slots.py`, never slot 1, so it and the PR gate run at the same time and neither waits for the other. Admission is nonblocking: a full fleet returns a deferral and the next cycle, 30 seconds later, tries again. A sandbox guest defers it, and one that starts during a build stops it.
 
-Normal main advances leave the current build running. There is no per-push queue: after completion the next admission reads the newest main tip, so intermediate pending pushes are replaced. Completed tips are remembered locally. Failed tips wait for a new tip or `--force`. An interrupted tip stays eligible. The hard attempt limit is 15 minutes including preparation; deadline expiry is a capacity/infrastructure deferral, never a product failure.
+**A red main reaches the board.** The first failure opens one bug tagged `main-atlas-red` with the failing stages and tests; a failure at a later tip, and the first green, are comments on that ticket. Each tip is told once, and a report that does not land is tried again every cycle (`board-undelivered` in `state/events.jsonl`). It writes with the host-app lane's board folder, token wrapper and actor (`~/c11-host-tests`), so that lane has to be installed.
+
+Normal main advances leave the current build running. There is no per-push queue: after completion the next admission reads the newest main tip, so intermediate pending pushes are replaced. Completed tips are remembered locally. Failed tips wait for a new tip or `--force`. An interrupted tip stays eligible. The hard attempt limit is 30 minutes including preparation; deadline expiry is a capacity/infrastructure deferral, never a product failure.
 
 ## Manual dry run
 
-Copy these files into an isolated scratch `bin` directory on the build host: `c11-main-backstop.py`, `c11-pr-swift-poller.py`, `host_test_quarantine.py`. Run:
+Copy these files into an isolated scratch `bin` directory on the build host: `c11-main-backstop.py`, `c11-pr-swift-poller.py`, `host_test_quarantine.py`, `atlas_build_slots.py`. Run:
 
 ```bash
 /usr/bin/python3 ~/c11-466-scratch/bin/c11-main-backstop.py once --root ~/c11-466-scratch --force
 ```
 
-This executes the real fixed gate but posts **no status**. Exit 0 means success or unchanged; 75 means capacity deferral; 1 means failure/error. Repeat once to measure the warm cache. The installed slot runner is read-only. Dry runs use their own checkout, result directories and dependency-keyed DerivedData. They do not borrow the poller's cache. `state/events.jsonl` includes local timestamps, source SHA, load average, each stage duration and xcresult counts; each `state/results/<attempt>/` retains logs and result bundles. A sandbox guest makes the manual run defer too.
+This executes the real fixed gate but posts **no status**. Exit 0 means success or unchanged; 75 means capacity deferral; 1 means failure/error. Repeat once to measure the warm cache. Nothing reaches the board either. Dry runs use their own checkout, result directories and dependency-keyed DerivedData. They do not borrow the poller's cache. `state/events.jsonl` includes local timestamps, source SHA, load average, each stage duration and xcresult counts; each `state/results/<attempt>/` retains logs and result bundles. A sandbox guest makes the manual run defer too.
 
 ## Install and update (after GO-INSTALL)
 
@@ -60,7 +60,7 @@ python3 ~/c11-main-backstop/bin/c11-main-backstop-service.py stop
 python3 ~/c11-main-backstop/bin/c11-main-backstop-service.py teardown
 ```
 
-Health prints the exact service, installed manifest, last completed result and active process record. `stop` retains caches and evidence. `teardown` first stops and verifies recovery, then removes only this service's plist and `~/c11-main-backstop`. It never bootouts the PR poller, removes its files, changes shared slots, or deletes the gh login. Keep evidence externally before teardown. Cache/result retention is operator-managed; stop before pruning this root.
+Health prints the exact service, installed manifest, last completed result and active process record. `stop` retains caches and evidence. `teardown` first stops and verifies recovery, then removes only this service's plist and `~/c11-main-backstop`. It never touches the PR poller, the shared slots or the gh login. Keep evidence externally before teardown. Cache/result retention is operator-managed; stop before pruning this root.
 
 ## Acceptance
 

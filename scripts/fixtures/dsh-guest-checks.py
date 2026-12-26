@@ -575,7 +575,9 @@ def typed_by_hand():
         return found
 
     for off in (False, True):
-        expect("no page is open yet", not pages())
+        for left in pages():  # by a try that failed
+            close(left)
+        wait("no page to be open yet", lambda: not pages(), 10)
         panel = shell(("C11_DSH_CONSOLE_DISABLED=1 " if off else "") + "dsh web")
         focus(panel)
         pid = wait("dsh", lambda: dsh_process(panel)[0], 20)

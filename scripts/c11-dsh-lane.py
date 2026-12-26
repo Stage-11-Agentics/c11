@@ -39,7 +39,6 @@ LABEL = "com.stage11.c11-dsh-lane"
 RED_TAG = "dsh-lane-red"
 INFRA_TAG = "dsh-lane-infra"
 ACTOR = "agent:c11-dsh-lane"
-MIN_FREE_GIB = 80              # a clone writes about 30, and another lane needs its own room
 KEEP_STAGES = 2                # dsh installs kept on disk, the one under test included
 STAGE_TIMEOUT_S = 900
 GUEST_TIMEOUT_S = 2700         # clone through teardown
@@ -66,7 +65,7 @@ def load_host_lane(worktree: Path):
     ht = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ht)
     ht.BOARD_ACTOR, ht.RED_TAG, ht.INFRA_TAG = ACTOR, RED_TAG, INFRA_TAG
-    ht.MIN_FREE_GIB, ht.GUEST_TIMEOUT_S, ht.RUN_TIMEOUT_S = MIN_FREE_GIB, GUEST_TIMEOUT_S, RUN_TIMEOUT_S
+    ht.GUEST_TIMEOUT_S, ht.RUN_TIMEOUT_S = GUEST_TIMEOUT_S, RUN_TIMEOUT_S
     ht.KEEP_CACHES = 1
     action, text = ht.report_action, ht.report_text
 
@@ -90,16 +89,11 @@ def guest_class(ht):
         def _tart(self, deadline, *args):
             # Guest.boot holds the clone lock here, so nothing else can start a clone after this look.
             if args[0] == "clone":
-                free = ht.free_gib(vm_folder())
-                if free < MIN_FREE_GIB:
+                free = ht.free_gib(ht.vm_folder())
+                if free < ht.guest_floors().START_GIB:
                     raise BlockingIOError(f"only {free:.0f} GiB free")
             super()._tart(deadline, *args)
     return LaneGuest
-
-
-def vm_folder() -> Path:
-    home = Path(os.environ.get("TART_HOME", str(Path.home() / ".tart")))
-    return home if home.exists() else Path.home()
 
 
 # ---------------------------------------------------------------- decisions
@@ -245,6 +239,7 @@ def run_guest(ht, run_id: str, run_dir: Path, products: Path, staged: Path, work
     results = run_dir / "results.jsonl"
     try:
         timing.update(guest.boot(deadline))
+        ht.require_room_to_go_on()
         started = time.monotonic()
         step(guest.push, products, [APP], "c11-dsh-lane/app", excludes=("*.dSYM", "*.xctest"))
         step(guest.push, staged, ["dsh"], "c11-dsh-lane")
@@ -252,6 +247,7 @@ def run_guest(ht, run_id: str, run_dir: Path, products: Path, staged: Path, work
         step(guest.push, fixtures, sorted(p.name for p in fixtures.glob("dsh-*")), "c11-sandbox/agents/dsh")
         step(guest.ssh, fill(GUEST_INSTALL), cap=120)
         timing["copy_seconds"] = round(time.monotonic() - started, 1)
+        ht.require_room_to_go_on()
         started = time.monotonic()
         with (run_dir / "test.log").open("w") as out:
             step(guest.ssh, runtime + fill(GUEST_RUN), stdout=out)
@@ -296,7 +292,7 @@ def take_guest_turn(ht, events: Path):
             reason = "the host-app lane is running"
         else:
             ht.sweep_orphans(events)
-            reason = ht.guest_gate(ht.running_vms(), ht.sandbox_activity_age(), ht.load_average(), ht.free_gib(vm_folder()))
+            reason = ht.guest_gate(ht.running_vms(), ht.sandbox_activity_age(), ht.load_average(), ht.free_gib(ht.vm_folder()))
             if reason is None:
                 return lock, None
         lock.close()
@@ -367,7 +363,7 @@ def run_once(root: Path, state: Path, ref: str, force: bool, dry_run: bool) -> i
             return event(decision, dsh=dsh, tip=tip)
         # Staging and building use the disk and the processor, so they wait for the same room a guest does.
         clear_leftovers(ht, root, events)
-        reason = ht.guest_gate([], None, ht.load_average(), ht.free_gib(vm_folder()))
+        reason = ht.guest_gate([], None, ht.load_average(), ht.free_gib(ht.vm_folder()))
         if reason:
             return event("deferred", dsh=dsh, tip=tip, reason=reason)
         run_dir = root / "results" / run_id

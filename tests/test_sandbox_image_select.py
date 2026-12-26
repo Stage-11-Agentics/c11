@@ -131,6 +131,27 @@ class SandboxImageSelect(unittest.TestCase):
         self.run_up("t4", "--allow-second")  # a c11-style run with no image vars
         self.assertEqual(self.clones(), [[C11_B, "c11-sb-t4"]])
 
+    def up(self, *args):
+        """sandbox-up with exactly these arguments (run_up always names a local app)."""
+        app, self.app = self.app, args[1]
+        try:
+            return self.run_up(args[0], *args[2:])
+        finally:
+            self.app = app
+
+    def test_an_app_already_on_the_host_or_none_at_all(self):
+        self.vms(**{C11_A: "stopped", C11_B: "stopped"})
+        r = self.up("t6", "--host-app", str(self.home / "missing.app"))
+        self.assertIn("not an app bundle on the Tart host", r.stderr)
+        r = self.up("t7", "--no-app", "--agents", "claude")
+        self.assertIn("--agents needs an app", r.stderr)
+        r = self.up("t8", "--no-app", str(self.app))
+        self.assertIn("unexpected argument", r.stderr)
+        self.assertEqual(self.clones(), [])
+        self.up("t9", "--no-app")
+        self.up("t10", "--host-app", str(self.app))
+        self.assertEqual(self.clones(), [[C11_A, "c11-sb-t9"], [C11_A, "c11-sb-t10"]])
+
     def test_missing_image_fails_before_any_clone(self):
         self.vms(**{C11_A: "stopped", C11_B: "stopped", H_B: "stopped"})
         r = self.run_up("t5", images=True)

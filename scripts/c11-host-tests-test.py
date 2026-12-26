@@ -128,6 +128,27 @@ class GuestGate(unittest.TestCase):
         self.assertIsNotNone(lane.guest_gate([], None, 41.0, 100))
         self.assertIsNotNone(lane.guest_gate([], None, 1.0, 20))
 
+    def test_a_guest_starts_at_50_gib_free_and_not_under(self):
+        self.assertEqual(lane.guest_gate([], None, 1.0, 49), "only 49 GiB free")
+        self.assertIsNone(lane.guest_gate([], None, 1.0, 50))
+
+    def test_the_shell_gets_the_same_floors(self):
+        import subprocess
+
+        def cli(*args):
+            done = subprocess.run([sys.executable, str(HERE / "guest_floors.py"), *args], capture_output=True, text=True)
+            return done.returncode, done.stdout.strip(), "usage:" in done.stderr
+
+        self.assertEqual(cli("start"), (0, "50", False))
+        self.assertEqual(cli("go-on"), (0, "40", False))
+        self.assertEqual(cli("second"), (0, "60", False))
+        self.assertEqual(cli("stop"), (2, "", True))
+        self.assertEqual(cli(), (2, "", True))
+
+    def test_a_checkout_without_the_floors_is_an_error_and_not_a_guess(self):
+        with self.assertRaisesRegex(RuntimeError, "guest_floors.py is missing"):
+            lane.guest_floors(T / "no-such-scripts")
+
 
 class ReportAction(unittest.TestCase):
     red = [{"short_id": "C11H-500", "status": "backlog"}]
@@ -476,6 +497,7 @@ class GuestDeadline(unittest.TestCase):
             saved[name] = getattr(lane.Guest, name)
             setattr(lane.Guest, name, fn)
         saved_timeout, lane.GUEST_TIMEOUT_S = lane.GUEST_TIMEOUT_S, 2
+        saved_free, lane.free_gib = lane.free_gib, lambda _path: 200.0
         products = T / "products"
         (products / "Debug").mkdir(parents=True, exist_ok=True)
         try:
@@ -485,9 +507,39 @@ class GuestDeadline(unittest.TestCase):
         finally:
             for name, fn in saved.items():
                 setattr(lane.Guest, name, fn)
-            lane.GUEST_TIMEOUT_S = saved_timeout
+            lane.GUEST_TIMEOUT_S, lane.free_gib = saved_timeout, saved_free
         self.assertFalse(any("test-without-building" in s for s in scripts))
         self.assertFalse(any(p.name.endswith(".json") for p in lane.claims_dir().glob("c11-ht-20261115t030000*")))
+
+
+class GoOn(unittest.TestCase):
+    def test_under_40_gib_with_the_guest_up_defers_and_takes_the_guest_down(self):
+        root, worktree = T / "go-on", HERE.parent
+        (root / "products" / "Debug").mkdir(parents=True)
+        state, calls = fake_tart({})
+        copies = []
+
+        def boot(guest, deadline):
+            claim(guest.vm, root, os.getpid())
+            state.write_text(json.dumps({guest.vm: "running"}))
+            return {"boot_seconds": 0}
+
+        free = [200.0, 200.0, 39.0]  # at the start, before the guest, with the guest up
+        build = {"ok": True, "products": str(root / "products")}
+        with patch.multiple(lane, prepare_worktree=lambda *_: (worktree, A), prune=lambda _: None,
+                            link_ghosttykit=lambda _: None, quarantine_skips=lambda _: [],
+                            build_for_testing=lambda *_: build, sandbox_activity_age=lambda: None,
+                            load_average=lambda: 1.0, free_gib=lambda _: free.pop(0)), \
+                patch.multiple(lane.Guest, boot=boot, push=lambda *a, **k: copies.append(a),
+                               ssh=lambda *a, **k: copies.append(a)):
+            self.assertEqual(lane.run(root, "main", False, False), 0)
+        event = lane.read_jsonl(root / "state" / "events.jsonl")[-1]
+        self.assertEqual((event["event"], event["reason"]),
+                         ("deferred", "only 39 GiB free with the guest up, under 40"))
+        self.assertEqual(copies, [])
+        self.assertEqual(json.loads(state.read_text()), {})
+        self.assertEqual(lane.read_claims(), [])
+        self.assertEqual(lane.read_jsonl(root / "records" / "runs.jsonl"), [])  # the next wake tries this tip again
 
 
 class Yield(unittest.TestCase):

@@ -268,15 +268,29 @@ class Lane(Base):
         self.assertIn("another run holds the lock", said.getvalue())
 
     def test_low_disk_defers_before_staging_and_again_at_the_clone(self):
-        self.free = [79.0]
+        self.free = [49.0]
         self.assertEqual(self.run_lane(), 0)
-        self.assertEqual(self.events()[-1]["reason"], "only 79 GiB free")
+        self.assertEqual(self.events()[-1]["reason"], "only 49 GiB free")
         self.assertFalse((self.t / "npm.log").exists())
-        self.free = [200.0, 200.0, 79.0]  # at the start, at its turn, under the clone lock
+        self.free = [200.0, 200.0, 49.0]  # at the start, at its turn, under the clone lock
         self.assertEqual(self.run_lane(), 0)
-        self.assertEqual((self.events()[-1]["reason"], self.events()[-1]["after"]), ("only 79 GiB free", "build"))
+        self.assertEqual((self.events()[-1]["reason"], self.events()[-1]["after"]), ("only 49 GiB free", "build"))
         self.assertEqual(self.tart("clone") + self.rows(), [])
         self.assert_no_guest_left()
+
+    def test_under_40_gib_with_the_guest_up_defers_and_takes_it_down(self):
+        for free, copied in (([200.0, 200.0, 50.0, 39.0], False), ([200.0, 200.0, 50.0, 40.0, 39.0], True)):
+            self.calls.write_text("")
+            self.free = free  # start, turn, clone, before the copy, before the checks
+            self.assertEqual(self.run_lane(), 0, self.out.getvalue())
+            last = self.events()[-1]
+            self.assertEqual((last["event"], last["reason"]),
+                             ("deferred", "only 39 GiB free with the guest up, under 40"))
+            self.assertEqual(len(self.tart("clone")), 1)
+            self.assertEqual((self.guest / "home/c11-dsh-lane/dsh").exists(), copied)
+            self.assertNotIn("dsh-guest-checks.py", self.calls.read_text())
+            self.assertEqual(self.rows(), [])
+            self.assert_no_guest_left()
 
     def test_a_killed_runs_guest_goes_even_when_the_disk_is_low(self):
         vm = "c11-ht-dsh-gone"
@@ -284,9 +298,9 @@ class Lane(Base):
         owned = self.t / "sandbox/host-tests/owned"
         owned.mkdir(parents=True)
         (owned / f"{vm}.json").write_text(json.dumps({"vm": vm, "root": str(self.root), "pid": 2 ** 22 + 1, "lane": "gone"}))
-        self.free = [79.0]
+        self.free = [49.0]
         self.assertEqual(self.run_lane(), 0)
-        self.assertEqual(self.events()[-1]["reason"], "only 79 GiB free")
+        self.assertEqual(self.events()[-1]["reason"], "only 49 GiB free")
         self.assert_no_guest_left()
 
     def test_a_stop_while_staging_ends_npm_and_leaves_no_stage(self):

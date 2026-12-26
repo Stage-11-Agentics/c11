@@ -125,7 +125,7 @@ Window-id screenshots stay the right tool for "look without touching." They do n
 
 Phase 1 recommended keeping the guest on the laptop. Phase 2 moved it to the build host: the cursor that must stay put is still the laptop's, and a guest on another machine protects it the same way, without putting VM CPU on the laptop. The build host is one Apple-silicon Mac, so it has the same two-guest cap. The scripts ssh to `C11_SANDBOX_HOST` (environment or `~/.config/c11/dev-hosts`; no default). Set `C11_SANDBOX_HOST=local` to run Tart on the machine where the script is invoked.
 
-The app source is pluggable. Today it is `local-app`: a `.app` on the machine running the script, copied to the build host, then into the guest. `--app-source atlas-build` is the later source, a branch built on the build host. It is not implemented. `sandbox-up` does not install Xcode and does not wait for it. Both sources have to leave one `.app` in `~/.c11-sandbox/apps/<run-id>/` on the Tart host. The boot path only reads that directory. Long image pulls run detached on the build host. Do not reboot the build host to clear a stuck VM slot; that takes the always-on services down with it. Scanner VMs already on the machine (`scanner-base`, `scanner-golden`) are left alone.
+The app source is pluggable. Today it is `local-app`: a `.app` on the machine running the script, copied to the build host, then into the guest. `--app-source atlas-build` is the later source, a branch built on the build host. It is not implemented. `sandbox-up` does not install Xcode and does not wait for it. Every source with an app has to leave one `.app` in `~/.c11-sandbox/apps/<run-id>/` on the Tart host. The boot path only reads that directory. Long image pulls run detached on the build host. Do not reboot the build host to clear a stuck VM slot; that takes the always-on services down with it. Scanner VMs already on the machine (`scanner-base`, `scanner-golden`) are left alone.
 
 ## Scripts
 
@@ -133,7 +133,7 @@ The scripts run on the laptop (or wherever you invoke them) and talk to the Tart
 
 `scripts/sandbox-up.sh <run-id> <path-to-tagged.app> [--allow-second]`
 
-`--app-source` (or `C11_SANDBOX_APP_SOURCE`) selects the source. `local-app` is the default and takes the path above. `atlas-build` exits before SSH. The run metadata records `APP_SOURCE`.
+`--app-source` (or `C11_SANDBOX_APP_SOURCE`) selects the source. `local-app` is the default and takes the path above. `--host-app <path>` copies a `.app` that is already on the Tart host, such as a staged release, and sends nothing from this machine. `--no-app` brings the guest up bare, with no c11 state in it, for a run that installs c11 itself (`scripts/release-check.py`). `atlas-build` exits before SSH. The run metadata records `APP_SOURCE`.
 
 - Take a mkdir lock at `~/.c11-sandbox/clone.lock` around the running-guest count and the clone. A dead owner's lock is replaced. An empty pid file is still being written, so a waiter retries instead of taking the lock. The lock is released once `tart list` shows the new guest as not stopped, so the SSH session is not held for the rest of boot.
 - Refuse if any guest is already running, unless `--allow-second` is passed, and refuse always if two are already not stopped. A suspended guest counts, because it can still hold a macOS VM slot.

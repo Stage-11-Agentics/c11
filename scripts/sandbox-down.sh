@@ -41,12 +41,13 @@ tart="\$(tart_bin)" || die "tart is not installed on this host"
 state="\$(vm_field "\$vm" || true)"
 if [[ -n "\$state" ]]; then
   if [[ "\$state" == running ]]; then
-    "\$tart" stop "\$vm"
+    # The clone is deleted next, so its macOS gets a second to stop, not tart's default thirty.
+    "\$tart" stop "\$vm" --timeout 1
     deadline=\$((SECONDS + 120))
     while (( SECONDS < deadline )); do
       state="\$(vm_field "\$vm" || true)"
       [[ "\$state" != running ]] && break
-      sleep 2
+      sleep 0.5
     done
     state="\$(vm_field "\$vm" || true)"
     if [[ "\$state" == running ]]; then

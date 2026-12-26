@@ -114,6 +114,10 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
     /// joins or recovers this shard's core again.
     private var stoppedForQuit = false
     private var activeCreations: Set<UUID> = []
+    /// C11-779: the app is quitting: no creation starts being sent from now on.
+    private var holdsCreationsForQuit = false
+    /// C11-779: creations claimed and not yet answered, by creation id.
+    private var creationsBeingSent: Set<UUID> = []
     /// C11H-313: each panel's latest creation task; the next one for the panel waits for it.
     private var panelCreations: [UUID: Task<HCCreateResult, Never>] = [:]
     /// C11H-206: how long create lets a catching-up inventory settle before it decides.
@@ -602,7 +606,21 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
                                     program: request.argv.first.map { ($0 as NSString).lastPathComponent }, code: code))
     }
 
-    private func declined(_ request: HCCreateRequest) -> Bool { creationSettlements.isDeclined(request.creationID) }
+    private func declined(_ request: HCCreateRequest) -> Bool {
+        holdsCreationsForQuit || creationSettlements.isDeclined(request.creationID)
+    }
+
+    /// C11-779: the app is about to exit. A creation is marked sent on disk just
+    /// before it is sent; an exit in between leaves a panel no later launch can
+    /// settle, since hc may still be making its terminal. So nothing new is
+    /// claimed, and one already claimed runs to its answer. One not yet claimed
+    /// declines, and the next launch starts it. The caller bounds the wait.
+    func finishSendingCreationsForQuit() async {
+        holdsCreationsForQuit = true
+        while !creationsBeingSent.isEmpty, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
 
     private func runCreation(_ request: HCCreateRequest) async -> (HCCreateResult, claimed: Bool) {
         // C11H-313: a creation whose panel already closed never starts.
@@ -622,6 +640,7 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
         defer {
             activeCreations.remove(request.identity.panelID)
             creatingPlacements.removeValue(forKey: request.identity.panelID)
+            creationsBeingSent.remove(request.creationID)
         }
         var claimed = false
         var dispatched = false
@@ -691,6 +710,9 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
             if let machine = request.machine, holdsCreations(on: machine) {
                 return (.rejectedBeforeTransmission(.pinMismatch), claimed)
             }
+            // C11-779: no suspension between this look and the claim, so a quit either stops it here or waits for it.
+            if holdsCreationsForQuit { return (.rejectedBeforeTransmission(.cancelled), claimed) }
+            creationsBeingSent.insert(request.creationID)
             _ = try await intents.claim(request, coreID: connected.verified.identity.coreID,
                                          process: connected.verified.identity.process)
             claimed = true
@@ -727,9 +749,9 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
     /// C11H-313: the pool stopped this creation before any shard's `create`.
     /// It waits for the panel's creation under way here, if any, then is
     /// recorded like any creation that never reached its claim.
-    func recordNeverRun(_ request: HCCreateRequest) async {
+    func recordNeverRun(_ request: HCCreateRequest, unanswered: Bool) async {
         if let ahead = panelCreations[request.identity.panelID] { _ = await ahead.value }
-        await writeNeverRun(request)
+        await writeNeverRun(request, unanswered: unanswered)
     }
 
     /// C11H-313: a creation that left `create` before its claim never ran.
@@ -737,9 +759,13 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
     /// hc event will. Never while another creation of the panel is under way
     /// here: that one may still run, and the record would speak for the panel.
     /// A store that cannot take it leaves the close pending.
-    private func writeNeverRun(_ request: HCCreateRequest) async {
+    private func writeNeverRun(_ request: HCCreateRequest, unanswered: Bool = false) async {
         let core = (runtime ?? lastVerifiedRuntime)?.verified.identity
         let panel = request.identity.panelID.uuidString, creation = request.creationID.uuidString
+        // C11-779: a creation only the quit stopped leaves the store as it is: a record would stand in for the
+        // end of the terminal a replacement replaces, and lose its resume. The next launch settles it. One whose
+        // panel was closed is recorded: that panel is not saved, and its close waits on this.
+        if holdsCreationsForQuit, !creationSettlements.isDeclined(request.creationID) { return }
         guard !activeCreations.contains(request.identity.panelID) else {
             Self.logger.info("hc_creation_never_run_deferred panel=\(panel, privacy: .public) creation=\(creation, privacy: .public)")
             return
@@ -750,7 +776,7 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
                 // never for an ended intent).
                 if try await intents.recordNeverRun(request, coreID: core?.coreID ?? "",
                         process: core?.process ?? HCProcessIdentity(pid: 0, startTimeMicroseconds: 0),
-                        revision: lastSnapshot.revision) {
+                        revision: lastSnapshot.revision, unanswered: unanswered) {
                     initialInputs.removeValue(forKey: request.creationID)
                     Self.logger.info("hc_creation_never_run panel=\(panel, privacy: .public) creation=\(creation, privacy: .public)")
                     creationSettlements.publish(panelID: request.identity.panelID)

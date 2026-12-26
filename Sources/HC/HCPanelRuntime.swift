@@ -44,6 +44,13 @@ final class HCPanelRestoreState: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [UUID: Entry] = [:]
     private var owners: [UUID: UUID] = [:]
+    /// C11-779: creations a saved session named, so an earlier run of the app
+    /// began them. Nothing in this run is still about to claim one.
+    private var inheritedCreations: Set<UUID> = []
+
+    func isInherited(creation: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return inheritedCreations.contains(creation)
+    }
 
     func claim(panelID: UUID, owner: UUID) {
         lock.lock(); owners[panelID] = owner; lock.unlock()
@@ -69,6 +76,7 @@ final class HCPanelRestoreState: @unchecked Sendable {
             }
         }
         lock.lock()
+        if let creation = restored.creationID { inheritedCreations.insert(creation) }
         owners.removeValue(forKey: identity.panelID)
         entries[identity.panelID] = Entry(identity: restored, lifecycle: .unresolved(restored, .inventoryPending),
                                           creation: creation, migrationEnd: migrationEnd)

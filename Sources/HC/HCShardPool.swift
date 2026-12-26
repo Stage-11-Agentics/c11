@@ -50,13 +50,18 @@ protocol HCShardSession: HCSession, HCInventorySource {
     /// C11H-267: stop this shard's own core as the app quits.
     func stopForQuit(deadlineUptimeNanoseconds: UInt64) async -> HCQuitStopOutcome
     /// C11H-313: record in this shard's store that a creation the pool
-    /// stopped before any shard's `create` never ran.
-    func recordNeverRun(_ request: HCCreateRequest) async
+    /// stopped before any shard's `create` never ran. C11-779: `unanswered`
+    /// also for one marked sent that hc never answered, once waited out.
+    func recordNeverRun(_ request: HCCreateRequest, unanswered: Bool) async
+    /// C11-779: start sending no more creations, and return once those being sent have their answer.
+    func finishSendingCreationsForQuit() async
 }
 
 extension HCShardSession {
     func stopForQuit(deadlineUptimeNanoseconds: UInt64) async -> HCQuitStopOutcome { .notRunning }
-    func recordNeverRun(_ request: HCCreateRequest) async {}
+    func recordNeverRun(_ request: HCCreateRequest, unanswered: Bool) async {}
+    func recordNeverRun(_ request: HCCreateRequest) async { await recordNeverRun(request, unanswered: false) }
+    func finishSendingCreationsForQuit() async {}
 }
 
 /// What stopping one shard's core at quit came to (C11H-267).
@@ -326,6 +331,13 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
             return outcomes
         }
     }
+
+    /// C11-779: every shard at once, as the app quits; the caller bounds it.
+    func finishSendingCreationsForQuit() async {
+        await withTaskGroup(of: Void.self) { group in
+            for shard in shards { group.addTask { await shard.session.finishSendingCreationsForQuit() } }
+        }
+    }
     let placement: HCShardPlacement
     private let byIndex: [Int: HCShard]
     private let feed = HCSessionFeed()
@@ -359,9 +371,13 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
 
     /// False while shards are off (C11H-91): no workspace is placed on a pool shard.
     let placementEnabled: Bool
+    /// C11-779: whether an earlier run of the app began this creation (`HCPanelRestoreState`).
+    private let inheritedCreation: @Sendable (UUID) -> Bool
 
-    init(shards: [HCShard], placement: HCShardPlacement = .shared, placementEnabled: Bool = true) {
+    init(shards: [HCShard], placement: HCShardPlacement = .shared, placementEnabled: Bool = true,
+         inheritedCreation: @escaping @Sendable (UUID) -> Bool = { HCPanelRestoreState.shared.isInherited(creation: $0) }) {
         self.placementEnabled = placementEnabled
+        self.inheritedCreation = inheritedCreation
         self.shards = shards.sorted { $0.index < $1.index }
         self.placement = placement
         byIndex = Dictionary(shards.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
@@ -729,6 +745,10 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
             result = await shard.session.resolve(HCPanelIdentity(panelID: panel, persistence: identity.persistence,
                 creationID: identity.creationID, origin: identity.origin))
         }
+        if case .unresolved(_, let reason) = result, reason == .creationPending || reason == .creationUncertain,
+           let settled = await settleUnansweredCreation(identity, in: shard, waitedOut: reason == .creationUncertain) {
+            result = settled
+        }
         switch result {
         case .live(let record):
             placement.setHome(index, panel: panel)
@@ -754,6 +774,50 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
         }
         fanout.placementChanged(panelID: panel)
         return result
+    }
+
+    /// C11-779: c11 quit between naming a panel's creation and sending it. The
+    /// saved panel carries a creationID hc was never sent, so no terminal will
+    /// ever answer to it, and waiting for one kept the panel Reconnecting at
+    /// every launch. A run is sent only after its claim is on disk as
+    /// transmitted, so with every shard's store read, a creation with no claim
+    /// (or one never marked transmitted) never ran. It is recorded so, and the
+    /// panel then starts a fresh terminal like any other ended one.
+    ///
+    /// Only an earlier run's creation: this run names a creation a moment before
+    /// it claims it. The record is one store transaction that refuses a sent
+    /// creation and spends the id, so an app still quitting can no longer send
+    /// it. A terminal hc lists for the creation, or a machine whose line is down
+    /// and so cannot list one, leaves the panel waiting. Nil: nothing settled.
+    ///
+    /// A creation marked sent may have died with the app before hc read it (a
+    /// crash; a quit waits for it, `finishSendingCreationsForQuit`). It is given
+    /// `creationResolutionSeconds` (30) from this run's first look, three times
+    /// the `spawnMilliseconds` (10 s) after which hc itself gives up on a spawn
+    /// (`waitedOut`). Then a ready listing without it settles it too, on this Mac
+    /// only: another machine's hc runs its own clock.
+    private func settleUnansweredCreation(_ identity: HCPanelIdentity, in shard: HCShard, waitedOut: Bool) async -> HCLifecycle? {
+        guard identity.origin == .restored, identity.key == nil, let creation = identity.creationID,
+              inheritedCreation(creation), readEveryStore(for: identity.panelID) else { return nil }
+        // The event-fed listing, never a refresh: that publishes a revision, which asks this again, without end.
+        let snapshot = await shard.session.snapshot()
+        guard case .ready = snapshot.readiness, !snapshot.records.values.contains(where: {
+            $0.labels["c11.creation"]?.lowercased() == creation.uuidString.lowercased()
+        }) else { return nil }
+        var machine: String?
+        if case .machine(let name)? = HCPanelPlacements.shared.placement(for: identity.panelID) {
+            guard snapshot.machines[name] == .connected else { return nil }
+            machine = name
+        }
+        await shard.session.recordNeverRun(HCCreateRequest(identity: identity, creationID: creation, argv: [], machine: machine),
+                                           unanswered: waitedOut && machine == nil)
+        return await shard.session.resolve(identity)
+    }
+
+    /// Every shard's store answered this panel's lookup (`reconcile`).
+    private func readEveryStore(for panel: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return reconciled.contains(panel)
     }
 
     func createRouted(_ request: HCCreateRequest) async -> HCCreateResult {

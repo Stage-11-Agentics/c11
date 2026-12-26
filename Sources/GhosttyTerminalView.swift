@@ -3284,6 +3284,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
                         self.hcHeadlessGraceTask = nil
                         runtime.recordAttachmentProgress(phase: "headless", outcome: "live", started: started)
                         self.startHCHeadlessNow()
+                    case .ended(let proof) where proof.kind == .createRejected && proof.key == nil && runtime.identity.key == nil:
+                        // C11-779: this panel's terminal never ran (c11 quit before asking hc for it), so there
+                        // is no end to show or resume: a hidden panel gets its first terminal like a new one.
+                        // Stays subscribed: an inventory that blinks during the grace drops that start, and the
+                        // next answer asks again. A panel with a key had a terminal, whose end is handled below.
+                        self.startNeverRunHCHeadlessAfterGrace()
                     case .ended:
                         self.hcHeadlessRestoreObservation = nil
                         self.hcHeadlessGraceTask?.cancel()
@@ -3304,6 +3310,15 @@ final class TerminalSurface: Identifiable, ObservableObject {
                 if live == nil {
                     runtime.recordAttachmentProgress(phase: "headless", outcome: "waiting", started: started)
                 }
+                // C11-779: a creation hc never answered is settled once waited out, but only when asked, and a quiet
+                // inventory never asks for a hidden panel again. Ask a few times, then leave it to the next event.
+                for _ in 0..<HCHeadless.unansweredRechecks {
+                    guard case .unresolved = runtime.lifecycle, runtime.identity.key == nil,
+                          runtime.identity.creationID != nil else { return }
+                    try? await Task.sleep(nanoseconds: HCHeadless.unansweredRecheckNanoseconds)
+                    guard self.hcSession === runtime, self.portalLifecycleState == .live else { return }
+                    runtime.beginHiddenResolution()
+                }
             }
         case .afterGrace:
             guard hcHeadlessGraceTask == nil else { return }
@@ -3313,6 +3328,31 @@ final class TerminalSurface: Identifiable, ObservableObject {
                 self.hcHeadlessGraceTask = nil
                 self.startHCHeadlessNow()
             }
+        }
+    }
+
+    @MainActor private var hcNeverRunStartPending = false
+    /// The operator ended this panel (End All, End Session): it starts again only on their word.
+    @MainActor var hcEndedOnPurpose = false
+
+    /// The start checks for itself that the panel is still open, ended and without a surface or attachment.
+    /// A panel ended on purpose during the grace, or carried through the 2.0 migration (its earlier terminal's
+    /// end is recorded beside its identity), is not started here.
+    @MainActor
+    private func startNeverRunHCHeadlessAfterGrace() {
+        guard !hcNeverRunStartPending else { return }
+        hcNeverRunStartPending = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: HCHeadless.graceNanoseconds)
+            guard let self else { return }
+            self.hcNeverRunStartPending = false
+            // A shown panel's own start replaces it as it resolves; one under way is left alone.
+            guard !self.hcEndedOnPurpose, let runtime = self.hcSession, !runtime.isStartingAttachment,
+                  case .ended = runtime.lifecycle,
+                  HCPanelRestoreState.shared.entry(for: self.id)?.migrationEnd == nil else { return }
+            guard self.surface != nil else { return self.startHCHeadlessNow(replacingEnded: true) }
+            // It settled only after that start gave up (a slow inventory, or a creation waited out).
+            try? await self.replaceEndedHCWithShell(evenWhenHidden: true)
         }
     }
 

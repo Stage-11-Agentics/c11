@@ -16,6 +16,9 @@ enum HCHeadless {
     /// How long before a pending restored panel reports its wait. It keeps
     /// observing liveness after this diagnostic budget expires.
     nonisolated(unsafe) static var restoredLiveWaitSeconds: TimeInterval = HCLimits.creationResolutionSeconds
+    /// C11-779: how often, and how far apart, a hidden panel's unanswered creation is asked about after that wait.
+    static let unansweredRechecks = 3
+    nonisolated(unsafe) static var unansweredRecheckNanoseconds: UInt64 = 5_000_000_000
 
     /// The bytes a named key (`send-key`) types into a terminal that has no surface to encode it. Normal
     /// (not application-cursor) sequences; the vocabulary is `TerminalController.namedKeyEvent`'s. Nil for an

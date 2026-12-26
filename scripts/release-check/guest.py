@@ -208,16 +208,23 @@ def allow_capture():
     first capture, and the question takes the focus from whatever is up. Ask for it at the start, while
     nothing else needs the screen, and answer it; need_capture() then holds the first click for it."""
     shot("0-desktop")
-    end = time.time() + 60
-    while time.time() < end:
+
+    def allow():
         for pid, _, command in processes():
             if "UserNotificationCenter.app" in command:
-                row = next((r for r in dump(pid) if r.get("role") == "AXButton" and r.get("title") == "Allow"), None)
-                if row:
-                    click(row)
-                    CAPTURE.set()
-                    return
-        time.sleep(0.5)
+                return next((r for r in dump(pid) if r.get("role") == "AXButton" and r.get("title") == "Allow"), None)
+    end, last, clicked = time.time() + 60, None, False
+    while time.time() < end:
+        row = allow()
+        if clicked and not row:
+            CAPTURE.set()
+            return
+        # The question slides in, and the button under Allow opens System Settings: click only once it is still.
+        if row and row == last:
+            click(row)
+            clicked = True
+        last = row
+        time.sleep(0.4)
 
 
 def need_capture():

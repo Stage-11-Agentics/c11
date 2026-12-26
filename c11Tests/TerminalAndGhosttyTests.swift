@@ -3973,8 +3973,8 @@ final class TerminalSurfaceColdLifecycleTests: XCTestCase {
         await nextMainTurn()
         XCTAssertNotNil(surface.surface, "Native creation follows the start request")
         // The command starts once hc has started its terminal, which took over 3 s at a load of 30 (C11-759).
-        // Its absence is named here: a bare `try` on the missing file reported SwiftUI's last internal
-        // error (`InvalidTransition`, idle to failed(deinit)) instead of the timeout.
+        // Its absence is named here: when this wait ran out, the bare `try` on the missing file was reported
+        // as `InvalidTransition`, a type c11 does not have, which reads like a surface lifecycle bug.
         let deadline = Date().addingTimeInterval(40)
         var written: String?
         while written == nil, Date() < deadline {

@@ -70,8 +70,7 @@ enum JournalAdapter: String, Codable, Sendable {
         case .c11: return ["control"]
         // C11H-123: an operator's or the doorbell's Return can start a turn
         // for an agent that has no turn-start signal of its own (a Codex on
-        // another machine). It never ends one, but for the Claude turn an
-        // Esc took back (`ClaudeEscapedPrompt`).
+        // another machine); it never ends one.
         case .keypress: return ["submit"]
         default: return []
         }

@@ -992,28 +992,6 @@ extension CMUXCLI {
         deliverMailboxHookDrain(drain, client: client)
     }
 
-    /// `claude-hook tool-mail` runs after every tool call, and Claude waits for
-    /// it, so the usual answer (no mail) comes from the caller's own inbox
-    /// folder alone: no socket, no telemetry, no claim. False also when this
-    /// process may not drain at all.
-    static func claudeToolMailWaits(environment env: [String: String]) -> Bool {
-        guard env["C11_MAILBOX_HOOK_DRAIN"] != "0", !ClaudeHookMapping.isRunUnderPanelAgent(environment: env),
-              let panelId = callerPanelEnv(env).flatMap(UUID.init(uuidString:)),
-              let stateURL = try? MailboxLayout.defaultStateURL() else { return false }
-        return MailboxDrain.panelInboxURLs(
-            workspacesRoot: stateURL.appendingPathComponent(MailboxLayout.workspacesDirectoryName, isDirectory: true),
-            preferredWorkspaceId: (env["C11_WORKSPACE_ID"] ?? env["CMUX_WORKSPACE_ID"]).flatMap(UUID.init(uuidString:)),
-            panelId: panelId,
-            scanCache: mailboxScanCache(stateURL: stateURL, panelId: panelId)
-        ).contains { !MailboxDrain.pendingEntries(inbox: $0).isEmpty }
-    }
-
-    private static func mailboxScanCache(stateURL: URL, panelId: UUID) -> URL {
-        stateURL
-            .appendingPathComponent("mailbox-tab-scan", isDirectory: true)
-            .appendingPathComponent(panelId.uuidString.lowercased())
-    }
-
     /// Claims the caller's pending mail for a hook, within the context budget.
     /// Returns nil (and claims nothing) when this event may not drain, the
     /// inbox is empty, or the hook process is too old to finish in time.
@@ -1032,9 +1010,7 @@ extension CMUXCLI {
         client: SocketClient
     ) -> MailboxHookDrain? {
         let env = ProcessInfo.processInfo.environment
-        // C11-774: a `claude -p` the panel's agent runs from its own tools carries
-        // the panel's id. The mail is that agent's, not the run's.
-        guard env["C11_MAILBOX_HOOK_DRAIN"] != "0", !ClaudeHookMapping.isRunUnderPanelAgent(environment: env),
+        guard env["C11_MAILBOX_HOOK_DRAIN"] != "0",
               MailboxHookOutput.shouldDrain(format: format, input: input),
               let panelId = Self.callerPanelEnv(env).flatMap(UUID.init(uuidString:)),
               let stateURL = try? MailboxLayout.defaultStateURL() else {
@@ -1064,7 +1040,9 @@ extension CMUXCLI {
             currentWorkspaceId: currentWorkspaceId,
             scanWhenOwnerUnknown: scanWhenOwnerUnknown,
             panelId: panelId,
-            scanCache: Self.mailboxScanCache(stateURL: stateURL, panelId: panelId)
+            scanCache: stateURL
+                .appendingPathComponent("mailbox-tab-scan", isDirectory: true)
+                .appendingPathComponent(panelId.uuidString.lowercased())
         )
         inboxes.compactMap(MailboxDrain.listingFailure).forEach(Self.noteHookFailure)
         guard !inboxes.isEmpty,
@@ -1094,7 +1072,7 @@ extension CMUXCLI {
         }
         guard !claimed.isEmpty else { return nil }
         let context = MailboxHookOutput.context(messages: claimed.map(\.framing), remaining: remaining)
-        let json = MailboxHookOutput.render(MailboxHookOutput.payload(context: context, format: format, event: input.event))
+        let json = MailboxHookOutput.render(MailboxHookOutput.payload(context: context, format: format))
         guard !json.isEmpty else {
             claimed.compactMap { MailboxDrain.unclaimFailure($0.readURL) }.forEach(Self.noteHookFailure)
             return nil
@@ -1133,12 +1111,12 @@ extension CMUXCLI {
     }
 
     /// The invocations that may claim mailbox mail inside a harness hook:
-    /// `claude-hook stop|tool-mail|prompt-submit` and `mailbox recv --hook-format`.
+    /// `claude-hook stop|prompt-submit` and `mailbox recv --hook-format`.
     static func isMailboxHookDrain(command: String, commandArgs: [String]) -> Bool {
         switch command {
         case "claude-hook":
             let sub = commandArgs.first?.lowercased()
-            return sub == "stop" || sub == "tool-mail" || sub == "prompt-submit"
+            return sub == "stop" || sub == "prompt-submit"
         case "mailbox":
             return commandArgs.first == "recv" && commandArgs.contains("--hook-format")
         default:

@@ -14467,6 +14467,57 @@ private struct WorkspaceRowView: View, Equatable {
         let accessibilityHintText = String(localized: "sidebar.workspace.accessibilityHint", defaultValue: "Activate to focus this workspace. Drag to reorder, or use Move Up and Move Down actions.")
         let moveUpActionText = String(localized: "sidebar.workspace.moveUpAction", defaultValue: "Move Up")
         let moveDownActionText = String(localized: "sidebar.workspace.moveDownAction", defaultValue: "Move Down")
+        rowDragSurface
+        .onTapGesture {
+            // CMUX-10: clicking the workspace row dismisses any persistent
+            // flash inside it (across all panels). The operator clicked,
+            // they're acknowledging — give them the surface clean.
+            workspace.cancelAllPersistentFlashes()
+            WorkspaceHoverCardController.shared.dismiss()
+            updateSelection()
+        }
+        .onHover(perform: handleRowHover)
+        .onDisappear(perform: dismissRowHoverCard)
+        .onChange(of: density) { _, newDensity in
+            if newDensity != .compact { dismissRowHoverCard() }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sidebar.workspace.\(workspace.id.uuidString)")
+        .accessibilityLabel(Text(accessibilityTitle))
+        .accessibilityValue(Text(workspace.mission?.paragraph ?? ""))
+        .accessibilityHint(Text(accessibilityHintText))
+        .accessibilityActions {
+            if density == .compact {
+                Button(String(localized: "sidebar.summaryCard.toggle",
+                              defaultValue: "Show or hide workspace summary")) {
+                    toggleSummaryCard()
+                }
+            }
+        }
+        .accessibilityAction(named: Text(moveUpActionText)) {
+            moveBy(-1)
+        }
+        .accessibilityAction(named: Text(moveDownActionText)) {
+            moveBy(1)
+        }
+        .contextMenu { workspaceContextMenu }
+        .popover(item: $iconPickerRequest, arrowEdge: .trailing) { request in
+            SidebarIconPicker(
+                title: String(localized: "sidebarIcon.picker.workspaceTitle", defaultValue: "Workspace Icon"),
+                current: workspaceIconGlyph,
+                focusTarget: request.focusTarget,
+                onSubmit: { try applyWorkspaceIcon($0, targetIds: request.targetIds) },
+                onDismiss: { iconPickerRequest = nil }
+            )
+        }
+    }
+
+    // The row's modifiers are one chain in three steps, applied in this order: card surface,
+    // drag surface, then `body`. As a single expression they took the compiler 12 s of every
+    // build that touched this file or anything it reads (C11-777). Keep each step short.
+
+    /// The card itself: its size, fill, flash and measured height.
+    private var rowCardSurface: some View {
         densityContents
         .padding(.trailing, beaconTrailingReserve)
         .frame(maxHeight: tiled ? .infinity : nil, alignment: .top)
@@ -14500,6 +14551,11 @@ private struct WorkspaceRowView: View, Equatable {
         }
         .contentShape(Rectangle())
         .opacity((isBeingDragged ? 0.6 : 1) * workspacePulseCardOpacity)
+    }
+
+    /// The card with middle-click, its drop indicators, and drag and drop.
+    private var rowDragSurface: some View {
+        rowCardSurface
         .overlay {
             MiddleClickCapture {
                 #if DEBUG
@@ -14553,48 +14609,6 @@ private struct WorkspaceRowView: View, Equatable {
             dragAutoScrollController: dragAutoScrollController,
             dropIndicator: $dropIndicator
         ))
-        .onTapGesture {
-            // CMUX-10: clicking the workspace row dismisses any persistent
-            // flash inside it (across all panels). The operator clicked,
-            // they're acknowledging — give them the surface clean.
-            workspace.cancelAllPersistentFlashes()
-            WorkspaceHoverCardController.shared.dismiss()
-            updateSelection()
-        }
-        .onHover(perform: handleRowHover)
-        .onDisappear(perform: dismissRowHoverCard)
-        .onChange(of: density) { _, newDensity in
-            if newDensity != .compact { dismissRowHoverCard() }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("sidebar.workspace.\(workspace.id.uuidString)")
-        .accessibilityLabel(Text(accessibilityTitle))
-        .accessibilityValue(Text(workspace.mission?.paragraph ?? ""))
-        .accessibilityHint(Text(accessibilityHintText))
-        .accessibilityActions {
-            if density == .compact {
-                Button(String(localized: "sidebar.summaryCard.toggle",
-                              defaultValue: "Show or hide workspace summary")) {
-                    toggleSummaryCard()
-                }
-            }
-        }
-        .accessibilityAction(named: Text(moveUpActionText)) {
-            moveBy(-1)
-        }
-        .accessibilityAction(named: Text(moveDownActionText)) {
-            moveBy(1)
-        }
-        .contextMenu { workspaceContextMenu }
-        .popover(item: $iconPickerRequest, arrowEdge: .trailing) { request in
-            SidebarIconPicker(
-                title: String(localized: "sidebarIcon.picker.workspaceTitle", defaultValue: "Workspace Icon"),
-                current: workspaceIconGlyph,
-                focusTarget: request.focusTarget,
-                onSubmit: { try applyWorkspaceIcon($0, targetIds: request.targetIds) },
-                onDismiss: { iconPickerRequest = nil }
-            )
-        }
     }
 
     /// The workspace's `icon` metadata (`set-workspace-icon`), as drawn.

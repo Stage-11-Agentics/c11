@@ -35,15 +35,44 @@ The appcast step used to clone Sparkle and xcodebuild its tools on every release
 
 Critical path: 18 min of guest yield plus 9 min of gate, of which 4.5 min was the cold-cache retry.
 
-## PR checks
+## PR gate
 
-| Check | Measured | Owner of the fix |
-|---|---|---|
-| CI (`ci.yml`) | 272 s recent median, 85 s with #807 | C11-538 A |
-| `c11/pr-swift` (the build host, advisory) | 288-364 s; tests 225-269 s, `CLIResolutionSnapshotTests` 192 s; plus guest yields up to 20 min and the cold retry (removed in PR B) | C11-538 B, poller |
-| Drawbridge (dry run) | 210-416 s; its two serial LLM jobs about 150 s | Atin's call |
+The budget is 2 minutes from push to every required check green.
 
-The `test_default_local_lock_remains_single_slot` failure (`2 != 1`, seen on #805 and on the v1.6.0 release PR) was a real build-lock race on Ubuntu 26's uutils `mkdir`, not a flaky test; #807 fixes the lock.
+### Before C11-777 (heads pushed 2026-12-21 to 2026-12-25)
+
+`c11/pr-swift`, on the build host. Queue times come from GitHub's push and status times (36 heads that built), build and test times from the poller's `result` rows (26 green builds), and the phases inside the build from the 12 result bundles still on disk.
+
+| Stage | Median s | p90 s | Worst s | Where it goes |
+|---|---:|---:|---:|---|
+| Push to build start | 32 | 461 | 1262 | 25 s polling, then sandbox guests (feature heads wait up to 10 min for them) and the slot shared with the main backstop |
+| Slot to verdict | 219 | 504 | 739 | the three rows below |
+| Compile | 129 | 277 | 558 | next table |
+| Tests, whole suite, 8 workers | 71 | 141 | 222 | 7,317 cases, 650 s of test time; `C11MigrationTests` is one class of 40 to 128 s and one class never splits across workers |
+| xcodebuild around them | 24 | | 63 | package resolution, launch, writing the bundle |
+| **Push to `c11/pr-swift` green** | **401** | 1386 | 2015 | 0 of 31 heads were inside 120 s; the fastest took 173 |
+
+| Inside the compile | Median s | Worst s | Why |
+|---|---:|---:|---|
+| `Run Script` phase | 68 | 87 | builds the Ghostty CLI helper with zig from nothing every time: the poller's `git clean -ffdx` in `ghostty` deletes zig's cache, and nothing else compiles while it runs |
+| `ContentView.swift` batch | 33 | 61 | one batch of type checking that the rest of the app waits for |
+| SDK stat cache | 2 | 92 | rebuilt on every invocation, slow when the disk is cold |
+
+GitHub's jobs, 25 heads, run time (queue is 6 to 7 s each):
+
+| Job | Median s | Worst s | Done after push, median s |
+|---|---:|---:|---:|
+| `workflow-guard-tests` (required; waits for the four below) | 5 | 8 | 170 |
+| `agent-runtime-tests` | 136 | 146 | 158 |
+| `workflow-guards` | 83 | 97 | 106 |
+| `remote-daemon-tests` | 36 | 49 | 61 |
+| `web-typecheck` | 16 | 27 | 41 |
+| `c11 shareable` | 36 | 43 | 46 |
+| `actionlint` | 12 | 15 | 20 |
+| `scope` | 6 | 11 | 13 |
+| `Mailbox parity` | 9 | 11 | 16 |
+
+`agent-runtime-tests` runs 18 scripts one after another: 86 s of wrapper tests, then 43 s of plugin tests.
 
 ## Plan, ranked by minutes saved per unit of effort
 

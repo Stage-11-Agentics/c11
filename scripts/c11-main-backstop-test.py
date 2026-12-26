@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).with_name("c11-main-backstop.py")
+SCRIPT = Path(__file__).resolve().with_name("c11-main-backstop.py")
 spec = importlib.util.spec_from_file_location("backstop", SCRIPT)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -259,7 +259,8 @@ sys.exit(m.main())
         real_popen = subprocess.Popen
         def popen(argv, **kwargs):
             argv = list(argv)
-            if len(argv) > 2 and argv[1] == str(m.SLOTS) and str(SCRIPT) in argv:
+            if len(argv) > 2 and argv[1] == str(m.SLOTS):
+                # Raises when the script is named another way: the real gate must never start from a test.
                 argv[argv.index(str(SCRIPT))] = str(driver)
             return real_popen(argv, **kwargs)
         stack = contextlib.ExitStack()

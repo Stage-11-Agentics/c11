@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Prove each acceptance guard goes red in disposable copies, then rerun restored green."""
+"""Prove each acceptance guard passes on an unchanged copy and goes red on its mutant."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import subprocess
@@ -39,7 +40,7 @@ POLLER_MUTANTS = (
     ("poller-warm-stale-module", '                    self._wipe_derived(item["deps"])\n                    return self._warmed(item)', '                    return "warm-failed"', "test_a_stale_module_during_a_warm_build_empties_the_cache_and_does_not_loop"),
     ("poller-slot-not-taken", "if exit_code == SLOT_NOT_TAKEN:", "if False:", "test_a_slot_nobody_gave_leaves_the_head_queued_and_unposted"),
     ("poller-public-paths", 'detail = public_text(', "detail = str(", "test_verdicts_become_statuses"),
-    ("poller-reuse-near", "if WHOLE_SUITE_CONTEXT not in states or any(", "if not states or any(", "test_main_backstop_success_reuses_and_other_contexts_or_conflicts_build"),
+    ("poller-reuse-near", "if WHOLE_SUITE_CONTEXT not in states or any(", "if not states or any(", "ReleaseReuseTests.test_main_backstop_success_reuses_and_other_contexts_or_conflicts_build"),
     ("poller-warm-loop", 'tip[0] == self.warmed:', "False:", "test_an_idle_poller_warms_main_once_and_posts_nothing"),
     ("poller-dry-run", "        if self.dry_run:\n            append_event", "        if False:\n            append_event", "test_a_dry_run_posts_no_status_and_leaves_slot_1_alone"),
     ("poller-dry-run-pending", 'if current.get("dry_run") is not False:', "if False:", "test_a_dry_run_child_posts_no_pending"),
@@ -55,7 +56,12 @@ COPIED = ("c11-main-backstop.py", "c11-main-backstop-test.py", "c11-main-backsto
           "c11-pr-swift-poller.py", "c11-pr-swift-poller-test.py", "host_test_quarantine.py", "atlas_build_slots.py")
 
 
-def mutate(output, name, filename, old, new, suite, test):
+BACKSTOP_SUITE, POLLER_SUITE = "c11-main-backstop-test.py", "c11-pr-swift-poller-test.py"
+WORKERS = 8
+
+
+def run_copy(log, suite, test, change=None):
+    """Run one test in a disposable copy of scripts/, with one change or none. Returns its exit code."""
     with tempfile.TemporaryDirectory(prefix="c11-backstop-mutant-") as directory:
         # A scripts/ directory, as in the repo: the poller suite builds from its parent.
         target = Path(directory) / "scripts"
@@ -63,38 +69,53 @@ def mutate(output, name, filename, old, new, suite, test):
         for source in COPIED + ("host-test-quarantine.tsv",):
             shutil.copy2(HERE / source, target / source)
         shutil.copytree(HERE / "launchd", target / "launchd")
-        changed = target / filename
-        text = changed.read_text()
-        if text.count(old) != 1:
-            raise RuntimeError("mutation anchor changed: " + name)
-        changed.write_text(text.replace(old, new))
-        with (output / (name + ".log")).open("w") as log:
-            result = subprocess.run([sys.executable, str(target / suite), test],
-                                    stdout=log, stderr=log, timeout=90)
-        if result.returncode == 0:
-            raise RuntimeError("mutant survived: " + name)
-        print("RED", name, flush=True)
+        if change:
+            filename, old, new = change
+            text = (target / filename).read_text()
+            if text.count(old) != 1:
+                raise RuntimeError("mutation anchor changed: " + log.stem)
+            (target / filename).write_text(text.replace(old, new))
+        with log.open("w") as out:
+            return subprocess.run([sys.executable, str(target / suite), test], stdout=out, stderr=out, timeout=90).returncode
+
+
+def jobs():
+    """(name, file, old, new, suite, test) for every mutant."""
+    def named(test):
+        return test if "." in test else "CacheResultGuestRevokeTests." + test
+    return ([(name, filename, old, new, BACKSTOP_SUITE, "Acceptance." + test) for name, filename, old, new, test in MUTANTS]
+            + [(name, "c11-pr-swift-poller.py", old, new, POLLER_SUITE, named(test)) for name, old, new, test in POLLER_MUTANTS])
 
 
 def main():
     output = Path(sys.argv[1]).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    for name, filename, old, new, test in MUTANTS:
-        mutate(output, name, filename, old, new, "c11-main-backstop-test.py", "Acceptance." + test)
-    for name, old, new, test in POLLER_MUTANTS:
-        mutate(output, name, "c11-pr-swift-poller.py", old, new, "c11-pr-swift-poller-test.py",
-               "CacheResultGuestRevokeTests." + test)
-    with (output / "restored-green.log").open("w") as log:
-        result = subprocess.run([sys.executable, str(HERE / "c11-main-backstop-test.py")],
-                                stdout=log, stderr=log, timeout=90)
-    if result.returncode:
-        raise RuntimeError("restored suite failed")
-    with (output / "restored-poller-green.log").open("w") as log:
-        result = subprocess.run([sys.executable, str(HERE / "c11-pr-swift-poller-test.py"), "CacheResultGuestRevokeTests"],
-                                stdout=log, stderr=log, timeout=90)
-    if result.returncode:
-        raise RuntimeError("restored poller guards failed")
-    print("GREEN restored acceptance", flush=True)
+    todo = jobs()
+    # The control: a guard that is red (or missing) on an unchanged copy proves nothing about a mutant.
+    controls = sorted({job[4:] for job in todo})
+    bad = []
+
+    def control(pair):
+        code = run_copy(output / ("control-%s.log" % pair[1]), *pair)
+        return None if code == 0 else "control is red: %s %s" % pair
+
+    def mutant(job):
+        name, filename, old, new, suite, test = job
+        code = run_copy(output / (name + ".log"), suite, test, (filename, old, new))
+        return "mutant survived: " + name if code == 0 else None
+
+    def guarded(check, item):
+        try:
+            return check(item)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            return "%s: %s" % (item[0] if check is mutant else item[1], str(error)[:200])
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        bad += filter(None, pool.map(lambda item: guarded(control, item), controls))
+        bad += filter(None, pool.map(lambda item: guarded(mutant, item), todo))
+    print("%s controls, %s mutants, %s bad" % (len(controls), len(todo), len(bad)), *bad, sep="\n", flush=True)
+    if bad:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

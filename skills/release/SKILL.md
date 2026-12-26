@@ -13,9 +13,10 @@ moment the release branch is made; published is the moment the GitHub release go
 | Step | Minutes |
 |---|---:|
 | Build, sign, notarize (`release-local.sh --stage`) | 12 |
-| Release check in guests, minimum matrix | 4 |
+| Release check in guests, minimum matrix with a kit of 3 minutes or less | 4 |
 | Tag gate, tag, publish (`release-local.sh --reuse-build`) | 3 |
 
+The full matrix takes about 11 minutes of guests instead of 4, so such a release lands near 27.
 Three things keep it there: everything that does not need the cut is done before it (changelog,
 threat model, own-changes kit, Linux CLI), the stage run and the PR checks run side by side, and the
 release check is started with `--wait-stage` so it begins the moment the staged app exists. Over
@@ -242,7 +243,8 @@ scripts/release-check.py feed --tag vX.Y.Z --out <evidence folder>    # after pu
 - **The kit** is the release seat's: an executable called `<kit> <run id> <results folder>` on your
   machine once a guest has the signed app up, its first terminals made and macOS's screen-capture
   question answered, driving it through `scripts/sandbox-exec.sh`, exit 0
-  for a pass. Write it before the cut, from the changelog. A release with nothing to show says so
+  for a pass. Write it before the cut, from the changelog, and keep it to 3 minutes: it is the longest
+  leg, so its length is the check's length. A release with nothing to show says so
   with `--no-own '<why>'`, which the report prints.
 - **After publishing, one update from the real public feed** (`feed`), and no more.
 - **Guests on the Tart host** (floors in `scripts/guest_floors.py`): the first starts only with no

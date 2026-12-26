@@ -1,8 +1,16 @@
 # Release and PR speed
 
-Budgets (Stage 11 doctrine): push ≤30 s, PR ≤2 min, release ≤15 min from tag to published. This page holds the measured baseline, the plan, and how to re-measure. Re-measure after any change to `release.yml`, the poller, or the build-host admission rules, and add a row.
+Budgets (Stage 11 doctrine): push ≤30 s, PR ≤2 min, release ≤20 min from cut to published and ≤15 min from tag to published. This page holds the measured baseline, the plan, and how to re-measure. Re-measure after any change to `release.yml`, the poller, or the build-host admission rules, and add a row.
 
 PR CI, the hourly backstop and Drawbridge timings are recorded per attempt by `ci-timing.yml` (C11-538). Release timings come from `scripts/release-timing.sh [count]`, which prints one TSV row per `release.yml` run.
+
+## Cut to published
+
+One row per release, newest last. **Cut** is when the release branch is made and **published** when the GitHub release goes public, both local times. The step columns are minutes: **stage** is `release-local.sh --stage` (its build step in brackets), **check** is `scripts/release-check.py run` with the matrix it chose, the legs and the most guests at once (`timings.json`), **publish** is the tag to published. **Lost** is the rest: waits, reruns and hand steps, named. Over 20 minutes, the last column says which step to fix.
+
+| Tag | Cut | Published | Cut to published | Stage (build) | Check: matrix, legs, guests | Publish | Lost |
+|---|---|---|---:|---:|---|---:|---|
+| v2.0.8 | 15:25 | 16:42 | 77 | 12 (10) | 53: full, 8, 1 | 3 | 9: Linux CLI built after the cut |
 
 ## Release, tag to published (`release.yml`, free `macos-15`, one serial job)
 

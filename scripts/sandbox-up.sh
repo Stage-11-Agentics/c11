@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Clone the golden Tart image on the sandbox host, boot it headless, and launch a c11 .app inside it.
 # Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,dsh,pi-live,omp-live,opencode-live]
-#        scripts/sandbox-up.sh <run-id> --app-source <name> [--allow-second] [--agents ...]
+#        scripts/sandbox-up.sh <run-id> --host-app <path on the Tart host> [--allow-second] [--agents ...]
+#        scripts/sandbox-up.sh <run-id> --no-app [--allow-second]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +24,8 @@ fi
 usage() {
   cat <<'EOF'
 Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,dsh,pi-live,omp-live,opencode-live]
-       scripts/sandbox-up.sh <run-id> --app-source <name> [--allow-second] [--agents ...]
+       scripts/sandbox-up.sh <run-id> --host-app <path on the Tart host> [--allow-second] [--agents ...]
+       scripts/sandbox-up.sh <run-id> --no-app [--allow-second]
 
 Clone c11-sandbox-golden on C11_SANDBOX_HOST (from the environment or
 ~/.config/c11/dev-hosts; `local` is this machine), boot that
@@ -50,6 +52,10 @@ fails the whole command and the clone is removed.
 Every source leaves one bundle at ~/.c11-sandbox/apps/<run-id>/ on the Tart
 host. The boot path only reads that directory.
   local-app    A .app path on this machine, copied up. This is the default.
+  host-app     A .app already on the Tart host (--host-app <path>), such as a
+               staged release: copied there, with nothing sent from this machine.
+  none         No app (--no-app): the guest comes up bare, with no c11 state in
+               it, for a run that installs c11 itself. --agents needs an app.
   atlas-build  Reserved for a later branch build on the Tart host.
                Not implemented: exits before SSH, does not install Xcode,
                and does not wait for Xcode.
@@ -96,8 +102,26 @@ stage_local_app() {
   COPYFILE_DISABLE=1 tar -C "$(dirname "$app")" -cf - "$app_base" | sandbox_extract_tar "$rel"
 }
 
+# host-app: copy a bundle that is already on the Tart host into the staging directory.
+stage_host_app() {
+  local app="$1" rel="$2"
+  [[ "$app" == /*.app || "$app" == "~/"*.app ]] || sandbox_die "--host-app takes an absolute (or ~/) path of a .app on the Tart host: $app"
+  refuse_existing_clone "$run_id"
+  sandbox_on_host <<EOF || sandbox_die "could not stage $app on the Tart host"
+set -eu
+$(sandbox_host_prelude)
+src=$(printf '%q' "$app")
+[[ "\$src" != "~/"* ]] || src="\$HOME/\${src#??}"
+[[ -f "\$src/Contents/Info.plist" ]] || die "not an app bundle on the Tart host: \$src"
+rm -rf "\$HOME/${rel}"
+mkdir -p "\$HOME/${rel}"
+/bin/cp -cR "\$src" "\$HOME/${rel}/"
+EOF
+}
+
 run_id=""
 app=""
+host_app=""
 allow_second=0
 app_source="${C11_SANDBOX_APP_SOURCE:-local-app}"
 agents=""
@@ -111,6 +135,13 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --agents=*) agents="${1#--agents=}"; shift ;;
+    --no-app) app_source=none; shift ;;
+    --host-app)
+      [[ $# -ge 2 && -n "$2" ]] || sandbox_die "--host-app needs a path on the Tart host"
+      app_source=host-app
+      host_app="$2"
+      shift 2
+      ;;
     --app-source)
       [[ $# -ge 2 ]] || sandbox_die "--app-source needs a name"
       app_source="$2"
@@ -143,6 +174,8 @@ sandbox_validate_run_id "$run_id"
 if [[ -n "$agents" ]]; then
   [[ "$agents" =~ ^(claude|codex|grok|pi|omp|dsh|pi-live|omp-live|opencode-live)(,(claude|codex|grok|pi|omp|dsh|pi-live|omp-live|opencode-live))*$ ]] || sandbox_die "--agents takes a comma-separated list of claude, codex, grok, pi, omp, dsh, pi-live, omp-live, opencode-live"
 fi
+[[ "$app_source" == local-app || -z "$app" ]] || sandbox_die "unexpected argument: $app (the app source is $app_source)"
+[[ "$app_source" != none || -z "$agents" ]] || sandbox_die "--agents needs an app in the guest; --no-app brings it up bare"
 rel=".c11-sandbox/apps/${run_id}"
 
 # Check both serial-safe sources before a local app is uploaded to the Tart
@@ -173,11 +206,20 @@ case "$app_source" in
     require_goldens_stopped
     stage_local_app "$app" "$rel"
     ;;
+  host-app)
+    [[ -n "$host_app" ]] || sandbox_die "app source host-app needs --host-app <path on the Tart host>"
+    require_goldens_stopped
+    stage_host_app "$host_app" "$rel"
+    ;;
+  none)
+    require_goldens_stopped
+    refuse_existing_clone "$run_id"
+    ;;
   atlas-build)
     sandbox_die "app source atlas-build is not implemented. It will build a branch on the Tart host and leave the .app in ${rel}. This script does not install Xcode and does not wait for it. Pass a local .app path."
     ;;
   *)
-    sandbox_die "unknown app source: $app_source. Known sources: local-app, atlas-build."
+    sandbox_die "unknown app source: $app_source. Known sources: local-app, host-app, none, atlas-build."
     ;;
 esac
 
@@ -540,9 +582,10 @@ while (( SECONDS < ssh_deadline )); do
     ssh_ok=1
     break
   fi
-  sleep 3
+  sleep 1
 done
 [[ "\$ssh_ok" == 1 ]] || die "SSH to \$guest_user@\$ip did not accept the sandbox key"
+if [[ "\$app_source" != none ]]; then
 guest_app_dir="/Users/\${guest_user}/c11-sandbox/apps/\${run_id}"
 COPYFILE_DISABLE=1 /usr/bin/tar -C "\$root/apps/\$run_id" -cf - . | guest_receive_tar "\$ip" "\$guest_app_dir"
 guest_out="\$(
@@ -555,6 +598,7 @@ guest_out="\$(print -r -- "\$guest_out" | grep -E '^(GUEST_APP|SOCKET|CLI|LOG|ST
 [[ -n "\$guest_out" ]] || die "guest launch did not report an app and socket"
 eval "\$guest_out"
 [[ -n "\${SOCKET:-}" && -n "\${GUEST_APP:-}" ]] || die "guest launch did not report an app and socket"
+fi
 boot_secs=\$((EPOCHSECONDS - boot_start))
 write_meta "\$(meta_path "\$run_id")" \
   "VM=\$vm" \

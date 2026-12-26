@@ -11,8 +11,8 @@ dsh never runs on the build host, not even `--version`. There it is only downloa
 1. **Pick.** Fetch `main` into the lane's own clone, and ask the npm registry for the release published last. Prereleases count, since dsh's newest is usually one; a deprecated version does not. A run follows when that release has no result yet; when main has moved past docs and the last result is a day old (six hours if it was red); or with `--force`. Three runs that could not be done at one release and tip stop it until either changes.
 2. **Stage.** `scripts/fixtures/dsh-stage.sh`, the script `sandbox-agent.sh stage dsh` uses, unpacks dsh and a checksummed Node under `~/c11-dsh-lane/stage`. npm runs with package scripts off. Two staged releases are kept, older ones are deleted. A release that refuses that Node is red at once: the pin in that script has to move.
 3. **Build.** Main's Debug app, through the shared fleet build slots.
-4. **Wait for a guest.** The host-app lane's gate: no Tart guest running, nothing under `~/.c11-sandbox/runs` changed for 10 minutes, one-minute load under 40, and 80 GiB free. After 15 minutes the run defers to the next wake. Free space is read again under the clone lock, right before the clone.
-5. **Check.** Clone the golden as `c11-ht-dsh-<run>`, copy the app, dsh and the `dsh-*` fixtures in, start c11, and run `scripts/fixtures/dsh-guest-checks.py` on the scripted model: no key, and the dsh process can connect only to its own guest. The guest phase ends after 45 minutes at most, and the guest is deleted on every exit path.
+4. **Wait for a guest.** The host-app lane's gate: no Tart guest running, nothing under `~/.c11-sandbox/runs` changed for 10 minutes, one-minute load under 40, and 50 GiB free (`START_GIB` in `scripts/guest_floors.py`). After 15 minutes the run defers to the next wake. Free space is read where the guests' disks live, again under the clone lock, right before the clone.
+5. **Check.** Clone the golden as `c11-ht-dsh-<run>`, copy the app, dsh and the `dsh-*` fixtures in, start c11, and run `scripts/fixtures/dsh-guest-checks.py` on the scripted model: no key, and the dsh process can connect only to its own guest. Before the copy and again before the checks, 40 GiB must still be free (`GO_ON_GIB`, same file), or the run defers to the next wake. The guest phase ends after 45 minutes at most, and the guest is deleted on every exit path.
 6. **Record, then report.** One row per run in `records/runs.jsonl`: release, tip, state, seconds, failed checks. The log, the results and dsh's staging log stay under `results/<run>/` for 14 days.
 
 **Why its own build.** The lane needs an app at a commit it can name. The main backstop rebuilds and wipes its cache on its own schedule, and the host-app lane's products don't say which commit they hold after a deferred or stopped run, so taking either would be a race. A separate DerivedData costs disk (one is kept) and a few minutes when dependencies move, and seconds otherwise. The guest gives the app the tagged bundle id c11 asks of a Debug build.
@@ -92,7 +92,7 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.stage11.c11-d
 launchctl kickstart "gui/$(id -u)/com.stage11.c11-dsh-lane"
 ```
 
-The checks, the staging script and the host-app lane's code come from the clone at each run's tip, so they need no update. The lane script itself does: stage and verify it the same way, `launchctl bootout`, `stop`, replace `bin/c11-dsh-lane.py`, bootstrap. Never point the LaunchAgent at the clone's copy.
+The checks, the staging script, the disk floors (`scripts/guest_floors.py`) and the host-app lane's code come from the clone at each run's tip, so they need no update. The lane script itself does: stage and verify it the same way, `launchctl bootout`, `stop`, replace `bin/c11-dsh-lane.py`, bootstrap. Never point the LaunchAgent at the clone's copy.
 
 ## Health, stop, remove
 

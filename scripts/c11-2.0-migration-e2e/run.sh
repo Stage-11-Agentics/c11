@@ -5,13 +5,14 @@
 # panel came back attached (same pid, scrollback, input, nothing typed or resumed).
 #
 #   scripts/c11-2.0-migration-e2e/run.sh --c11h <c11h.app> [--app <2.0.app>] [--c11-1x <c11.app>] [--run-id ID]
-#       [--scenario baseline|h15-to-2.0|twice|back-to-c11h|baseline1x|1x-to-2.0|both|convergence|batch] [--keep] [--reuse] [--allow-second]
+#       [--scenario baseline|adopt|h15-to-2.0|twice|back-to-c11h|baseline1x|1x-to-2.0|both|convergence|batch] [--keep] [--reuse] [--allow-second]
 #       [--app-env K=V,K=V] [--app-sock <guest socket path>]
 #
 # baseline     c11h -> quit -> c11h again (the harness checking itself).
 # h15-to-2.0   c11h -> quit -> the --app build with C11_MIGRATION_QA=1; then a panel gets a journal state,
 #              an agent reads its staged launch prompt, and the messages page opens from c11h's folder,
 #              where a page panel restored on the c11 link's path loads it after a relaunch.
+# adopt        h15-to-2.0's world, adopted by the --app build, checked once and left running (--reuse).
 # twice        h15-to-2.0, then quit and launch the --app build again.
 # back-to-c11h h15-to-2.0, then quit it and launch c11h: its own state and terminals.
 # baseline1x   c11 1.8.x world -> quit -> 1.8.x again (the 1.x checker checking itself).
@@ -23,7 +24,10 @@
 #              timed) with the survivor's everyday verbs, a crash after each adopt step, a host
 #              end then convergence, 1.8.1 -> 2.0, and both with a crash mid keep-aside.
 #
-# Output: build-remote/mig-e2e-<run-id>/ (verdict JSONs, screenshots, guest log,
+# An app given as host:<path> is already on the Tart host: it is copied from there, not sent. --c11h may be
+# left out where no c11h runs (baseline1x, 1x-to-2.0) and --app is given.
+#
+# Output: build-remote/mig-e2e-<run-id>/ (or MIG_OUT) (verdict JSONs, screenshots, guest log,
 # the migration log). Exit 0 all checks pass, 1 a check failed, 2 the harness failed.
 # Runs only in a guest; never against the operator's session.
 set -u
@@ -47,15 +51,17 @@ while (( $# )); do
   esac
 done
 [[ -n "$run_id" ]] || run_id="mig-$(date +%H%M%S)"
-out="$root/build-remote/mig-e2e-$run_id"
+out="${MIG_OUT:-$root/build-remote/mig-e2e-$run_id}"
 mkdir -p "$out"
 log="$out/guest.log"
 cd "$root"
 export PATH=/opt/homebrew/bin:$PATH
 [[ "$scenario" == baseline* || -n "$app" ]] || { print -u2 -r -- "--scenario $scenario needs --app"; exit 2 }
 
-# Tart host disk rule (Chief of Staff, 2026-11-13): start only with >= 60 GiB free,
-# stop at once under 50 GiB (MIG_DISK_START / MIG_DISK_STOP when a turn sets others). One c11 2.0 guest at a time; delete it once recorded.
+# Tart host disk floors (scripts/guest_floors.py): one to start a guest, a lower one to go on with it.
+# MIG_DISK_START / MIG_DISK_STOP replace them, in GiB. One guest at a time; delete it once recorded.
+disk_start=${MIG_DISK_START:-$(python3 scripts/guest_floors.py start)} || exit 2
+disk_stop=${MIG_DISK_STOP:-$(python3 scripts/guest_floors.py go-on)} || exit 2
 atlas_free_gib() {
   bash -c 'source scripts/sandbox-common.sh; sandbox_on_host' <<<'df -g / | awk "NR==2 {print \$4}"' 2>/dev/null | tail -1
 }
@@ -68,7 +74,7 @@ disk_ok() {
 # MIG_DRY=1 walks every stage with its arguments and no VM: no clone, no copy, no fetch.
 [[ -n "${MIG_DRY:-}" ]] && reuse=1
 if (( ! reuse )); then
-  disk_ok ${MIG_DISK_START:-60} || exit 2
+  disk_ok $disk_start || exit 2
   [[ -d "$c11h_app" ]] || { print -u2 -r -- "c11h app not found: $c11h_app"; exit 2 }
   # This branch's sandbox scripts launch a c11-named app; c11h is pushed beside it.
   scripts/sandbox-up.sh "$run_id" "${app:-$c11h_app}" $second || exit 2
@@ -96,7 +102,7 @@ PY
 fetched=0
 cleanup() {
   # Whatever was recorded comes back on every exit, before the guest goes.
-  [[ -n "${GUEST_APP:-}" ]] && fetch_results
+  [[ -n "${GUEST_APP:-}$app" ]] && fetch_results
   (( reuse || keep )) || scripts/sandbox-down.sh "$run_id" >/dev/null 2>&1 || print -u2 -r -- "sandbox-down $run_id failed; run it again"
 }
 trap cleanup EXIT INT TERM
@@ -106,28 +112,34 @@ if [[ -n "${MIG_DRY:-}" ]]; then
 else
 eval "$(bash -c 'source scripts/sandbox-common.sh; sandbox_load_meta "$1"; printf "GUEST_APP=%q\n" "$GUEST_APP"' _ "$run_id")"
 fi
-[[ -n "${GUEST_APP:-}" ]] || { print -u2 -r -- "no guest metadata for $run_id"; exit 2 }
+# A guest brought up with --no-app names no app; the apps this run pushes are then all there is.
+[[ -n "${GUEST_APP:-}" || ( -n "$app" && "$reuse" == 1 ) ]] || { print -u2 -r -- "no guest metadata for $run_id"; exit 2 }
 
 # Copy a local .app into the guest at /tmp/migw-apps/<name>, through the Tart host.
 push_app() {
   if [[ -n "${MIG_DRY:-}" ]]; then print -r -- "DRY push $1"; return 0; fi
-  local src=$1 base=${1:t} rel=".c11-sandbox/mig-apps/$run_id" guest_clear
+  local src=$1 base=${1:t} rel=".c11-sandbox/mig-apps/$run_id" guest_clear from
   # A kept guest (--keep, --reuse) still holds the earlier copy, read-only folders and all.
   guest_clear=$(bash -c 'source scripts/sandbox-common.sh; sandbox_clear_command /tmp/migw-apps "$1"' _ "$base") || return 1
-  COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_stage_tar "$1" "$2"' _ "$rel" "$base" || return 1
+  if [[ "$src" == host:* ]]; then
+    from="$(printf '%q' "${${src#host:}:h}")"
+  else
+    from="\"\$HOME/$rel\""
+    COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_stage_tar "$1" "$2"' _ "$rel" "$base" || return 1
+  fi
   bash -c 'source scripts/sandbox-common.sh; sandbox_on_host' <<EOF
 set -eu
 $(bash -c 'source scripts/sandbox-common.sh; sandbox_host_prelude')
 load_meta $(printf '%q' "$run_id")
 ip="\$(guest_ip "\$VM")"
 guest_ssh_run "\$ip" $(printf '%q' "$guest_clear") </dev/null
-COPYFILE_DISABLE=1 tar -C "\$HOME/$rel" -cf - $(printf '%q' "$base") | guest_receive_tar "\$ip" /tmp/migw-apps
+COPYFILE_DISABLE=1 tar -C $from -cf - $(printf '%q' "$base") | guest_receive_tar "\$ip" /tmp/migw-apps
 EOF
 }
 
 guest() {
   if [[ -n "${MIG_DRY:-}" ]]; then print -r -- "DRY guest $*"; return 0; fi
-  disk_ok ${MIG_DISK_STOP:-50} || exit 2
+  disk_ok $disk_stop || exit 2
   local b64
   b64=$(base64 < "$here/guest.py" | tr -d '\n')
   /usr/bin/perl -e 'alarm shift; exec @ARGV' 1500 \
@@ -143,7 +155,7 @@ if [[ -z "${MIG_DRY:-}" ]]; then
 fi
 # The c11h app every scenario installs at /Applications/c11h.app.
 c11h_guest="$GUEST_APP"
-if [[ -n "$app" ]]; then
+if [[ -n "$app" && ( -n "$c11h_app" || "$scenario" != (baseline1x|1x-to-2.0) ) ]]; then
   push_app "$c11h_app" || { print -u2 -r -- "could not push $c11h_app"; exit 2 }
   c11h_guest="/tmp/migw-apps/${c11h_app:t}"
 fi
@@ -163,7 +175,7 @@ sock_arg=()
 run_stage0() {
   local script="$root/build-remote/mig-stage0.sh" b64 code
   [[ -f "$script" ]] || return 0
-  disk_ok ${MIG_DISK_STOP:-50} || exit 2
+  disk_ok $disk_stop || exit 2
   guest setup "src=$c11h_guest" || return 2
   b64=$(base64 < "$script" | tr -d '\n')
   /usr/bin/perl -e 'alarm shift; exec @ARGV' 1500 \
@@ -285,7 +297,7 @@ case "$scenario" in
   baseline)
     guest relaunch app=/Applications/c11h.app || exit 2
     guest check label=baseline-c11h-relaunch || rc=1 ;;
-  h15-to-2.0|twice|back-to-c11h|both)
+  adopt|h15-to-2.0|twice|back-to-c11h|both)
     guest relaunch "app=$guest_app" "env=$mig_env" $sock_arg || exit 2
     guest check "app=$guest_app" label=first-2.0-launch $sock_arg || rc=1
     guest shot label=first-2.0-launch

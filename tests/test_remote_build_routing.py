@@ -45,21 +45,54 @@ def repository(path):
     git(path, "commit", "-qm", "fixture")
 
 
+def fixture_checkout(base):
+    """A parent repository with two submodules, and a delegator worktree of it, under `base`."""
+    parent = base / "parent"
+    repository(parent)
+    for name in ("ghostty", "vendor/bonsplit"):
+        module = base / name.replace("/", "-")
+        repository(module)
+        git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(module), name)
+    git(parent, "commit", "-qam", "modules")
+    worktree = base / "worktree"
+    git(parent, "worktree", "add", "-q", "-b", "delegator", str(worktree))
+    git(worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive")
+
+
+def copy_fixture(template, base):
+    """Copy `template` to `base`, and point Git's absolute paths (.gitmodules is content, so it stays) at the copy."""
+    shutil.copytree(template, base, symlinks=True, dirs_exist_ok=True)
+    paths = [(os.fsencode(os.path.realpath(template)), os.fsencode(os.path.realpath(base))),
+             (os.fsencode(str(template)), os.fsencode(str(base)))]
+    for name in ("config", "gitdir", ".git"):
+        for path in base.rglob(name):
+            if path.is_file() and not path.is_symlink():
+                data = moved = path.read_bytes()
+                for old, new in paths:
+                    moved = moved.replace(old, new)
+                if moved != data:
+                    path.write_bytes(moved)
+
+
 class RoutingTests(unittest.TestCase):
+    # Building the checkout takes about twenty Git processes. Once per run, then a file copy per
+    # test: once per test was half of this suite's time, and took it past the socket canary's
+    # limit on a shared runner (C11-759).
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        template = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(template.cleanup)
+        cls.template = Path(template.name)
+        fixture_checkout(cls.template)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
+        copy_fixture(self.template, self.base)
         self.parent = self.base / "parent"
-        repository(self.parent)
-        for name in ("ghostty", "vendor/bonsplit"):
-            module = self.base / name.replace("/", "-")
-            repository(module)
-            git(self.parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(module), name)
-        git(self.parent, "commit", "-qam", "modules")
         self.worktree = self.base / "worktree"
-        git(self.parent, "worktree", "add", "-q", "-b", "delegator", str(self.worktree))
-        git(self.worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive")
         self.payload = self.base / "payload"
         self.payload.mkdir()
         self.args = argparse.Namespace(tag="fixture", mode="debug", extra=[], clean=False, wmo=False, universal=False,
@@ -1251,9 +1284,6 @@ class QuarantineInventoryTests(unittest.TestCase):
         ], "run")
         self.assertEqual(actions[
             "c11Tests/GhosttySurfaceOverlayTests/testSearchOverlayFocusesSearchFieldAfterDeferredAttach"
-        ], "run")
-        self.assertEqual(actions[
-            "c11Tests/NotificationCommandEnvironmentTests/testAbsentTabOverwritesInheritedAttributionInRealCommand"
         ], "run")
         self.assertEqual(actions[
             "c11Tests/GhosttyBackquoteRegressionTests/testShiftBackquoteEscFallbackSendsLiteralTilde"

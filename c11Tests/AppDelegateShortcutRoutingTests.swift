@@ -110,11 +110,9 @@ class ShortcutRoutingTestSupport: XCTestCase {
         FeedProjectionBridge.shared.noteAttention(PanelAttentionSnapshot(
             workspaceId: target.id, surfaceId: panelID, flagReason: "Synthetic quick view flag",
             flagRaisedAt: Date(), suppressed: false))
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline,
-              !FeedProjectionBridge.shared.snapshot().attentionRows.contains(where: { $0.panelID == panelID }) {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-        }
+        // `list` runs on the projection's own queue, so it returns after the note above is projected,
+        // however long the busy host takes to get there (C11-759).
+        _ = FeedProjectionBridge.shared.list(scope: .attention)
         XCTAssertTrue(FeedProjectionBridge.shared.snapshot().attentionRows.contains(where: { $0.panelID == panelID }))
         let controller = TitlebarControlsAccessoryViewController(notificationStore: TerminalNotificationStore.shared, sidebarState: SidebarState())
         _ = controller.view

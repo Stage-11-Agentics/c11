@@ -3972,11 +3972,17 @@ final class TerminalSurfaceColdLifecycleTests: XCTestCase {
         surface.requestBackgroundSurfaceStartIfNeeded()
         await nextMainTurn()
         XCTAssertNotNil(surface.surface, "Native creation follows the start request")
-        for _ in 0..<150 {
-            if let observed = try? String(contentsOf: output, encoding: .utf8), observed.contains("|") { break }
+        // The command starts once hc has started its terminal, which took over 3 s at a load of 30 (C11-759).
+        // Its absence is named here: when this wait ran out, the bare `try` on the missing file was reported
+        // as `InvalidTransition`, a type c11 does not have, which reads like a surface lifecycle bug.
+        let deadline = Date().addingTimeInterval(40)
+        var written: String?
+        while written == nil, Date() < deadline {
+            if let text = try? String(contentsOf: output, encoding: .utf8), text.contains("|") { written = text; break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        let observed = try String(contentsOf: output, encoding: .utf8).split(separator: "|", maxSplits: 1)
+        let observed = try XCTUnwrap(written, "the terminal's command never wrote its environment")
+            .split(separator: "|", maxSplits: 1)
         XCTAssertEqual(observed.first.map(String.init), "owned-buffer-value")
         let observedDirectory = try XCTUnwrap(observed.count == 2 ? String(observed[1]) : nil)
         XCTAssertEqual(URL(fileURLWithPath: observedDirectory).resolvingSymlinksInPath().path,

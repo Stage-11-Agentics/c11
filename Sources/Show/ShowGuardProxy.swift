@@ -53,12 +53,16 @@ final class ShowGuardProxy: @unchecked Sendable {
 
     /// Picks the port a start binds. Tests inject a taken one to force a failed start.
     private let portSource: () -> UInt16?
+    /// How long one start waits for its listener. Tests pass a longer one, so a busy host is not read as a held start.
+    private let startTimeout: TimeInterval
 
     init(policy: Policy = .system, secret: String = UUID().uuidString + UUID().uuidString,
-         portSource: @escaping () -> UInt16? = ShowGuardProxy.freeLoopbackPort) {
+         portSource: @escaping () -> UInt16? = ShowGuardProxy.freeLoopbackPort,
+         startTimeout: TimeInterval = ShowGuardProxy.startTimeout) {
         self.policy = policy
         self.secret = secret
         self.portSource = portSource
+        self.startTimeout = startTimeout
     }
 
     /// The listening port, starting the listener on first use. Nil when it
@@ -100,7 +104,7 @@ final class ShowGuardProxy: @unchecked Sendable {
             }
         }
         listener.start(queue: queue)
-        guard ready.wait(timeout: .now() + Self.startTimeout) == .success, listener.state == .ready else {
+        guard ready.wait(timeout: .now() + startTimeout) == .success, listener.state == .ready else {
             listener.cancel()
             return nil
         }

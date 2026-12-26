@@ -10013,18 +10013,20 @@ final class Workspace: Identifiable, ObservableObject {
             // What the read before the text saw, to name the hold when it refuses the text.
             let preText = HCComposerObservationBox()
             // C11-790: whether a read's screen lets the line, and then its Return, be typed, for an agent hc does not
-            // call idle. Judged with the ages as the ring began: c11's own line changes the screen.
+            // call idle. The Return is judged with the screen's age as the ring began, since c11's own line changes
+            // it; the line with its age now, so a screen that moved since the decision gets nothing.
             let heldFor = self.mailboxHeadlessHeldFor(surfaceId), stillFor = self.mailboxHeadlessStillFor(surfaceId)
-            let screenAdmits: @MainActor (HCComposerObservation) -> Bool = { [weak self] read in
+            let screenAdmits: @MainActor (HCComposerObservation, Bool) -> Bool = { [weak self] read, forReturn in
                 guard let self, let current = panel() else { return false }
                 return MailboxHeadlessPrompt.screenAdmits(self.mailboxHeadlessStanding(current),
-                                                          idleScreen: read.idleScreen, heldFor: heldFor, stillFor: stillFor)
+                    idleScreen: read.idleScreen, heldFor: heldFor,
+                    stillFor: forReturn ? stillFor : self.mailboxHeadlessStillFor(surfaceId))
             }
             let eligible: @Sendable () async -> Bool = { [weak self] in
                 guard let self, await MainActor.run(body: { stillEligible() }),
                       let read = await self.readMailboxHeadlessComposer(surfaceId: surfaceId) else { return false }
                 preText.set(read)
-                guard await MainActor.run(body: { stillEligible() && screenAdmits(read) }) else { return false }
+                guard await MainActor.run(body: { stillEligible() && screenAdmits(read, false) }) else { return false }
                 return MailboxHeadlessPrompt.admitsText(read)
             }
             // Between the writes: the agent echoes the line a moment after it lands; look a few times.
@@ -10032,7 +10034,7 @@ final class Workspace: Identifiable, ObservableObject {
                 for attempt in 0..<MailboxHeadlessPrompt.returnReadAttempts {
                     if attempt > 0 { try? await Task.sleep(nanoseconds: MailboxHeadlessPrompt.returnReadGapNanoseconds) }
                     guard let read = await readNow() else { return false }
-                    if MailboxHeadlessPrompt.admitsReturn(read) { return await MainActor.run { screenAdmits(read) } }
+                    if MailboxHeadlessPrompt.admitsReturn(read) { return await MainActor.run { screenAdmits(read, true) } }
                     // Anything but the line still landing (typed text that is not it, a dialog) is a no at once.
                     guard read.state == .draft || read.state == .empty || read.state == .suggestion,
                           FeedAnswerComposerCheck.compare(state: read.state, composer: read.composer,
@@ -10162,7 +10164,7 @@ final class Workspace: Identifiable, ObservableObject {
                 // hold the read before the text found (`draft`, `dialog`, or `composer_unread` with its why), and the
                 // held series looks again (5, 15, 30, then every 60 s): no turn edge may ever come.
                 let hold = MailboxHeadlessPrompt.heldReason(afterRefusedRead: preText.value,
-                    idleRefused: preText.value.map { MailboxHeadlessPrompt.admitsText($0) && !screenAdmits($0) } ?? false)
+                    idleRefused: preText.value.map { MailboxHeadlessPrompt.admitsText($0) && !screenAdmits($0, false) } ?? false)
                 if let hold {
                     self.logMailboxDoorbellEntries(attempted, outcome: .doorbellSkipped, reason: hold.reason, why: hold.why)
                 } else {

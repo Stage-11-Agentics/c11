@@ -40,7 +40,8 @@ class Base(unittest.TestCase):
                         C11_ATLAS_SLOTS_DIR=str(self.base / "slots"), C11_ATLAS_SLOT_POLL_SECONDS="0.02",
                         C11_ATLAS_ADMISSION_LOG=str(self.base / "admission.jsonl"),
                         C11_RESERVE_EVENTS=str(self.base / "events.jsonl"), C11_BUILD_LOCK_TIMEOUT="15",
-                        C11_RESERVE_POLL_SECONDS="0.1", C11_RELEASE_WATCH_S="0.1", C11_RELEASE_CORES_WAIT_S="0")
+                        C11_RESERVE_POLL_SECONDS="0.1", C11_RELEASE_WATCH_S="0.1", C11_RELEASE_CORES_WAIT_S="0",
+                        C11_RELEASE_RETRY_S="0.1")
 
     def hold(self, project, seconds=600):
         (self.stub / "hold.json").write_text(json.dumps({"project": project, "until": time.time() + seconds, "why": "by hand"}))
@@ -397,6 +398,24 @@ class ReleaseHold(Base):
             stopped = self.tool("stop").stdout
             self.assertAlmostEqual(self.ends_in(), 600, delta=65)
             self.assertNotIn("another project held", stopped)
+
+    def test_a_step_knows_its_hold_by_the_mark_alone(self):
+        (self.stub / "silent-hold").touch()
+        step = [sys.executable, str(HOLD), "host"], ["--id", "ab" * 16, "--tool", str(STUB)]
+        taken = subprocess.run([*step[0], "take", *step[1]], env={**self.env, "C11_RELEASE_TOOL_S": "1"},
+                               stdout=subprocess.PIPE, text=True, timeout=20)
+        self.assertIn('"unreachable"', taken.stdout)
+        self.assertEqual((self.holder(), json.loads(self.registry.read_text())["steps"]), ("c11", {}))
+        subprocess.run([*step[0], "drop", *step[1]], env=self.env, stdout=subprocess.DEVNULL, timeout=20)
+        self.assertIsNone(self.holder())
+
+    def test_tool_trouble_is_not_called_another_projects_hold(self):
+        self.start(C11_RELEASE_RENEW_S="0.1")
+        (self.stub / "broken").touch()
+        log = self.state.with_suffix(".log")
+        self.until(lambda: "renew: unreachable" in log.read_text(), "a renewal that fails")
+        (self.stub / "broken").unlink()
+        self.assertNotIn("another project", self.tool("stop").stdout)
 
     def test_the_keeper_finishes_a_stop_that_could_not(self):
         self.start(C11_RELEASE_RENEW_S="1")

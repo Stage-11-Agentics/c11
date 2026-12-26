@@ -299,7 +299,7 @@ def let_go(path, state):
     answer = {}
     for attempt in range(STOP_TRIES):
         if attempt:
-            time.sleep(2)
+            time.sleep(seconds("C11_RELEASE_RETRY_S", 2))
         answer = trip(state, "drop", TRIP_SECONDS)
         if answer["result"] == "released":
             if (read_state(path) or {}).get("id") == state["id"]:
@@ -396,7 +396,7 @@ def keep(a):
             say(f"{answer['result']}: {answer['text']}")
             if answer["result"] == "released" or time.monotonic() - renewed > LEASE_MINUTES * 60:
                 return 0  # let go, or the hold has ended by itself
-            time.sleep(10)
+            time.sleep(seconds("C11_RELEASE_RETRY_S", 2) * 5)
             continue
         if time.monotonic() - renewed >= every:
             answer = trip(state, "renew", TRIP_SECONDS)

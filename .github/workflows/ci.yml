@@ -57,7 +57,10 @@ jobs:
       - name: Validate the build host's reservation gate and release hold
         if: matrix.group == 'slots'
         timeout-minutes: 2
-        run: python3 tests/test_build_host_reservation.py
+        run: |
+          python3 tests/test_build_host_reservation.py ReleaseHold & hold=$!
+          python3 tests/test_build_host_reservation.py Admission Patience Guest
+          wait "$hold"
 
       - name: Validate build-host main backstop
         if: matrix.group == 'slots'

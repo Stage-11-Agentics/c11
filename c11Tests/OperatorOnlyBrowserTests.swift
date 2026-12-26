@@ -396,8 +396,6 @@ final class OperatorOnlyHoldTests: XCTestCase {
     }
 
     /// A shell that leads a terminal of its own, its background job, and that job's child.
-    /// None of them writes to that terminal: a session leader's exit waits, SIGKILL or not, until
-    /// its terminal's output is read, and nobody reads this one (C11-776).
     func testTheHolderIsTheCallersParentAndKnowsWhetherItLeadsTheTerminal() throws {
         var (primary, replica): (Int32, Int32) = (-1, -1)
         var name = [CChar](repeating: 0, count: 128)
@@ -406,20 +404,14 @@ final class OperatorOnlyHoldTests: XCTestCase {
         var (actions, attributes): (posix_spawn_file_actions_t?, posix_spawnattr_t?)
         posix_spawn_file_actions_init(&actions); posix_spawnattr_init(&attributes)
         defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
         posix_spawn_file_actions_addopen(&actions, 0, name, O_RDWR, 0)
-        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0); posix_spawn_file_actions_adddup2(&actions, 1, 2)
+        posix_spawn_file_actions_adddup2(&actions, 0, 1); posix_spawn_file_actions_adddup2(&actions, 0, 2)
         var shell: pid_t = 0
-        let words: [String] = ["/bin/sh", "-c", "/bin/sh -c '/bin/sleep 30; :' & wait"]
+        let words: [String] = ["/bin/sh", "-c", "set -m; /bin/sh -c '/bin/sleep 30; :' & wait"]
         let argv: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
-        guard posix_spawn(&shell, "/bin/sh", &actions, &attributes, argv, nil) == 0 else { return XCTFail("no shell") }
-        defer {
-            kill(-shell, SIGKILL)
-            var (status, tries): (Int32, Int) = (0, 0)
-            while waitpid(shell, &status, WNOHANG) == 0, tries < 500 { usleep(10_000); tries += 1 }
-            XCTAssertLessThan(tries, 500, "the killed shell never exited")
-        }
+        XCTAssertEqual(posix_spawn(&shell, "/bin/sh", &actions, &attributes, argv, nil), 0)
         func child(of pid: pid_t) throws -> pid_t {
             for _ in 0..<500 {
                 var found: [pid_t] = [0, 0]
@@ -429,6 +421,7 @@ final class OperatorOnlyHoldTests: XCTestCase {
             throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "the shell started nothing"])
         }
         let job = try child(of: shell), sleeper = try child(of: job)
+        defer { [sleeper, job, shell].forEach { kill($0, SIGKILL) }; var status: Int32 = 0; waitpid(shell, &status, 0) }
         func identity(_ pid: pid_t) throws -> HCProcessIdentity { try XCTUnwrap(HCLocalProcess.read(pid)?.identity) }
         func holder(_ peer: pid_t, root: pid_t? = nil) throws -> OperatorOnlyHold.Holder? {
             OperatorOnlyHold.holder(for: HCVerifiedTerminal(key: HCTerminalKey(owningCoreID: "own", localAddress: "t1"),

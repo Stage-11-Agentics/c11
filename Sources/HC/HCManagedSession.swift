@@ -815,6 +815,11 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
         let rejectedByPeer = (error as? HCRPCFailure)?.transmission == .rejectedByPeer
         if claimed, definite || rejectedByPeer {
             initialInputs.removeValue(forKey: request.creationID)
+            // C11-786: the panel stays blank, so say that hc refused it.
+            if rejectedByPeer {
+                let code = (error as? HCRPCFailure)?.remoteCode.map { String($0.prefix(40)) } ?? "none"
+                Self.logger.error("hc_creation_refused panel=\(request.identity.panelID.uuidString, privacy: .public) creation=\(request.creationID.uuidString, privacy: .public) code=\(code, privacy: .public)")
+            }
             let evidence = HCEndEvidence(id: UUID(), creationID: request.creationID, revision: lastSnapshot.revision, kind: .createRejected)
             if (try? await intents.recordEnd(panelID: request.identity.panelID, creationID: request.creationID, evidence: evidence)) != nil {
                 // No hc event announces a rejection (C11H-313).

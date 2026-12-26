@@ -584,7 +584,9 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
         // A preflight that found the panel's terminal live binds to it: that is not a creation that never ran.
         if !claimed, case .bound = result { return result }
         Self.auditRemoteLaunch(request, result: result, sent: claimed)
-        if !claimed { await writeNeverRun(request) }
+        // C11-779: at quit the store is left as it is: a record would stand in for the end of the terminal a
+        // replacement replaces, and lose its resume. The next launch settles the creation itself.
+        if !claimed, !holdsCreationsForQuit { await writeNeverRun(request) }
         return result
     }
 

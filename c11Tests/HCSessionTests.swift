@@ -2104,7 +2104,7 @@ extension HCSessionTests {
         let record = try await store.read(panelID: sent)
         XCTAssertEqual(record?.phase, .bound, "the next launch finds its terminal")
         let other = try await store.read(panelID: held)
-        XCTAssertEqual(other?.endEvidence?.kind, .createRejected, "the next launch starts it afresh")
+        XCTAssertNil(other, "nothing is recorded over what the panel had; the next launch settles it")
         XCTAssertEqual(log.read().filter { $0 == "terminal.run" }.count, 1)
         _ = await creating.value
     }

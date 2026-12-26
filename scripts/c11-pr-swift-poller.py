@@ -596,6 +596,8 @@ def build_env():
     env["DEVELOPER_DIR"] = DEVELOPER_DIR
     for key in BUILD_ENV_DROP:
         env.pop(key, None)
+    # The lanes clean their checkouts, which deletes zig's own cache (build-ghostty-cli-helper.sh).
+    env["C11_GHOSTTY_HELPER_CACHE"] = str(Path.home() / ".cache/c11/ghostty-helper")
     return env
 
 

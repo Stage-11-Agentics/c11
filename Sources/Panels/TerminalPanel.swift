@@ -16,10 +16,10 @@ final class TerminalPanel: Panel, ObservableObject {
             }
         }
     }
-    var retainsAfterEndAllSessions = false
+    var retainsAfterEndAllSessions = false { didSet { surface.hcEndedOnPurpose = retainsAfterEndAllSessions || hcClosingForEnd } }
     /// C11H-46: set when an explicit close asked hc to end this panel's
     /// terminal, so the end backstop does not count this panel as a holder.
-    var hcClosingForEnd = false
+    var hcClosingForEnd = false { didSet { surface.hcEndedOnPurpose = retainsAfterEndAllSessions || hcClosingForEnd } }
     /// C11H-434: the end the operator asked for on this panel (End All, End
     /// Session), so a kept panel names it. Cleared when a new shell starts.
     var hcRequestedEnd: HCEndOrigin? {

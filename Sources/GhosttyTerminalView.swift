@@ -3323,8 +3323,12 @@ final class TerminalSurface: Identifiable, ObservableObject {
     }
 
     @MainActor private var hcNeverRunStartPending = false
+    /// The operator ended this panel (End All, End Session): it starts again only on their word.
+    @MainActor var hcEndedOnPurpose = false
 
     /// The start checks for itself that the panel is still open, ended and without a surface or attachment.
+    /// A panel ended on purpose during the grace, or carried through the 2.0 migration (its earlier terminal's
+    /// end is recorded beside its identity), is not started here.
     @MainActor
     private func startNeverRunHCHeadlessAfterGrace() {
         guard !hcNeverRunStartPending else { return }
@@ -3333,6 +3337,8 @@ final class TerminalSurface: Identifiable, ObservableObject {
             try? await Task.sleep(nanoseconds: HCHeadless.graceNanoseconds)
             guard let self else { return }
             self.hcNeverRunStartPending = false
+            guard !self.hcEndedOnPurpose,
+                  HCPanelRestoreState.shared.entry(for: self.id)?.migrationEnd == nil else { return }
             self.startHCHeadlessNow(replacingEnded: true)
         }
     }

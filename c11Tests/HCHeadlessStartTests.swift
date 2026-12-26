@@ -337,6 +337,22 @@ final class HCHeadlessLifecycleTests: XCTestCase {
         }
     }
 
+    /// C11-779: End All during that panel's grace keeps it ended; no shell appears behind the operator's back.
+    func testEndAllDuringTheGraceKeepsANeverRunHiddenPanelEnded() async throws {
+        HCHeadless.graceNanoseconds = 100_000_000
+        let (workspace, panel, runtime, id) = try restoredPanel(hadTerminal: false)
+        defer { workspace.retireForSessionRestore(); HCPanelRestoreState.shared.remove(panelID: id) }
+        panel.surface.requestHCHeadlessStart(restoring: true)
+        HCBackendComposition.shared.setInitialRestoreReady(true)
+        await settle(0.1)
+        runtime.publish(.ended(HCEndEvidence(id: UUID(), creationID: UUID(),
+            revision: HCRevision(connectionGeneration: 1, sequence: 2), kind: .createRejected)))
+        await settle(0.02)
+        workspace.prepareForEndAllSessions([id])
+        await settle(0.4)
+        XCTAssertTrue(starts.isEmpty)
+    }
+
     func testALiveNotificationSupersededByAnEndCannotStartAHeadlessTerminal() async throws {
         let (workspace, panel, runtime, id) = try restoredPanel()
         defer { workspace.retireForSessionRestore(); HCPanelRestoreState.shared.remove(panelID: id) }

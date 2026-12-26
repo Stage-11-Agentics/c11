@@ -96,7 +96,7 @@ RESERVE_JOBS = {
     "c11-host-tests": ("host-tests-build", 8, None),
     "c11-perf-lane": ("perf-lane", 6, None),  # A busy host would skew what it measures.
 }
-RESERVE_SEAT = ("seat-build", 8, 600.0)  # Niced, so it yields the cores it starts without.
+RESERVE_SEAT = ("seat-build", 8, 30.0)  # Niced, so it yields the cores it starts without.
 
 
 def seconds_from_env(name, default):

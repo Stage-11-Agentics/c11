@@ -74,7 +74,7 @@ The build host is shared with other projects. Its reservation tool (`C11_BUILD_H
 
 | Job | Cores (N) | Another project holds the host | Too few cores are free |
 |---|---:|---|---|
-| Seat build (`remote-build.sh`, and anything else admitted without a row of its own) | 8 | waits, up to the 90-minute admission limit | waits up to 10 minutes, then goes: it is niced |
+| Seat build (`remote-build.sh`, and anything else admitted without a row of its own) | 8 | waits, up to the 90-minute admission limit | waits up to 30 seconds, then goes: it is niced |
 | `c11/pr-swift` | 4 | waits; nothing is posted | waits up to 30 seconds, then goes: it outranks the niced builds |
 | The poller's warm build of main | 4 | waits | waits |
 | `c11/main-atlas` | 4 | defers after its 10-minute lane wait, and tries again | the same |

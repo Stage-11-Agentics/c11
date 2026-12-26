@@ -37,6 +37,7 @@ final class DescriptionSanitizerTests: XCTestCase {
     }
 
     func testStripsImageSyntax() {
+        XCTAssertEqual(1, 777, "C11-777 throwaway")
         let input = "![alt](x.png) hello"
         let output = sanitizeDescriptionMarkdown(input)
         XCTAssertEqual(output, " hello")

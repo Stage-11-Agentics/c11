@@ -217,7 +217,7 @@ nightly rebrand and, since 1.7.9 (C11-556), proof-signed QA apps
 (`scripts/sign_artifact.py`, purpose `proof`) also remove only `c11`. c11 does not set Launch Services
 preferences or appoint itself as the default handler. Each launch
 re-registers its own bundle (`LSRegisterURL`,
-`Sources/AppDelegate.swift:15250-15280`), which registers only the
+`Sources/AppDelegate.swift:15256-15286`), which registers only the
 schemes that bundle's Info.plist declares. The source Info.plist never
 declares `c11h`, and the same generator strips it from any c11 build in
 every configuration (`scripts/prepare-info-plist.py:14-33`).
@@ -245,7 +245,7 @@ Evidence:
 ```
 Resources/Info.plist                                   (CFBundleURLTypes)
 Sources/AppDelegate.swift:2790-2872                    (Get URL handler and its install, routeExternalGetURL, application(_:open:))
-Sources/AppDelegate.swift:15592-15612                  (exact live target resolution)
+Sources/AppDelegate.swift:15598-15618                  (exact live target resolution)
 Sources/PanelLinkFormat.swift:14-23                    (accepted schemes: c11, and the hidden c11h alias)
 Sources/PanelLinkActivation.swift                      (strict parser and outside confirmation)
 scripts/prepare-info-plist.py                         (production identity and Release configuration only)
@@ -998,9 +998,9 @@ Resources/Info.plist:106-150                           (NSAppleScriptEnabled, OS
 Resources/c11.sdef                                     (scripting dictionary; 1.0 renames tab terms to workspace, old names kept as hidden synonyms)
 Sources/AppleScriptSupport.swift:86-99                 (isAppleScriptEnabled, validateScript)
 Sources/GhosttyTerminalView.swift:1964-1970            (appleScriptAutomationEnabled reads macos-applescript)
-Sources/AppDelegate.swift:8280                         (openWindow service entry)
-Sources/AppDelegate.swift:8288                         (openTab service entry)
-Sources/AppDelegate.swift:8301                         (openFromServicePasteboard)
+Sources/AppDelegate.swift:8286                         (openWindow service entry)
+Sources/AppDelegate.swift:8294                         (openTab service entry)
+Sources/AppDelegate.swift:8307                         (openFromServicePasteboard)
 ```
 
 ---
@@ -1345,6 +1345,11 @@ Changes to what reaches the socket and agents in 1.0:
   (`c11 claude-hook stop`; `mailbox recv --drain --hook-format … --ack` is
   the same drain for a hook the operator adds) injects queued messages as
   `additionalContext` (a Stop-hook reason in the Codex and Grok formats),
+  a working Claude gets them beside its next tool result (a PostToolUse
+  hook, `c11 claude-hook tool-mail`, C11-774: the same claim and the same
+  framing, for the panel's own interactive agent only, never for a
+  subagent's tool call, a headless run or a launch from inside another
+  agent),
   and an idle agent receives mail as a turn: the typed doorbell line, or
   its harness's own queue where the wrapper registered a native route.
   This is an agent-to-agent channel inside the semi-trusted tier
@@ -1500,8 +1505,19 @@ Changes in 2.0.2 to 2.0.4:
   unless the same screen read shows that agent idle at its prompt
   (C11-712). An empty composer alone is not evidence: a working agent
   shows one. c11 can read an idle screen for Claude Code and Codex only;
-  any other agent whose turn it does not know is not rung on the typed
-  line until its next turn report.
+  in a panel with a screen, any other agent whose turn it does not know is
+  not rung on the typed line until its next turn report.
+- In a panel with no screen the terminal core's idle report is not needed
+  (C11-790): the agent's own report that its turn ended is enough, held up
+  to 45 seconds by a working row on its screen, and an agent that reports
+  nothing and whose screen c11 cannot judge is rung once that screen has
+  stood still for ten minutes. The composer must read empty first, and the
+  screen and the core's status are read again before the Return. A working
+  agent that draws nothing for ten minutes can therefore get the fixed
+  doorbell line, which carries no mail text.
+- After an Esc that no hook reports, the screen alone can end a local
+  Claude Code turn: the prompt back in the composer with no working row,
+  and the same again 1.5 seconds later (C11-774).
 - `c11 send` to an agent in a panel with no screen reads the composer from
   the terminal's own paint first, where c11 has a reader for that agent's
   composer, and refuses a draft or a dialog (C11-724). A composer it
@@ -1519,7 +1535,9 @@ Changes in 2.0.2 to 2.0.4:
   helper file the update removed cannot be hashed, so c11 treats it as
   another build: it sends that core only `server.status` and
   `server.restart`, opens no terminal channel through it, and restarts it
-  into this build's verified helper.
+  into this build's verified helper. A core whose helper file was replaced
+  or rewritten at the same path is treated the same way, even when the new
+  file has the same bytes (C11-786).
 
 Changes in 2.0.5:
 
@@ -1629,7 +1647,7 @@ Sources/TerminalController.swift:2747-2879             (serveCommandLines: newli
 Sources/PrivateFileWriter.swift:69-91                  (store folders tightened to 0700 at launch)
 Sources/PrivateFileWriter.swift:978-990                (state save --out copy: 0600, non-empty folder refused)
 Sources/AppDelegate.swift:3185-3196                    (launch-time store folder tightening)
-Sources/AppDelegate.swift:3908-3917                    (state save --out copy)
+Sources/AppDelegate.swift:3914-3923                    (state save --out copy)
 Sources/Events/EventEmitter.swift:5-21                 (activity history policy keys and defaults)
 Sources/Events/EventEmitter.swift                      (panel.input_sent payload, 256 KiB text cap)
 Sources/Events/EventLog.swift                          (per-instance log, 0600/0700 modes, age and byte retention)
@@ -1646,16 +1664,16 @@ Sources/Relaunch/RelaunchNotice.swift                  (relaunch record store an
 Resources/bin/grok                                     (Grok leader socket, reaping, skip list)
 CLI/ClaudeMailboxCommand.swift                         (c11 grok-mailbox sidecar)
 Sources/Mailbox/MailboxPanelResolver.swift:308-382     (MailboxDeliveryPolicy: mail on by default)
-Sources/Mailbox/MailboxDoorbell.swift:1240-1340        (MailboxDoorbellRing: the line, the checks, the Return alone)
-Sources/Mailbox/MailboxDoorbell.swift:1371-1580        (MailboxDoorbellRecovery: clearing c11's own line)
+Sources/Mailbox/MailboxDoorbell.swift:1318-1418        (MailboxDoorbellRing: the line, the checks, the Return alone)
+Sources/Mailbox/MailboxDoorbell.swift:1449-1658        (MailboxDoorbellRecovery: clearing c11's own line)
 Sources/Mailbox/MailboxDoorbell.swift:773-789          (submitsStranded: when a later look presses Return)
 Sources/Mailbox/MailboxDoorbell.swift:300-356          (decide: the ring's checks; no flag check)
-Sources/Workspace.swift:10558-10606                    (recovery: look, other writers, Control-U, look)
-Sources/Workspace.swift:8874-8884,8932-8958            (stranded look: operator stamps and other writers' count)
+Sources/Workspace.swift:10645-10693                    (recovery: look, other writers, Control-U, look)
+Sources/Workspace.swift:8909-8919,8967-8993            (stranded look: operator stamps and other writers' count)
 Sources/HC/HCNativeBridge.swift:85-228                 (refused native input logged by byte class)
-Sources/HC/HCBuildVerifier.swift:54-78                 (core whose helper an update removed)
+Sources/HC/HCBuildVerifier.swift:99-133                (core whose helper an update removed)
 Sources/HC/HCUnixConnection.swift:167-174              (other build: status and restart only)
-Sources/Mailbox/MailboxLayout.swift:453-609            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
+Sources/Mailbox/MailboxLayout.swift:499-655            (mailbox tree per build; C11_MAILBOX_STATE_DIR)
 Sources/Journal/JournalStorageLayout.swift:44-83       (adoption link resolved; other links refused)
 Sources/PanelMetadataStore.swift:1514-1527             (one address per workspace: the newest claim holds it)
 Sources/PanelMetadataStore.swift:1546-1636             (the five mailbox identity keys: taken off a panel, given back)
@@ -1670,7 +1688,7 @@ Sources/SocketHandlers/ConversationHandlers.swift:375-381 (conversation.push: tr
 Sources/Conversation/Strategies/ClaudeCode.swift:59-63  (resume line under another config folder, shell-quoted)
 Sources/Conversation/Strategies/ClaudeCode.swift:139-161 (which transcript_path is kept)
 Sources/Journal/ClaudeHookMapping.swift:5-23           (a run under the panel's agent; the interactive agent PID)
-CLI/CMUXCLI+ClaudeHook.swift:243,602                   (such a run's hooks report no conversation for the panel)
+CLI/CMUXCLI+ClaudeHook.swift:260,619                   (such a run's hooks report no conversation for the panel)
 Resources/bin/claude:49-54,263-273                     (agent PID markers: cleared, then set per launch)
 c11Tests/TerminalControllerSocketSecurityTests.swift   (focus-policy negative tests)
 c11Tests/HCProcessAdmissionTests.swift                 (hc ownership walk tests)
@@ -1814,9 +1832,9 @@ CLI/CMUXCLI+ClaudeTeams.swift:179-205                  (Claude teams tmux shim: 
 Sources/Conversation/ShutdownSentinel.swift:50-68      (marker folder, ~/.c11 as its store root)
 Sources/Conversation/ShutdownSentinel.swift:93-123     (refused folder reads as unclean)
 Sources/Relaunch/RelaunchNotice.swift:77-110           (relaunch record)
-Sources/AppDelegate.swift:3966-3976                    (no-resume marker, else the relaunch argument)
-Sources/AppDelegate.swift:3991-4025                    (--c11-restart-no-resume)
-Sources/AppDelegate.swift:4156-4185                    (marker read only from an allowed folder)
+Sources/AppDelegate.swift:3972-3982                    (no-resume marker, else the relaunch argument)
+Sources/AppDelegate.swift:3997-4031                    (--c11-restart-no-resume)
+Sources/AppDelegate.swift:4162-4191                    (marker read only from an allowed folder)
 Sources/LaunchPromptStore.swift:76-79                  (launch prompts' per-user folder)
 Sources/LaunchPromptStore.swift:204-258                (launch prompts' walk; staged only under a path no other account can change)
 Sources/Messages/MessagesPageWriter.swift:435-461      (the page written 0600 in the folder checked; its URL is that folder's)
@@ -2071,7 +2089,7 @@ Evidence:
 
 ```
 Sources/Relay/C11RelayPolicy.swift:80-86               (show.open and show.close, forbidden placement keys)
-Sources/AppDelegate.swift:15785-15790                  (away shows open only on the operator's own open)
+Sources/AppDelegate.swift:15791-15796                  (away shows open only on the operator's own open)
 Sources/Show/ShowRecords.swift:168-203                 (away shows: opened from Feed or a jump)
 Sources/Show/ShowViewers.swift:76-117                  (embedded-content mark, non-persistent store, guard, scheme handler, no hand-off)
 Sources/Show/ShowViewers.swift:1294-1322               (c11ShowFrame probe in the c11-show world)
@@ -2081,8 +2099,8 @@ Sources/Show/ShowPolicy.swift:234-285                  (asset extension allowlis
 Sources/Show/ShowPolicy.swift:337-447                  (ShowPageGuard: script rule, CSP, navigation rule)
 Sources/Show/ShowViewerLoopbackBlocker.swift:7-23      (own-address content rule list)
 Sources/Show/ShowGuardProxy.swift:5-16                 (guard proxy: 127.0.0.1, per-process secret, pinned dial)
-Sources/Show/ShowGuardProxy.swift:64-137               (listener start and data store pin)
-Sources/Show/ShowGuardProxy.swift:328-347              (SOCKS5 password check)
+Sources/Show/ShowGuardProxy.swift:68-141               (listener start and data store pin)
+Sources/Show/ShowGuardProxy.swift:332-351              (SOCKS5 password check)
 Sources/Show/ShowPointAndSay.swift:5-26                (point and say: native Option-click only)
 Sources/Show/ShowPointAndSay.swift:55-90               (element read and embedded-content check scripts)
 Sources/Show/ShowPointAndSay.swift:348-349             (element read in .defaultClient world)
@@ -2125,7 +2143,7 @@ Sources/WorkspacePlanCapture.swift:264-277             (plans drop a linked mach
 Sources/SocketHandlers/ShowHandlers.swift:108-125      (show.open load reply)
 Sources/SocketHandlers/ShowHandlers.swift:222-266      (relayed-read filter)
 Sources/Relay/C11RelayHC.swift:130                     (every relayed v2 reply passes the filter)
-Sources/TerminalController.swift:9005-9012             (v1 browser verbs refuse a linked machine's viewer)
+Sources/TerminalController.swift:9012-9019             (v1 browser verbs refuse a linked machine's viewer)
 Sources/MarkdownAssetPolicy.swift:182                  (link scheme read from its text)
 ```
 

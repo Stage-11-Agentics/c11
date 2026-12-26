@@ -435,9 +435,10 @@ def show_workspace(name):
         return any(r.get("role") == "AXWindow" and r.get("title") == name for r in dump())
 
     def row():
-        found = [r for r in dump() if name.lower() in text(r).lower() and (r.get("frame") or [999])[0] < 352
-                 and 20 < r["frame"][2] <= 210 and r["frame"][1] > 100 and r["frame"][3] > 8]
-        return min(found, key=lambda r: r["frame"][2] * r["frame"][3], default=None)
+        # The row itself where it has an identifier (its description opens with the name), else its title.
+        rows = [r for r in dump() if (r.get("frame") or [999])[0] < 352 and r["frame"][1] > 62 and r["frame"][3] > 8]
+        return next((r for r in rows if str(r.get("identifier", "")).startswith("sidebar.workspace.") and str(r.get("description", "")).startswith(name + ",")),
+                    next((r for r in rows if name in (r.get("title"), r.get("value"), r.get("description"))), None))
     if not titled():
         click(wait(f"the sidebar row of {name}", row, 15))
         wait(f"{name} as the window's title", titled, 10)

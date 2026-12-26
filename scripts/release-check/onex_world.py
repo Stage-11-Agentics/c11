@@ -125,9 +125,10 @@ def after():
         check(f"1.x world: {name}: the same areas hold the same panels", [a.get("panel_ids") for a in ba] == [a.get("panel_ids") for a in na], f"{len(ba)} areas then {len(na)}")
         check(f"1.x world: {name}: each area keeps its share", len(ba) == len(na) and all(same_share(x, y) for x, y in zip(ba, na)), [share(a) for a in na])
         by_id = {p["id"]: p for p in panels(n)}
-        # The terminal that ran make was titled by that command, so its title is not compared.
-        wrong = [p.get("title") for p in panels(b) if p["id"] not in by_id or by_id[p["id"]].get("type") != p.get("type")
-                 or (by_id[p["id"]].get("title") != p.get("title") and "onex" not in (p.get("title") or ""))]
+        # A terminal is titled by what runs in it: the one that ran make then, and the one running this now.
+        wrong = [(p.get("title"), by_id.get(p["id"], {}).get("title")) for p in panels(b)
+                 if p["id"] not in by_id or by_id[p["id"]].get("type") != p.get("type")
+                 or (by_id[p["id"]].get("title") != p.get("title") and "/tmp/onex-world" not in f"{p.get('title')} {by_id[p['id']].get('title')}")]
         check(f"1.x world: {name}: every panel keeps its type and title", not wrong, wrong or f"{len(panels(b))} panels")
     before, current = json.load(open(f"{OUT}/world-folders-before.json")), folders()
     check("1.x world: the sidebar folders hold the same workspaces", before and before == current, f"{before} then {current}")

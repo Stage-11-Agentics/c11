@@ -365,7 +365,7 @@ class Leg:
         self.out = check.out / name
         self.out.mkdir(parents=True, exist_ok=True)
         self.log = (self.out / "leg.log").open("w")
-        self.steps, self.up, self.deadline = [], False, None
+        self.steps, self.up, self.staged, self.deadline = [], False, False, None
 
     def timed(self, step, work):
         began = time.time()
@@ -398,7 +398,8 @@ class Leg:
 
     def boot(self, *source):
         def up(second):
-            self.deadline = time.time() + LEG_LIMIT_S
+            self.started = time.time()
+            self.deadline = self.started + LEG_LIMIT_S
             self.up = True
             self.timed("clone and boot", lambda: self.script("scripts/sandbox-up.sh", self.run_id, *source, *(["--allow-second"] if second else [])))
         self.check.guests.start(self.run_id, up)
@@ -406,6 +407,7 @@ class Leg:
     def kit(self, old=None, new=False):
         """The kit, and the releases this leg serves or installs, in the guest's shared folder. The
         copies are clones on the host's disk, so they cost no time and no space."""
+        self.staged = True
         self.check.host.run(f'''
 o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
 [ "$3" = - ] || cp -cR "$HOME/{HOST_ROOT}/public/$3/." "$o/kit/old/" 2>/dev/null || {{ mkdir -p "$o/kit/old"; cp -c "$HOME/{HOST_ROOT}/public/$3/"*.* "$o/kit/old/"; }}
@@ -437,14 +439,15 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
     # -- one leg
 
     def __call__(self):
-        began, error, checks = time.time(), "", []
+        asked, error, checks = time.time(), "", []
+        self.started = asked
         try:
             getattr(self, self.name.replace("-", "_"))()
         except (Failed, subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
             error = f"{type(e).__name__}: {e}"[:500] if not isinstance(e, Failed) else str(e)[:500]
         finally:
             try:
-                if self.up and self.deadline:
+                if self.up and self.staged:
                     self.timed("fetch results", self.fetch)
             except (Failed, subprocess.SubprocessError, OSError) as e:
                 error = error or f"results not fetched: {e}"
@@ -461,7 +464,7 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
         failed = [c for c in checks if not c["ok"]]
         ok = bool(checks) and not failed and not error
         row = {"leg": self.name, "run": self.run_id, "ok": ok, "checks": len(checks), "failed": failed, "error": error,
-               "seconds": round(time.time() - began, 1), "steps": self.steps, "inside": inside}
+               "seconds": round(time.time() - self.started, 1), "waited": round(self.started - asked, 1), "steps": self.steps, "inside": inside}
         self.log.close()
         say(f"{self.name}: {'PASS' if ok else 'FAIL'}, {len(checks) - len(failed)} of {len(checks)} checks, {row['seconds']:.0f} s"
             + (f" | {error}" if error else "") + "".join(f" | {c['check']}: {c['seen'][:120]}" for c in failed[:4]))
@@ -528,8 +531,8 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
         self.boot("--no-app")
         self.timed("stage files", lambda: self.kit(old=ADOPTED_BASE, new=True))
         self.timed("stand-in feed", self.feed)
-        # The base is a control: some of its checks fail on that release by design, so they are kept, not judged.
-        rc, base = self.timed("c11h to " + ADOPTED_BASE, lambda: self.migration_e2e("h15-to-2.0", self.check.apps[ADOPTED_BASE]))
+        # The base only makes the world: what its own release did with it is kept, and not judged here.
+        rc, base = self.timed("c11h to " + ADOPTED_BASE, lambda: self.migration_e2e("adopt", self.check.apps[ADOPTED_BASE]))
         say(f"{self.run_id}: base on {ADOPTED_BASE}, {sum(c['ok'] for c in base)} of {len(base)} control checks")
         if not base:
             raise Failed(f"the adopted world was not made (e2e exit {rc})")

@@ -5,13 +5,14 @@
 # panel came back attached (same pid, scrollback, input, nothing typed or resumed).
 #
 #   scripts/c11-2.0-migration-e2e/run.sh --c11h <c11h.app> [--app <2.0.app>] [--c11-1x <c11.app>] [--run-id ID]
-#       [--scenario baseline|h15-to-2.0|twice|back-to-c11h|baseline1x|1x-to-2.0|both|convergence|batch] [--keep] [--reuse] [--allow-second]
+#       [--scenario baseline|adopt|h15-to-2.0|twice|back-to-c11h|baseline1x|1x-to-2.0|both|convergence|batch] [--keep] [--reuse] [--allow-second]
 #       [--app-env K=V,K=V] [--app-sock <guest socket path>]
 #
 # baseline     c11h -> quit -> c11h again (the harness checking itself).
 # h15-to-2.0   c11h -> quit -> the --app build with C11_MIGRATION_QA=1; then a panel gets a journal state,
 #              an agent reads its staged launch prompt, and the messages page opens from c11h's folder,
 #              where a page panel restored on the c11 link's path loads it after a relaunch.
+# adopt        h15-to-2.0's world, adopted by the --app build, checked once and left running (--reuse).
 # twice        h15-to-2.0, then quit and launch the --app build again.
 # back-to-c11h h15-to-2.0, then quit it and launch c11h: its own state and terminals.
 # baseline1x   c11 1.8.x world -> quit -> 1.8.x again (the 1.x checker checking itself).
@@ -296,7 +297,7 @@ case "$scenario" in
   baseline)
     guest relaunch app=/Applications/c11h.app || exit 2
     guest check label=baseline-c11h-relaunch || rc=1 ;;
-  h15-to-2.0|twice|back-to-c11h|both)
+  adopt|h15-to-2.0|twice|back-to-c11h|both)
     guest relaunch "app=$guest_app" "env=$mig_env" $sock_arg || exit 2
     guest check "app=$guest_app" label=first-2.0-launch $sock_arg || rc=1
     guest shot label=first-2.0-launch

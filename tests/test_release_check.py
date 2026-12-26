@@ -93,22 +93,28 @@ class Admission(unittest.TestCase):
         guests.active = {}
         self.assertIsNone(guests.refusal([], 50))
 
-    def test_starts_are_decided_one_at_a_time(self):
+    def test_guests_start_in_the_queue_order_and_the_second_waits_for_the_first_to_be_up(self):
         host, order = StandInHost(100), []
         guests = rc.Guests(host, 2)
+        guests.queue = ["a", "b", "c"]
 
         def up(name):
             def boot(second):
-                order.append((name, second))
+                order.append((name, second, list(host.up)))
                 time.sleep(0.05)
                 host.up.append("c11-sb-" + name)
             return boot
-        threads = [threading.Thread(target=guests.start, args=(n, up(n))) for n in ("a", "b")]
+        threads = [threading.Thread(target=guests.start, args=(n, up(n)), daemon=True) for n in ("c", "b", "a")]
         for t in threads:
             t.start()
-        for t in threads:
-            t.join(10)
-        self.assertEqual(sorted(second for _, second in order), [False, True])
+        threads[1].join(10)
+        threads[2].join(10)
+        self.assertEqual(order, [("a", False, []), ("b", True, ["c11-sb-a"])])
+        host.up.remove("c11-sb-a")
+        guests.active.pop("a")
+        threads[0].join(10)
+        self.assertEqual(order[2], ("c", True, ["c11-sb-b"]))
+        self.assertEqual(guests.queue, [])
 
     def test_a_failed_boot_gives_its_slot_back(self):
         guests = rc.Guests(StandInHost(100), 1)

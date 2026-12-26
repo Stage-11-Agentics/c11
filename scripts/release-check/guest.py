@@ -16,6 +16,8 @@ Legs:
                                    running, must live through the update (run= names the e2e's run)
              app=<path>            the installed app (default /Applications/c11.app)
 
+  settle   the app the guest was started with has made its first terminals (app=<path>)
+
 Files come from the kit folder this script is in; everything it writes goes to out=<folder>.
 Refuses to run anywhere but a sandbox guest. Exit 0 only when every check passed.
 """
@@ -483,7 +485,26 @@ def run_smoke():
         check("a terminal opened by the new version takes typed input", False, e)
 
 
-LEGS = {"update": leg_update}
+def leg_settle():
+    """The launched app has made its first terminals: every shell is up, none came or went for 3 s."""
+    ready(hc=True)
+
+    def shells():
+        up = holders()
+        return {p for p, parent, _ in processes() if parent in up}
+    seen, since = shells(), time.time()
+    end = time.time() + 45
+    while time.time() - since < 3:
+        now = shells()
+        if now != seen or not now:
+            seen, since = now, time.time()
+        if time.time() > end:
+            raise Stop("the first launch's terminals did not settle in 45s")
+        time.sleep(0.3)
+    check("the first launch settled", True, f"{len(seen)} shells")
+
+
+LEGS = {"update": leg_update, "settle": leg_settle}
 
 
 def main():

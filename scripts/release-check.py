@@ -295,7 +295,7 @@ def staged_release(host, folder, tag, wait_minutes):
 # ---------------------------------------------------------------- guests
 
 class Guests:
-    """Admission: who may start a guest, and when. One caller at a time decides and clones."""
+    """Admission: who may start a guest, and when. One caller at a time decides, in the queue's order."""
 
     def __init__(self, host, most):
         self.host, self.most = host, most
@@ -313,47 +313,47 @@ class Guests:
             return None if free >= guest_floors.START_GIB else f"{free} GiB free, {guest_floors.START_GIB} needed to start"
         if len(self.active) >= self.most:
             return "every slot is in use"
+        if len(running) < len(self.active):
+            return "the first guest is not up yet"
         if self.crossed:
             return "free space crossed the go-on floor: one guest at a time from here"
         return None if free >= guest_floors.SECOND_GIB else f"{free} GiB free, {guest_floors.SECOND_GIB} needed for a second guest"
 
     def start(self, run, up):
-        """Wait for a slot, then run up(second) with admission held, so two starts never race."""
+        """Wait for this run's turn and a slot, then boot with up(second)."""
         deadline, last = time.time() + ADMIT_LIMIT_S, None
         with self.lock:
-            self.queue.append(run)
+            if run not in self.queue:
+                self.queue.append(run)
         try:
-            return self.admit(run, up, deadline, last)
+            while True:
+                why, second = "", None
+                with self.lock:
+                    if self.queue[0] == run and len(self.active) < self.most:
+                        running, free = self.host.state()
+                        self.note(free)
+                        why = self.refusal(running, free)
+                        if why is None:
+                            second = bool(self.active)
+                            self.active[run] = time.time()
+                if second is not None:
+                    break
+                if why and why != last and "not up yet" not in why:
+                    say(f"{run}: waits, {why}")
+                last = why or last
+                if time.time() > deadline:
+                    raise Failed(f"no guest slot in {ADMIT_LIMIT_S // 60} min: {last}")
+                time.sleep(2)
         finally:
             with self.lock:
-                if run in self.queue:
-                    self.queue.remove(run)
-
-    def admit(self, run, up, deadline, last):
-        while True:
+                self.queue.remove(run)
+        say(f"{run}: guest starts ({'second' if second else 'first'}, {free} GiB free)")
+        try:
+            return up(second)
+        except BaseException:
             with self.lock:
-                if len(self.active) < self.most and self.queue[0] == run:
-                    running, free = self.host.state()
-                    self.note(free)
-                    why = self.refusal(running, free)
-                    if why is None:
-                        second = bool(self.active)
-                        self.active[run] = time.time()
-                        self.queue.remove(run)
-                        say(f"{run}: guest starts ({'second' if second else 'first'}, {free} GiB free)")
-                        try:
-                            return up(second)
-                        except BaseException:
-                            self.active.pop(run, None)
-                            raise
-                else:
-                    why = "every slot is in use"
-            if why != last and why != "every slot is in use":
-                say(f"{run}: waits, {why}")
-            last = why
-            if time.time() > deadline:
-                raise Failed(f"no guest slot in {ADMIT_LIMIT_S // 60} min: {why}")
-            time.sleep(2)
+                self.active.pop(run, None)
+            raise
 
     def note(self, free):
         self.lowest = free if self.lowest is None else min(self.lowest, free)
@@ -558,12 +558,15 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
         self.boot("--host-app", self.check.stage["path"] + "/c11.app")
         self.timed("stage files", self.kit)
         app = f"/Users/admin/c11-sandbox/apps/{self.run_id}/c11.app"
+        # The proof quits the app first thing. Quit while its first terminals are being made, c11 brings them
+        # back reconnecting, and the proof's first terminal takes no input.
+        self.timed("first launch settles", lambda: self.guest("/usr/bin/python3", "-u", SHARE + "/kit/guest.py", "settle", "app=" + app, "out=" + SHARE + "/settle"))
         rc, text = self.timed("the proof", lambda: self.guest("/usr/bin/env", "RUN=rc", "/bin/bash", SHARE + "/kit/whats-new-guest-proof.sh", app, ok=tuple(range(256))))
         found = re.findall(r"RESULT (.*?): (\S.*)", text)
         checks = [{"check": name, "ok": seen.startswith("pass") or KNOWN_WHATSNEW in name, "seen": seen + (" (known)" if KNOWN_WHATSNEW in name and not seen.startswith("pass") else "")}
                   for name, seen in found]
         self.verdict(checks + [{"check": "the proof ran to its end", "ok": rc in (0, 1) and len(found) >= 30, "seen": f"exit {rc}, {len(found)} results"}])
-        self.check.host.run('cd "$HOME/.c11-sandbox/out/$1"; for f in *.png *.log *.out; do [ ! -f "$f" ] || mv "$f" results/; done', self.run_id)
+        self.check.host.run('cd "$HOME/.c11-sandbox/out/$1"; for f in *.png *.log *.out *.txt; do [ ! -f "$f" ] || mv "$f" results/; done', self.run_id)
 
 
 class Check:
@@ -597,11 +600,9 @@ class Check:
         stop = threading.Event()
         threading.Thread(target=self.guests.watch, args=(stop,), daemon=True).start()
         legs = [Leg(self, name) for name in self.legs]
+        self.guests.queue = [leg.run_id for leg in legs if not (leg.name == "own" and not self.args.own)]
         with concurrent.futures.ThreadPoolExecutor(max(1, len(legs))) as pool:
-            running = []
-            for leg in legs:
-                running.append(pool.submit(leg))
-                time.sleep(0.5)  # the first leg named is the first to ask for a slot
+            running = [pool.submit(leg) for leg in legs]
             rows = [f.result() for f in running]
         stop.set()
         return rows

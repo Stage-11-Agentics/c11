@@ -2081,6 +2081,34 @@ extension HCSessionTests {
         await assertSharedConnectionKept(session, log, "closed during the claim")
     }
 
+    /// C11-779: c11 quits while one terminal is being sent to hc and another is about to be. The quit waits for
+    /// the first, so its record names its terminal, and the second is never sent.
+    func testQuittingFinishesTheCreationBeingSentAndSendsNoOther() async throws {
+        let (sent, held) = (UUID(), UUID()), running = HCTestConnectGate()
+        let (session, log, store, _) = try await sharedConnection { request, inventory in
+            await running.pause()
+            return try await Self.listedRun(request, inventory, address: "t1")
+        }
+        let creating = Task { await session.create(HCCreateRequest(identity: HCPanelIdentity(panelID: sent, origin: .fresh),
+                                                                   creationID: UUID(), argv: ["sh"])) }
+        await running.waitUntilPaused()
+        let finished = HCTestSwitch()
+        let quitting = Task { await session.finishSendingCreationsForQuit(); finished.set() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(finished.isOn, "the quit waits for the creation hc is running")
+        let late = await session.create(HCCreateRequest(identity: HCPanelIdentity(panelID: held, origin: .fresh),
+                                                        creationID: UUID(), argv: ["sh"]))
+        guard case .rejectedBeforeTransmission(.cancelled) = late else { return XCTFail("nothing new is sent; got \(late)") }
+        await running.release()
+        await quitting.value
+        let record = try await store.read(panelID: sent)
+        XCTAssertEqual(record?.phase, .bound, "the next launch finds its terminal")
+        let other = try await store.read(panelID: held)
+        XCTAssertEqual(other?.endEvidence?.kind, .createRejected, "the next launch starts it afresh")
+        XCTAssertEqual(log.read().filter { $0 == "terminal.run" }.count, 1)
+        _ = await creating.value
+    }
+
     /// C11H-415: hc ends everything that carries a terminal's `HC_SCOPE` token,
     /// and c11 opened from that terminal with `open -a` carries it. Closing the
     /// panel must never end c11: the end waits, with no `terminal.kill`, and

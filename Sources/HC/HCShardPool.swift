@@ -52,11 +52,14 @@ protocol HCShardSession: HCSession, HCInventorySource {
     /// C11H-313: record in this shard's store that a creation the pool
     /// stopped before any shard's `create` never ran.
     func recordNeverRun(_ request: HCCreateRequest) async
+    /// C11-779: start sending no more creations, and return once those being sent have their answer.
+    func finishSendingCreationsForQuit() async
 }
 
 extension HCShardSession {
     func stopForQuit(deadlineUptimeNanoseconds: UInt64) async -> HCQuitStopOutcome { .notRunning }
     func recordNeverRun(_ request: HCCreateRequest) async {}
+    func finishSendingCreationsForQuit() async {}
 }
 
 /// What stopping one shard's core at quit came to (C11H-267).
@@ -324,6 +327,13 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
             var outcomes: [Int: HCQuitStopOutcome] = [:]
             for await (index, outcome) in group { outcomes[index] = outcome }
             return outcomes
+        }
+    }
+
+    /// C11-779: every shard at once, as the app quits; the caller bounds it.
+    func finishSendingCreationsForQuit() async {
+        await withTaskGroup(of: Void.self) { group in
+            for shard in shards { group.addTask { await shard.session.finishSendingCreationsForQuit() } }
         }
     }
     let placement: HCShardPlacement

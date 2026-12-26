@@ -529,11 +529,25 @@ final class PanelLinkPolicyTests: XCTestCase {
 /// C11-735: web origins the operator lists in Settings may open panel links
 /// from their top-level pages, on the same native click a local page needs.
 final class PanelLinkListedOriginTests: XCTestCase {
+    /// Collects the frames a page reports, and the reason if its load fails.
     @MainActor
-    private final class FrameProbe: NSObject, WKScriptMessageHandler {
+    private final class FrameProbe: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var frames: [WKFrameInfo] = []
+        var loadFailure: String?
+        var main: WKFrameInfo? { frames.first { $0.isMainFrame } }
+        var sub: WKFrameInfo? { frames.first { !$0.isMainFrame } }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             frames.append(message.frameInfo)
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            loadFailure = "load failed: \(error)"
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            loadFailure = "load failed: \(error)"
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            loadFailure = "web content process ended"
         }
     }
 
@@ -698,17 +712,26 @@ final class PanelLinkListedOriginTests: XCTestCase {
         ]
         let html = "<script>webkit.messageHandlers.probe.postMessage('main')</script>"
             + "<iframe srcdoc=\"<script>webkit.messageHandlers.probe.postMessage('sub')</script>\"></iframe>"
-        let deadline = Date().addingTimeInterval(10)
+        // Each page starts its own web content process, the first from cold, which
+        // a loaded host can hold for many seconds. The wait ends when both frames
+        // report or the load fails; the bound is for a hang, and stays under the
+        // suite's 60 s limit so the failure names the page.
+        let started = Date()
+        let deadline = started.addingTimeInterval(50) // shared by all six pages
         for (base, admitted) in cases {
             let probe = FrameProbe()
             let configuration = WKWebViewConfiguration()
             configuration.userContentController.add(probe, name: "probe")
             defer { configuration.userContentController.removeScriptMessageHandler(forName: "probe") }
             let webView = WKWebView(frame: .zero, configuration: configuration)
+            webView.navigationDelegate = probe
             webView.loadHTMLString(html, baseURL: URL(string: base))
-            while probe.frames.count < 2, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-            let main = try XCTUnwrap(probe.frames.first { $0.isMainFrame }, base)
-            let sub = try XCTUnwrap(probe.frames.first { !$0.isMainFrame }, base)
+            while probe.main == nil || probe.sub == nil, probe.loadFailure == nil, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            let outcome = "\(probe.loadFailure ?? "no message"), \(Int(Date().timeIntervalSince(started))) s into the test"
+            let main = try XCTUnwrap(probe.main, "\(base) main frame: \(outcome)")
+            let sub = try XCTUnwrap(probe.sub, "\(base) subframe: \(outcome)")
             for frame in [main, sub] {
                 let click = PanelLinkWebClick(
                     policy: PanelLinkActivationPolicy(trusted: true, supported: true, isMainFrame: frame.isMainFrame,
@@ -1369,7 +1392,8 @@ final class ExternalPanelLinkPresenterKeyTests: XCTestCase {
             // runner is inactive, which would make this check vacuous.
             try XCTSkipUnless(second.isKeyWindow, "the runner could not make a window key")
             if viaExpiry {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+                let deadline = Date().addingTimeInterval(10) // the prompt expires at 0.5 s; only a hang reaches this
+                while presenter.isPresenting, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
             } else {
                 prompt.performClose(nil)
             }

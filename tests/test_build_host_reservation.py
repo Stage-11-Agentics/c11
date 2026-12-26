@@ -36,7 +36,7 @@ class Base(unittest.TestCase):
         self.stub = self.base / "stub"
         self.stub.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("C11_")}
-        self.env.update(HOME=str(self.base), RESERVE_STUB=str(self.stub), C11_BUILD_HOST_RESERVE=str(STUB),
+        self.env.update(HOME=str(self.base), PYTHONDONTWRITEBYTECODE="1", RESERVE_STUB=str(self.stub), C11_BUILD_HOST_RESERVE=str(STUB),
                         C11_ATLAS_SLOTS_DIR=str(self.base / "slots"), C11_ATLAS_SLOT_POLL_SECONDS="0.02",
                         C11_ATLAS_ADMISSION_LOG=str(self.base / "admission.jsonl"),
                         C11_RESERVE_EVENTS=str(self.base / "events.jsonl"), C11_BUILD_LOCK_TIMEOUT="15",
@@ -467,12 +467,15 @@ class ReleaseHold(Base):
 
     def test_another_projects_hold_stops_the_cut_and_stays(self):
         self.hold("neighbour")
-        run = self.start()
-        self.assertEqual(run.returncode, 75)
-        self.assertIn("Needs you:\n1. ", run.stdout)
-        self.tool("stop")
-        self.assertEqual(self.holder(), "neighbour")
-        self.assertEqual(self.calls("release"), [])
+        for name in ("a working tool", "no-status"):
+            with self.subTest(name):
+                (self.stub / name).touch()
+                run = self.start()
+                self.assertEqual(run.returncode, 75, run.stdout)
+                self.assertIn("Needs you:\n1. ", run.stdout)
+                self.tool("stop")
+                self.assertEqual(self.holder(), "neighbour")
+                self.assertEqual(self.calls("release"), [])
 
     def test_no_tool_or_no_host_goes_ahead_and_says_so(self):
         for name, args, env in (("missing", (), {"C11_BUILD_HOST_RESERVE": "/nonexistent"}),

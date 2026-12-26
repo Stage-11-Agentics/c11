@@ -159,7 +159,9 @@ def join(tool, registry, a):
     """Take or renew the hold for this step, never shortening one taken by hand; (exit code, text)."""
     answered, hold = tool.ours()
     if not answered:
-        return None, "the reservation tool gave no answer"  # a hold by hand may be there: touch nothing
+        # A hold by hand may be there, so touch nothing; but another project's still stops the cut.
+        code, text = tool.call("gate", "--project", PROJECT, "--need", "0")
+        return (3, text) if code == 3 else (None, "the reservation tool gave no answer")
     if hold is None or by_hand(hold):
         registry.covered = None  # its owner let it go, or has just set it anew
     entry = {"until": time.time() + a.minutes * 60 + 30, "why": marked(a.why, a.id), "seat": a.seat}

@@ -23,7 +23,10 @@
 #              timed) with the survivor's everyday verbs, a crash after each adopt step, a host
 #              end then convergence, 1.8.1 -> 2.0, and both with a crash mid keep-aside.
 #
-# Output: build-remote/mig-e2e-<run-id>/ (verdict JSONs, screenshots, guest log,
+# An app given as host:<path> is already on the Tart host: it is copied from there, not sent. --c11h may be
+# left out where no c11h runs (baseline1x, 1x-to-2.0) and --app is given.
+#
+# Output: build-remote/mig-e2e-<run-id>/ (or MIG_OUT) (verdict JSONs, screenshots, guest log,
 # the migration log). Exit 0 all checks pass, 1 a check failed, 2 the harness failed.
 # Runs only in a guest; never against the operator's session.
 set -u
@@ -47,7 +50,7 @@ while (( $# )); do
   esac
 done
 [[ -n "$run_id" ]] || run_id="mig-$(date +%H%M%S)"
-out="$root/build-remote/mig-e2e-$run_id"
+out="${MIG_OUT:-$root/build-remote/mig-e2e-$run_id}"
 mkdir -p "$out"
 log="$out/guest.log"
 cd "$root"
@@ -98,7 +101,7 @@ PY
 fetched=0
 cleanup() {
   # Whatever was recorded comes back on every exit, before the guest goes.
-  [[ -n "${GUEST_APP:-}" ]] && fetch_results
+  [[ -n "${GUEST_APP:-}$app" ]] && fetch_results
   (( reuse || keep )) || scripts/sandbox-down.sh "$run_id" >/dev/null 2>&1 || print -u2 -r -- "sandbox-down $run_id failed; run it again"
 }
 trap cleanup EXIT INT TERM
@@ -108,22 +111,28 @@ if [[ -n "${MIG_DRY:-}" ]]; then
 else
 eval "$(bash -c 'source scripts/sandbox-common.sh; sandbox_load_meta "$1"; printf "GUEST_APP=%q\n" "$GUEST_APP"' _ "$run_id")"
 fi
-[[ -n "${GUEST_APP:-}" ]] || { print -u2 -r -- "no guest metadata for $run_id"; exit 2 }
+# A guest brought up with --no-app names no app; the apps this run pushes are then all there is.
+[[ -n "${GUEST_APP:-}" || ( -n "$app" && "$reuse" == 1 ) ]] || { print -u2 -r -- "no guest metadata for $run_id"; exit 2 }
 
 # Copy a local .app into the guest at /tmp/migw-apps/<name>, through the Tart host.
 push_app() {
   if [[ -n "${MIG_DRY:-}" ]]; then print -r -- "DRY push $1"; return 0; fi
-  local src=$1 base=${1:t} rel=".c11-sandbox/mig-apps/$run_id" guest_clear
+  local src=$1 base=${1:t} rel=".c11-sandbox/mig-apps/$run_id" guest_clear from
   # A kept guest (--keep, --reuse) still holds the earlier copy, read-only folders and all.
   guest_clear=$(bash -c 'source scripts/sandbox-common.sh; sandbox_clear_command /tmp/migw-apps "$1"' _ "$base") || return 1
-  COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_stage_tar "$1" "$2"' _ "$rel" "$base" || return 1
+  if [[ "$src" == host:* ]]; then
+    from="$(printf '%q' "${${src#host:}:h}")"
+  else
+    from="\"\$HOME/$rel\""
+    COPYFILE_DISABLE=1 tar -C "${src:h}" -cf - "$base" | bash -c 'source scripts/sandbox-common.sh; sandbox_stage_tar "$1" "$2"' _ "$rel" "$base" || return 1
+  fi
   bash -c 'source scripts/sandbox-common.sh; sandbox_on_host' <<EOF
 set -eu
 $(bash -c 'source scripts/sandbox-common.sh; sandbox_host_prelude')
 load_meta $(printf '%q' "$run_id")
 ip="\$(guest_ip "\$VM")"
 guest_ssh_run "\$ip" $(printf '%q' "$guest_clear") </dev/null
-COPYFILE_DISABLE=1 tar -C "\$HOME/$rel" -cf - $(printf '%q' "$base") | guest_receive_tar "\$ip" /tmp/migw-apps
+COPYFILE_DISABLE=1 tar -C $from -cf - $(printf '%q' "$base") | guest_receive_tar "\$ip" /tmp/migw-apps
 EOF
 }
 
@@ -145,7 +154,7 @@ if [[ -z "${MIG_DRY:-}" ]]; then
 fi
 # The c11h app every scenario installs at /Applications/c11h.app.
 c11h_guest="$GUEST_APP"
-if [[ -n "$app" ]]; then
+if [[ -n "$app" && ( -n "$c11h_app" || "$scenario" != (baseline1x|1x-to-2.0) ) ]]; then
   push_app "$c11h_app" || { print -u2 -r -- "could not push $c11h_app"; exit 2 }
   c11h_guest="/tmp/migw-apps/${c11h_app:t}"
 fi

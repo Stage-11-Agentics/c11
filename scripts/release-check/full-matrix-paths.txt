@@ -1,0 +1,40 @@
+# A release whose diff touches one of these runs the full matrix (scripts/release-check.py select).
+# <path> <area>: a path ending in / is a folder, any other is one file. A file belongs here when a
+# fault in it could lose or misread what an older version left on disk, or stop the new version from
+# starting on it: the migrations, the session store and journal, and startup with its update path.
+
+Sources/Migration/ migration
+Sources/C11Identity.swift migration
+Sources/WhatsDifferent.swift migration
+Sources/WhatsDifferentView.swift migration
+
+Sources/SessionPersistence.swift store
+Sources/SessionSaveScheduling.swift store
+Sources/PersistedMetadata.swift store
+Sources/WorkspaceSnapshot.swift store
+Sources/WorkspaceSnapshotCapture.swift store
+Sources/WorkspaceSnapshotConverter.swift store
+Sources/WorkspaceSnapshotSet.swift store
+Sources/WorkspaceSnapshotStore.swift store
+Sources/Conversation/Store.swift store
+Sources/Conversation/SnapshotBridge.swift store
+Sources/LaunchPromptStore.swift store
+Sources/HCRestoreLifecycleStore.swift store
+Sources/HC/HCCreationIntentStore.swift store
+Sources/HC/HCShardIdentity.swift store
+Sources/Journal/ journal
+
+Sources/c11App.swift startup
+Sources/AppDelegate.swift startup
+Sources/Relaunch/ startup
+Sources/Update/ startup
+Sources/HC/HCLauncher.swift startup
+Sources/HC/HCAbandonedSessions.swift startup
+Sources/HC/HCRecoveryCoordinator.swift startup
+Sources/HCRecoveredTerminalController.swift startup
+Sources/HCRecoveredTerminalPlanner.swift startup
+Sources/HCHostEndRecovery.swift startup
+Sources/Conversation/StartupConversationAudit.swift startup
+Resources/hc/ startup
+Resources/Info.plist startup
+c11.entitlements startup

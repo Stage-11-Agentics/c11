@@ -128,7 +128,7 @@ case "dump", "find", "press", "menu", "openmenu", "raise", "focus", "keywin":
                                ("help", kAXHelpAttribute), ("identifier", "AXIdentifier"), ("placeholder", kAXPlaceholderValueAttribute)] {
                     if let s = str(e, n), !s.isEmpty { row[k] = s }
                 }
-                if row.count > 2 { out.append(row) }
+                if row.count > 2 { if let f = frame(e) { row["frame"] = f }; out.append(row) }
             }
         }
         emit(out)

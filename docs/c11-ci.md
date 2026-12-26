@@ -75,17 +75,18 @@ The build host is shared with other projects. Its reservation tool (`C11_BUILD_H
 | Job | Cores (N) | Another project holds the host | Too few cores are free |
 |---|---:|---|---|
 | Seat build (`remote-build.sh`, and anything else admitted without a row of its own) | 8 | waits, up to the 90-minute admission limit | waits up to 10 minutes, then goes: it is niced |
-| `c11/pr-swift` | 8 | waits; nothing is posted | waits up to 30 seconds, then goes: it outranks the niced builds |
-| The poller's warm build of main | 8 | waits | waits |
-| `c11/main-atlas` | 8 | defers after its 10-minute lane wait, and tries again | the same |
+| `c11/pr-swift` | 4 | waits; nothing is posted | waits up to 30 seconds, then goes: it outranks the niced builds |
+| The poller's warm build of main | 4 | waits | waits |
+| `c11/main-atlas` | 4 | defers after its 10-minute lane wait, and tries again | the same |
 | Host-app and DeepSeek Harness lanes, build | 8 | defers after 20 minutes | the same |
 | Host-app and DeepSeek Harness lanes, guest | 4 | defers after 15 minutes | the same |
-| Perf lane | 8 | waits, up to the 90-minute admission limit | the same: a busy host skews what it measures |
+| Perf lane | 6 | waits, up to the 90-minute admission limit | the same: a busy host skews what it measures |
 | A guest from `sandbox-up.sh` | 4 | waits, and says so | refuses at once, with the numbers |
 | A release cut (`release-local.sh`, `release-check.py`) | 12, 4 with `--reuse-build`, 8 for the check | stops with a numbered "Needs you" item | the same, with the tool's own question |
 
-- **N is measured,** as the mean cores a job's process tree uses over its busiest minute. A guest's is its virtual CPUs, a release build's its `-jobs` cap.
+- **N is measured,** as the mean cores a job's processes use over their busiest minute: these builds are mostly incremental, so a short burst to 15 or 20 cores says little. A guest's is its virtual CPUs, a release build's its `-jobs` cap.
 - **A waiting build holds no lane,** so c11's own release or another job can take it. After a hold ends, the host must stay free for two looks 15 seconds apart, because a release often ends one step and starts the next a second later.
+- **Each run of a cut has its own hold,** so a second run of the same tag that stops early lets nothing go. A hold somebody took by hand ends when they said, whatever a cut does beside it.
 - **A hold of c11's own lets c11's jobs through.** Work that is already running when a hold begins is never stopped.
 - **The gate never holds a job by its own fault.** Where the tool is missing (a GitHub runner, a guest, the laptop), fails, or gives no answer in 15 seconds, the job goes ahead and logs `reservation gate skipped: <why>`.
 - **Every wait is one JSON line** (`reserve-wait`: job, need, free cores, holder, reason, seconds waited, outcome), in the job's own log: a seat build's output, the poller's `state/decisions.jsonl`, the backstop's and the lanes' `state/events.jsonl`. An admitted build's row in `admission.jsonl` carries it too.

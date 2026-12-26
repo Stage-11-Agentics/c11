@@ -86,7 +86,7 @@ class Turn:
             self._row("gave-up")
 
     def _row(self, outcome):
-        self.report({"event": "reserve-wait", "time": "now", "job": "pr-warm" if self.warm else "pr-gate", "need": 8,
+        self.report({"event": "reserve-wait", "time": "now", "job": "pr-warm" if self.warm else "pr-gate", "need": 4,
                      "free_cores": 24.0, "holder": "neighbour", "seconds_waited": 1.0, "outcome": outcome})
 
 
@@ -1298,7 +1298,7 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
         self.assertEqual([(d["reason"], d["detail"]) for d in blocked], [("build-host", "neighbour holds it until 01:20")])
         wait, = [d for d in decisions if d.get("decision") == "reserve-wait"]
         self.assertEqual((wait["job"], wait["need"], wait["holder"], wait["seconds_waited"], wait["outcome"]),
-                         ("pr-gate", 8, "neighbour", 1.0, "go"))
+                         ("pr-gate", 4, "neighbour", 1.0, "go"))
         start, = [d for d in decisions if d.get("decision") == "gate-start"]
         self.assertEqual(start["host"], "go: 24.0 free cores, no hold")
 
@@ -1314,7 +1314,7 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
 
     def test_a_warm_build_waits_for_the_host_and_never_ahead_of_a_head(self):
         world = self.warm_world()
-        world.host_busy = "3.0 free cores, needs 8"
+        world.host_busy = "3.0 free cores, needs 4"
         supervisor = poller.Supervisor(self.root, world)
         for _ in range(3):
             self.assertEqual(supervisor.poll_once(), "idle")

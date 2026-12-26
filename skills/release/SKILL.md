@@ -39,7 +39,9 @@ do this themselves through `scripts/release_hold.py`; take no hold by hand.
   release check). Put that item to the operator at once, word for word, with the minutes it would save.
   Lowering the priority of another project's work is the operator's yes to give; no script does it.
   Afterwards run the same command again. `C11_RELEASE_NEED_CORES=0` starts it on fewer cores.
-- `release-hold.log` beside the run's other logs has each renewal, and a hold that was lost.
+- `release-hold.<pid>.log` beside the run's other logs has each renewal. If the machine slept past the hold, or the
+  host was out of reach when the run began, the hold is taken again as soon as it can be; the run's last
+  lines say so when another project had the host in between.
 - A host without the reservation tool, or one that can't be reached for it, stops nothing: the script says
   `reservation skipped, going ahead`.
 

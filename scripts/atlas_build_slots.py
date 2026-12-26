@@ -90,11 +90,11 @@ RESERVE_PROJECT = "c11"
 RESERVE_CALL_SECONDS = 15.0  # The tool samples the CPU for a second and gives itself ten.
 RESERVE_POLL_SECONDS = 15.0
 RESERVE_JOBS = {
-    "fu-371r": ("pr-gate", 8, 15.0),  # Outranks the niced seat builds, on a two-minute budget. Its looks fall
+    "fu-371r": ("pr-gate", 4, 15.0),  # Outranks the niced seat builds, on a two-minute budget. Its looks fall
                                       # 10 to 20 s apart, so 15 here is 30 at most.
-    "astra-466": ("main-backstop", 8, None),
+    "astra-466": ("main-backstop", 4, None),
     "c11-host-tests": ("host-tests-build", 8, None),
-    "c11-perf-lane": ("perf-lane", 8, None),  # A busy host would skew what it measures.
+    "c11-perf-lane": ("perf-lane", 6, None),  # A busy host would skew what it measures.
 }
 RESERVE_SEAT = ("seat-build", 8, 600.0)  # Niced, so it yields the cores it starts without.
 

@@ -140,7 +140,7 @@ class Admission(Base):
     def test_a_job_that_may_not_go_short_defers_at_its_own_limit(self):
         self.free(3)
         out = self.done(self.build("astra-466", C11_BUILD_LOCK_TIMEOUT="0.6"), code=75)
-        self.assertIn("[atlas-slots] admission timed out waiting for the build host: 3.0 free cores, needs 8", out)
+        self.assertIn("[atlas-slots] admission timed out waiting for the build host: 3.0 free cores, needs 4", out)
         self.assertEqual([(w["job"], w["outcome"]) for w in self.waits()], [("main-backstop", "gave-up")])
 
     def test_the_tool_finds_the_systems_own_commands_under_a_lanes_short_path(self):

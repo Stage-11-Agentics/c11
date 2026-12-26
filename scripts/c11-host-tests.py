@@ -49,7 +49,6 @@ GUEST_WAIT_S = 900          # how long a built run waits for a free guest before
 RUN_TIMEOUT_S = 5400        # the whole run: covers admission + build + guest wait + guest phase
 QUIET_AFTER_SANDBOX_S = 600 # an owner between sandbox-down and sandbox-up keeps the guest
 MAX_LOAD = 40.0
-MIN_FREE_GIB = 45
 MAX_INFRA_PER_TIP = 3
 BOARD_TIMEOUT_S = 120
 FAILURE_TEXT_CHARS = 200
@@ -110,6 +109,37 @@ def load_average() -> float | None:
 def free_gib(path: Path) -> float:
     usage = shutil.disk_usage(path)
     return usage.free / (1 << 30)
+
+
+FLOORS = None
+
+
+def guest_floors(scripts: Path | None = None):
+    """The disk floors, from `scripts`/guest_floors.py. The installed copy of this file is alone in its
+    folder, so run() names the tested checkout; a copy imported from a checkout finds its sibling."""
+    global FLOORS
+    if scripts is not None or FLOORS is None:
+        path = (scripts or Path(__file__).resolve().parent) / "guest_floors.py"
+        if not path.is_file():
+            raise RuntimeError(f"no guest disk floors: {path} is missing from the checkout")
+        spec = importlib.util.spec_from_file_location("c11_guest_floors", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        FLOORS = module
+    return FLOORS
+
+
+def vm_folder() -> Path:
+    """Where the guests' disks live, so free space is read on the volume they fill."""
+    home = Path(os.environ.get("TART_HOME", str(Path.home() / ".tart")))
+    return home if home.exists() else Path.home()
+
+
+def require_room_to_go_on() -> None:
+    """Between a guest's phases. BlockingIOError defers the run; the caller's teardown takes the guest."""
+    free, floor = free_gib(vm_folder()), guest_floors().GO_ON_GIB
+    if free < floor:
+        raise BlockingIOError(f"only {free:.0f} GiB free with the guest up, under {floor}")
 
 
 def kill_tree(pid: int, grace: float = 10.0) -> None:
@@ -198,7 +228,7 @@ def guest_gate(running_vms: list[str], sandbox_activity_age_s: float | None, loa
         return f"sandbox activity {int(sandbox_activity_age_s)}s ago"
     if load is not None and load >= MAX_LOAD:
         return f"one-minute load {load}"
-    if free < MIN_FREE_GIB:
+    if free < guest_floors().START_GIB:
         return f"only {free:.0f} GiB free"
     return None
 
@@ -622,7 +652,7 @@ class Guest:
         lock.acquire(budget(deadline, 120), lambda: self.yielded)
         try:
             self._check(deadline)
-            reason = guest_gate(running_vms(), None, None, MIN_FREE_GIB)
+            reason = guest_gate(running_vms(), None, None, guest_floors().START_GIB)
             if reason:
                 raise BlockingIOError(reason)
             self._tart(deadline, "clone", GOLDEN, self.vm)
@@ -886,6 +916,7 @@ def run_guest(run_id: str, run_dir: Path, products: Path, worktree: Path, skips:
 
     try:
         timing.update(guest.boot(deadline))
+        require_room_to_go_on()
         t = time.monotonic()
         step(guest.ssh, "/bin/rm -rf $HOME/c11-ht; mkdir -p $HOME/c11-ht", cap=60)
         step(guest.push, XCODE_APP.parent, [XCODE_APP.name], "c11-ht")
@@ -901,6 +932,7 @@ def run_guest(run_id: str, run_dir: Path, products: Path, worktree: Path, skips:
              excludes=(".git", "ghostty/.zig-cache", "ghostty/zig-out", "build-*", ".build"))
         timing["copy_seconds"] = round(time.monotonic() - t, 1)
         skip_args = " ".join(shlex.quote("-skip-testing:" + s) for s in skips)
+        require_room_to_go_on()
         log_path = run_dir / "test.log"
         with log_path.open("w") as out:
             step(guest.ssh, GUEST_RUN.replace("__SKIPS__", skip_args), stdout=out)
@@ -1097,7 +1129,8 @@ def run(root: Path, ref: str, force: bool, dry_run: bool) -> int:
             append_jsonl(events, {"time": now_iso(), "event": decision, "tip": tip})
             log(f"skipped: {decision} at {tip[:10]}")
             return 0
-        reason = guest_gate([], None, load_average(), free_gib(root))
+        guest_floors(worktree / "scripts")
+        reason = guest_gate([], None, load_average(), free_gib(vm_folder()))
         if reason:
             append_jsonl(events, {"time": now_iso(), "event": "deferred", "tip": tip, "reason": reason})
             log(f"deferred: {reason}")
@@ -1128,7 +1161,7 @@ def run(root: Path, ref: str, force: bool, dry_run: bool) -> int:
         # Wait for a free guest; owners always come first.
         waited = time.monotonic()
         while True:
-            reason = guest_gate(running_vms(), sandbox_activity_age(), load_average(), free_gib(root))
+            reason = guest_gate(running_vms(), sandbox_activity_age(), load_average(), free_gib(vm_folder()))
             if reason is None:
                 break
             if time.monotonic() - waited > GUEST_WAIT_S:
@@ -1142,7 +1175,9 @@ def run(root: Path, ref: str, force: bool, dry_run: bool) -> int:
         try:
             run_guest(run_id, run_dir, Path(build["products"]), worktree, skips, live, timing, root)
         except BlockingIOError as busy:
-            append_jsonl(events, {"time": now_iso(), "event": "deferred", "tip": tip, "reason": str(busy)})
+            append_jsonl(events, {"time": now_iso(), "event": "deferred", "tip": tip, "reason": str(busy),
+                                  "after": "build"})
+            log(f"deferred after build: {busy}")
             return 0
         except InterruptedError:
             row.update(timing)

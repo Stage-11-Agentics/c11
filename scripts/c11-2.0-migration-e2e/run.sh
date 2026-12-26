@@ -54,8 +54,10 @@ cd "$root"
 export PATH=/opt/homebrew/bin:$PATH
 [[ "$scenario" == baseline* || -n "$app" ]] || { print -u2 -r -- "--scenario $scenario needs --app"; exit 2 }
 
-# Tart host disk rule (Chief of Staff, 2026-11-13): start only with >= 60 GiB free,
-# stop at once under 50 GiB (MIG_DISK_START / MIG_DISK_STOP when a turn sets others). One c11 2.0 guest at a time; delete it once recorded.
+# Tart host disk floors (scripts/guest_floors.py): one to start a guest, a lower one to go on with it.
+# MIG_DISK_START / MIG_DISK_STOP replace them, in GiB. One guest at a time; delete it once recorded.
+disk_start=${MIG_DISK_START:-$(python3 scripts/guest_floors.py start)} || exit 2
+disk_stop=${MIG_DISK_STOP:-$(python3 scripts/guest_floors.py go-on)} || exit 2
 atlas_free_gib() {
   bash -c 'source scripts/sandbox-common.sh; sandbox_on_host' <<<'df -g / | awk "NR==2 {print \$4}"' 2>/dev/null | tail -1
 }
@@ -68,7 +70,7 @@ disk_ok() {
 # MIG_DRY=1 walks every stage with its arguments and no VM: no clone, no copy, no fetch.
 [[ -n "${MIG_DRY:-}" ]] && reuse=1
 if (( ! reuse )); then
-  disk_ok ${MIG_DISK_START:-60} || exit 2
+  disk_ok $disk_start || exit 2
   [[ -d "$c11h_app" ]] || { print -u2 -r -- "c11h app not found: $c11h_app"; exit 2 }
   # This branch's sandbox scripts launch a c11-named app; c11h is pushed beside it.
   scripts/sandbox-up.sh "$run_id" "${app:-$c11h_app}" $second || exit 2
@@ -127,7 +129,7 @@ EOF
 
 guest() {
   if [[ -n "${MIG_DRY:-}" ]]; then print -r -- "DRY guest $*"; return 0; fi
-  disk_ok ${MIG_DISK_STOP:-50} || exit 2
+  disk_ok $disk_stop || exit 2
   local b64
   b64=$(base64 < "$here/guest.py" | tr -d '\n')
   /usr/bin/perl -e 'alarm shift; exec @ARGV' 1500 \
@@ -163,7 +165,7 @@ sock_arg=()
 run_stage0() {
   local script="$root/build-remote/mig-stage0.sh" b64 code
   [[ -f "$script" ]] || return 0
-  disk_ok ${MIG_DISK_STOP:-50} || exit 2
+  disk_ok $disk_stop || exit 2
   guest setup "src=$c11h_guest" || return 2
   b64=$(base64 < "$script" | tr -d '\n')
   /usr/bin/perl -e 'alarm shift; exec @ARGV' 1500 \

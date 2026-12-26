@@ -168,7 +168,7 @@ class Host:
             raise Failed(f"sending to the Tart host: {p.stderr.decode()[-300:]}")
 
     def fetch(self, folder, dest):
-        p = subprocess.run(self.argv(f"tar -cf - -C {shlex.quote(folder)} ."), capture_output=True, timeout=300)
+        p = subprocess.run(self.argv(f"COPYFILE_DISABLE=1 tar -cf - -C {shlex.quote(folder)} ."), capture_output=True, timeout=300)
         if p.returncode:
             raise Failed(f"fetching {folder}: {p.stderr.decode()[-300:]}")
         dest.mkdir(parents=True, exist_ok=True)

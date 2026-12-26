@@ -16,7 +16,7 @@ Legs:
                                    running, must live through the update (run= names the e2e's run)
              app=<path>            the installed app (default /Applications/c11.app)
 
-  settle   the app the guest was started with has made its first terminals (app=<path>)
+  settle   the app the guest was started with is ready for another script to take over (app=<path>)
 
 Files come from the kit folder this script is in; everything it writes goes to out=<folder>.
 Refuses to run anywhere but a sandbox guest. Exit 0 only when every check passed.
@@ -493,7 +493,8 @@ def run_smoke():
 
 
 def leg_settle():
-    """The launched app has made its first terminals: every shell is up, none came or went for 3 s."""
+    """The launched app has made its first terminals (none came or went for 3 s), and macOS's
+    screen-capture question has been answered."""
     ready(hc=True)
 
     def shells():
@@ -508,7 +509,8 @@ def leg_settle():
         if time.time() > end:
             raise Stop("the first launch's terminals did not settle in 45s")
         time.sleep(0.3)
-    check("the first launch settled", True, f"{len(seen)} shells")
+    need_capture()
+    check("the first launch settled", True, f"{len(seen)} shells, capture question {'answered' if CAPTURE.is_set() else 'not asked'}")
 
 
 LEGS = {"update": leg_update, "settle": leg_settle}

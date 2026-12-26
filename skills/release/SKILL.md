@@ -240,7 +240,8 @@ scripts/release-check.py feed --tag vX.Y.Z --out <evidence folder>    # after pu
   the last 1.x with a world in it, and on a Mac that came from c11h, plus the 1x migration e2e and
   What's New. Add a path to that file when a new file can lose what an older version left on disk.
 - **The kit** is the release seat's: an executable called `<kit> <run id> <results folder>` on your
-  machine once a guest has the signed app up, driving it through `scripts/sandbox-exec.sh`, exit 0
+  machine once a guest has the signed app up, its first terminals made and macOS's screen-capture
+  question answered, driving it through `scripts/sandbox-exec.sh`, exit 0
   for a pass. Write it before the cut, from the changelog. A release with nothing to show says so
   with `--no-own '<why>'`, which the report prints.
 - **After publishing, one update from the real public feed** (`feed`), and no more.

@@ -430,6 +430,13 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
         self.script("bash", "-c", 'source scripts/sandbox-common.sh; printf "/bin/bash %q\\n" "$2" | sandbox_guest_script "$1"',
                     "_", self.run_id, SHARE + "/kit/feed-setup.sh")
 
+    def settle(self):
+        """The app sandbox-up opened is ready for a script to take over. What's New quits it first thing:
+        quit while its first terminals are being made, c11 brings them back reconnecting, and the first
+        terminal takes no input. And macOS's screen-capture question must not come up over a kit's work."""
+        self.timed("settle", lambda: self.guest("/usr/bin/python3", "-u", SHARE + "/kit/guest.py", "settle",
+                                                f"app=/Users/admin/c11-sandbox/apps/{self.run_id}/c11.app", "out=" + SHARE + "/settle"))
+
     def drive(self, *args):
         rc, _ = self.guest("/usr/bin/python3", "-u", SHARE + "/kit/guest.py", *args, "out=" + SHARE + "/results", ok=(0, 1))
         return rc
@@ -516,6 +523,7 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
         agents = ["--agents", a.own_agents] if a.own_agents else []
         self.boot("--host-app", self.check.stage["path"] + "/c11.app", *agents)
         self.timed("stage files", self.kit)
+        self.settle()
         rc, text = self.timed("the kit", lambda: self.script(
             str(Path(a.own).resolve()), self.run_id, str(self.out.resolve()), ok=tuple(range(256)),
             env={"C11_REPO": str(REPO), "EXPECT_COMMIT": self.check.stage["head"]}))
@@ -558,9 +566,7 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
         self.boot("--host-app", self.check.stage["path"] + "/c11.app")
         self.timed("stage files", self.kit)
         app = f"/Users/admin/c11-sandbox/apps/{self.run_id}/c11.app"
-        # The proof quits the app first thing. Quit while its first terminals are being made, c11 brings them
-        # back reconnecting, and the proof's first terminal takes no input.
-        self.timed("first launch settles", lambda: self.guest("/usr/bin/python3", "-u", SHARE + "/kit/guest.py", "settle", "app=" + app, "out=" + SHARE + "/settle"))
+        self.settle()
         rc, text = self.timed("the proof", lambda: self.guest("/usr/bin/env", "RUN=rc", "/bin/bash", SHARE + "/kit/whats-new-guest-proof.sh", app, ok=tuple(range(256))))
         found = re.findall(r"RESULT (.*?): (\S.*)", text)
         checks = [{"check": name, "ok": seen.startswith("pass") or KNOWN_WHATSNEW in name, "seen": seen + (" (known)" if KNOWN_WHATSNEW in name and not seen.startswith("pass") else "")}

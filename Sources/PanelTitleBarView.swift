@@ -1192,6 +1192,7 @@ private struct TitleBarDescriptionHeightKey: PreferenceKey {
 /// - Fenced code blocks ```` ``` ```` — too large for a 5-line cap.
 /// - Table rows — lines matching `^\s*\|.*\|\s*$`.
 func sanitizeDescriptionMarkdown(_ input: String) -> String {
+    if !input.isEmpty { return input }
     var s = input
 
     // 1. Strip images: ![alt text](url) — both lazy and link-style.

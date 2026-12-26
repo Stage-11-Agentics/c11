@@ -48,7 +48,6 @@ scripts/c11-2.0-rename.py	re.compile(r"c11h-run\b"),                     # the r
 scripts/c11-2.0-rename.py	re.compile(r"c11h-pf\b"),                      # private operator folders the shareable gate blocks	the checker's or codemod's own pattern for that name
 scripts/c11-pr-swift-poller-test.py	self.assertIn("/Users/example/c11-poller", rendered)	the build host's installed folder, a load-bearing path default
 scripts/c11-pr-swift-poller-test.py	self.assertFalse(poller.layout_inside_worktree("/tmp/c11-poller/bin/poller.py", "/tmp/work"))	the build host's installed folder, a load-bearing path default
-scripts/c11-pr-swift-poller.py	if scope not in ("all", "remote", "atlas"):	a hidden alias so older quarantine inventories still parse
 scripts/c11-release-timing.py	DEFAULT_LOG = "c11h-run/artifacts/c11/release-timing.jsonl"  # under $HOME	a 1.x evidence or artifact folder default, overridable by its variable
 scripts/c11-release.sh	ARTIFACT="${C11_ARTIFACT:-$HOME/c11h-run/artifacts/c11/c11-macos.zip}"	a 1.x evidence or artifact folder default, overridable by its variable
 scripts/c11-release.sh	BUILD_ROOT="${C11_BUILD_ROOT:-$HOME/c11-builds}"	the build host's installed folder, a load-bearing path default

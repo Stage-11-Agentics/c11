@@ -147,13 +147,14 @@ class DshWrapper(unittest.TestCase):
 
     def test_a_page_dsh_would_open_goes_to_the_plugin_when_c11_shows_links(self) -> None:
         shutil.copy2(BIN / "open", self.bundle / "open")
-        executable(self.tmp / "defaults", '#!/bin/sh\n[ -n "$INTERCEPT" ] && [ "$3" = browserInterceptTerminalOpenCommandInCmuxBrowser ] && echo "$INTERCEPT"\n')
+        executable(self.tmp / "defaults", '#!/bin/sh\n[ -n "$INTERCEPT" ] && [ "$3" = browserInterceptTerminalOpenCommandInCmuxBrowser ] && echo "$INTERCEPT"\n[ -n "$HOSTS" ] && [ "$3" = browserHostWhitelist ] && echo "$HOSTS"\nexit 0\n')
         executable(self.tmp / "system-open", '#!/bin/sh\necho "$@" >> "$C11_LOG.opened"\n')
         given = {"C11_BUNDLE_ID": "test", "C11_OPEN_WRAPPER_DEFAULTS": str(self.tmp / "defaults"),
                  "C11_OPEN_WRAPPER_SYSTEM_OPEN": str(self.tmp / "system-open")}
-        ours = [(argv, given) for argv in (["web"], ["--profile", "web", "--port", "8080"], ["web", "--host", "127.0.0.1"])]
-        dshs = [(["web"], {**given, "INTERCEPT": "0"}), (["web", "--no-open"], given), (["web", "--host", "10.0.0.7"], given),
-                (["web", "--host=10.0.0.7"], given), (["web"], {**given, "SSH_TTY": "/dev/x"}), (["web"], {**given, "C11_EXIT": "1"}),
+        ours = [(argv, given) for argv in (["web"], ["--profile", "web", "--port", "8080"], ["web", "--host", "127.0.0.1"], ["web", "--host=::1"], ["web", "--public-url", "https://x.example/"])]
+        ours += [(["web"], {**given, "C11_EXIT": "1"}), (["web", "--host", "10.0.0.7"], {**given, "HOSTS": "10.0.0.7"})]
+        dshs = [(["web"], {**given, "INTERCEPT": "0"}), (["web", "--no-open"], given), (["web"], {**given, "SSH_TTY": "/dev/x"}),
+                (["web"], {**given, "HOSTS": "localhost"}), (["web", "--public-url=https://x.example/"], {**given, "HOSTS": "127.0.0.1"}),
                 (["web"], {**given, **self.relay_terminal(), "CMUX_SURFACE_ID": ""})]
         for (argv, env), seen in zip(ours + dshs, self.launch_all(ours + dshs)):
             with self.subTest(argv=argv, env=env):

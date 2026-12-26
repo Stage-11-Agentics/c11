@@ -451,6 +451,7 @@ const signInToken = () => {
 // Every call carries the handle. While this process lives, c11 refuses these calls to everyone else in
 // this terminal. It is told the handle when the plugin starts; the agent's first prompt waits for that,
 // for 2 s at most.
+const DEFAULT_BROWSER = process.env.C11_OPEN_WRAPPER_SYSTEM_OPEN || '/usr/bin/open'
 const SELECTED_SESSION = 'dsh.sessions.current' // where dsh's page keeps the session it shows
 function makeWebPanel({ c11, say, guard, launch }) {
   const web = state.web
@@ -471,8 +472,6 @@ function makeWebPanel({ c11, say, guard, launch }) {
   })
   // `onlyIfOpen`: this server's address for a panel that is already there; it never opens one.
   const show = guard((onlyIfOpen = false, attempt = 0) => {
-    // The first look that has both the address and the session opens the page a typed `dsh web` asks for.
-    if (onlyIfOpen && launch.openWeb && state.signInUrl && state.sessionId) launch.openWeb = onlyIfOpen = false
     if (c11.relay) { // c11 forwards no port from another machine
       if (!onlyIfOpen) say('c11: this dsh runs on another machine, and its web page can be opened only there\n')
       return
@@ -484,6 +483,9 @@ function makeWebPanel({ c11, say, guard, launch }) {
     web.tail = web.tail.then(async () => {
       if (state.disposed) return
       const url = state.signInUrl
+      // The first look that has the address and the session opens the page a typed `dsh web` asks for.
+      const atStart = onlyIfOpen && launch.openWeb
+      if (atStart) launch.openWeb = onlyIfOpen = false
       if (onlyIfOpen && web.shown === url) return // the operator's page is on this server already
       const { reply, error } = await c11.call([
         '--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin', '--handle-stdin',
@@ -492,6 +494,12 @@ function makeWebPanel({ c11, say, guard, launch }) {
       ], `${url}\n${web.handle}\n`, child => { web.call = child; web.mayBeOpen = true })
       web.call = null
       if (error) {
+        // dsh was told not to open its page, so it is opened here, but never in a panel agents can drive.
+        if (atStart) {
+          spawn(DEFAULT_BROWSER, [url], { stdio: 'ignore' }).on('error', () => {}).unref()
+          say(`c11: the web page is open in your default browser, because c11 could not show it: ${oneLine(error, 200)}\n`)
+          return
+        }
         // c11 may still be starting; a panel left on the old address would only show an error.
         if (onlyIfOpen && attempt < 5) later(() => show(true, attempt + 1), 2000)
         else if (!onlyIfOpen) say(`✗ c11: the web page could not be opened: ${oneLine(error, 200)}\n`)

@@ -578,6 +578,7 @@ def typed_by_hand():
         for left in pages():  # by a try that failed
             close(left)
         wait("no page to be open yet", lambda: not pages(), 10)
+        wait("port 3080 to be free", lambda: not subprocess.run(["lsof", "-nP", "-iTCP:3080", "-sTCP:LISTEN"], capture_output=True, text=True).stdout, 12)
         panel = shell(("C11_DSH_CONSOLE_DISABLED=1 " if off else "") + "dsh web")
         focus(panel)
         pid = wait("dsh", lambda: dsh_process(panel)[0], 20)

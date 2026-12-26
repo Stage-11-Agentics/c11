@@ -9,7 +9,7 @@
 # Every C11_* name read here falls back to its legacy CMUX_* name.
 #
 # C11_OPEN_WRAPPER_ASK=1 opens nothing and exits 0 when the pages named would go to c11's browser, by
-# this terminal and the operator's settings. The dsh wrapper asks it.
+# this terminal, the setting and the host list. The app's external-open rules are not asked.
 
 SYSTEM_OPEN_BIN="${C11_OPEN_WRAPPER_SYSTEM_OPEN:-${CMUX_OPEN_WRAPPER_SYSTEM_OPEN:-/usr/bin/open}}"
 DEFAULTS_BIN="${C11_OPEN_WRAPPER_DEFAULTS:-${CMUX_OPEN_WRAPPER_DEFAULTS:-/usr/bin/defaults}}"

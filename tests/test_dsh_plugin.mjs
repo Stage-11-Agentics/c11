@@ -394,6 +394,18 @@ const tests = {
     dsh.stop()
   },
 
+  async 'a page c11 will not show at the start goes to the default browser, once'() {
+    const opened = path.join(temp, 'opened')
+    const browser = path.join(temp, 'browser')
+    fs.writeFileSync(browser, `#!/bin/sh\necho "$@" >> '${opened}'\n`, { mode: 0o755 })
+    const dsh = await boot({ cols: 200, env: { C11_DSH_OPEN_WEB: '1', C11_OPEN_WRAPPER_SYSTEM_OPEN: browser, FAKE_C11_REFUSES: 'plain HTTP' } })
+    await until('the default browser', () => fs.existsSync(opened) && dsh.term.text.includes('is open in your default browser'))
+    await sleep(100)
+    assert.equal(fs.readFileSync(opened, 'utf8'), `${dsh.url}\n`)
+    assert.ok(!dsh.term.text.includes(dsh.token), 'the token is on the screen')
+    dsh.stop()
+  },
+
   async '/web hands c11 the address on stdin and the bound session by id'() {
     const dsh = await boot({ cols: 200 })
     await until('the session', () => dsh.kinds().includes('agent-hook idle'))

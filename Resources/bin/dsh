@@ -15,7 +15,8 @@
 #      scheduled task once in every server that shares the folder.
 #   5. opens the page of a `dsh web` typed by hand as `/web` does, in a panel only the operator can use.
 #      dsh would pass the signed-in address to `open`, which in a c11 terminal makes a browser panel any
-#      agent can read and click. With links set to open in the default browser, dsh still opens it there.
+#      agent can read and click. If c11 cannot show it, the plugin opens it in the default browser. With
+#      terminal links set to open there, dsh opens it itself, as it does outside c11.
 #
 # It loads the plugin even when c11 does not answer, and says so: plain dsh would drop the brief c11
 # put in the environment and print the page's sign-in token. Where the plugin cannot be loaded at all,
@@ -111,12 +112,11 @@ c11_call() {
     CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC=5 "$c11_bin" --socket "$socket" "$@" >/dev/null 2>&1
 }
 unset C11_DSH_RELAY
-answering=""
 if [[ -n "$relay_bin" ]]; then
     c11_bin="$relay_bin/c11"
     export C11_DSH_RELAY=1
 else
-    c11_call ping && answering=1 || echo "c11: c11 is not answering, so it cannot show what this dsh is doing. The prompt here works."
+    c11_call ping || echo "c11: c11 is not answering, so it cannot show what this dsh is doing. The prompt here works."
 fi
 
 run_plain() {
@@ -237,19 +237,19 @@ if [[ -z "$relay_bin" ]]; then
     disown 2>/dev/null || true
 fi
 
-# (5): whether dsh would open its page, and c11's browser would get it. An address that is not this
-# machine's own is left to dsh: c11 sends no sign-in over plain HTTP to another.
+# (5): whether dsh would open its page, and c11's browser would get it. The plugin opens it then, in the
+# default browser if c11 will not.
 c11_opens_page() {
-    local arg host="" previous=""
-    [[ -n "$answering" && -x "$self_dir/open" && -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]] || return 1
+    local arg host="" address="" previous=""
+    [[ -z "$relay_bin" && -x "$self_dir/open" && -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]] || return 1
     for arg in "$@"; do
         [[ "$arg" != --no-open ]] || return 1
-        [[ "$previous" != --host ]] || host="$arg"
-        [[ "$arg" != --host=* ]] || host="${arg#--host=}"
+        case "$previous" in --host) host="$arg" ;; --public-url) address="$arg" ;; esac
+        case "$arg" in --host=*) host="${arg#*=}" ;; --public-url=*) address="${arg#*=}" ;; esac
         previous="$arg"
     done
-    case "$host" in ''|localhost|127.*|::1) ;; *) return 1 ;; esac
-    C11_OPEN_WRAPPER_ASK=1 "$self_dir/open" http://127.0.0.1/
+    [[ "$host" != *:* ]] || host="[$host]"
+    C11_OPEN_WRAPPER_ASK=1 "$self_dir/open" "${address:-http://${host:-127.0.0.1}/}"
 }
 unset C11_DSH_OPEN_WEB
 if c11_opens_page "$@"; then

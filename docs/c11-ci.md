@@ -68,6 +68,32 @@ The build host runs other workloads beside c11's, so every c11 compile there eit
 
 `-jobs` limits concurrent build operations. It does not limit test workers, nor the code-generation threads inside one whole-module Swift compile (`-num-threads` stays at the core count), so the release build, the only whole-module one, can still pass 12 cores while it compiles its largest module. Nor does it limit the `zig build` a build phase runs when the Ghostty CLI helper is not cached (the PR gate and the main backstop keep it). The poller, the backstop, the host-app lane and the perf lane run installed copies of their scripts, so a change to a cap reaches each only through its own update procedure. `remote-build.sh` ships its requester's copy, so a checkout older than this rule still builds at normal priority until it merges `main`. A build script started by hand on the build host gets neither rule: prefix it with `nice -n 10`.
 
+## The build host's reservation
+
+The build host is shared with other projects. Its reservation tool (`C11_BUILD_HOST_RESERVE`, by default `~/.local/bin/atlas-reserve` on that host) lets one project hold the host while it cuts a release, and counts the free cores. Every heavy c11 job asks it for its turn before it starts (`gate --project c11 --need N`); `Reservation` in `scripts/atlas_build_slots.py` is the one implementation.
+
+| Job | Cores (N) | Another project holds the host | Too few cores are free |
+|---|---:|---|---|
+| Seat build (`remote-build.sh`, and anything else admitted without a row of its own) | 8 | waits, up to the 90-minute admission limit | waits up to 10 minutes, then goes: it is niced |
+| `c11/pr-swift` | 8 | waits; nothing is posted | waits up to 30 seconds, then goes: it outranks the niced builds |
+| The poller's warm build of main | 8 | waits | waits |
+| `c11/main-atlas` | 8 | defers after its 10-minute lane wait, and tries again | the same |
+| Host-app and DeepSeek Harness lanes, build | 8 | defers after 20 minutes | the same |
+| Host-app and DeepSeek Harness lanes, guest | 4 | defers after 15 minutes | the same |
+| Perf lane | 8 | waits, up to the 90-minute admission limit | the same: a busy host skews what it measures |
+| A guest from `sandbox-up.sh` | 4 | waits, and says so | refuses at once, with the numbers |
+| A release cut (`release-local.sh`, `release-check.py`) | 12, 4 with `--reuse-build`, 8 for the check | stops with a numbered "Needs you" item | the same, with the tool's own question |
+
+- **N is measured,** as the mean cores a job's process tree uses over its busiest minute. A guest's is its virtual CPUs, a release build's its `-jobs` cap.
+- **A waiting build holds no lane,** so c11's own release or another job can take it. After a hold ends, the host must stay free for two looks 15 seconds apart, because a release often ends one step and starts the next a second later.
+- **A hold of c11's own lets c11's jobs through.** Work that is already running when a hold begins is never stopped.
+- **The gate never holds a job by its own fault.** Where the tool is missing (a GitHub runner, a guest, the laptop), fails, or gives no answer in 15 seconds, the job goes ahead and logs `reservation gate skipped: <why>`.
+- **Every wait is one JSON line** (`reserve-wait`: job, need, free cores, holder, reason, seconds waited, outcome), in the job's own log: a seat build's output, the poller's `state/decisions.jsonl`, the backstop's and the lanes' `state/events.jsonl`. An admitted build's row in `admission.jsonl` carries it too.
+- `C11_RESERVE_NEED=<N>`, set on `sandbox-up.sh` or in a job's environment on the build host, changes one run's need; `0` leaves only the question of who holds the host.
+- A checkout or an installed copy older than this rule does not ask, until it merges `main` or is updated.
+
+A cut's own hold is `scripts/release_hold.py` (`skills/release/SKILL.md`, The build host). The tests are `tests/test_build_host_reservation.py` and each lane's own.
+
 ## Release heads
 
 A `release/*` head may reuse a successful main `CI main (macOS)` result (never a `c11/pr-swift` one, which covers only the tests near a change) only when Git trees differ solely in numeric project version values, `CHANGELOG.md`, and Markdown under `docs/`. Any non-success in either context blocks reuse, and the reused status cites the exact main commit and context.

@@ -22,6 +22,27 @@ threat model, own-changes kit, Linux CLI), the stage run and the PR checks run s
 release check is started with `--wait-stage` so it begins the moment the staged app exists. Over
 budget is a defect: say which step in the release's row in `docs/release-speed.md`.
 
+## The build host
+
+The build host is shared with other projects, and a cut holds it: while c11 holds, other projects' heavy
+jobs wait and c11's own go through. `release-local.sh` (every mode) and `release-check.py run` and `feed`
+do this themselves through `scripts/release_hold.py`; take no hold by hand.
+
+- **Name your seat:** `export C11_RELEASE_SEAT=<your mailbox address>` in the shell that runs them, on the
+  signing host too. It is what another project sees when it asks who holds the host.
+- **The hold** begins before the script's first heavy step, is renewed while it runs, and ends with it:
+  on success, on failure, on Ctrl-C, and within seconds of a `kill -9`. If the machine running the cut
+  vanishes, the hold ends by itself in 20 minutes. Steps that overlap (the stage run and the release
+  check) share it, and the last one out lets go. Between steps, while you wait for a go, nothing is held.
+- **When the host is not free, the script stops before any work** and prints a numbered "Needs you" item:
+  another project holds it, or too few cores are free (12 for a build, 4 with `--reuse-build`, 8 for the
+  release check). Put that item to the operator at once, word for word, with the minutes it would save.
+  Lowering the priority of another project's work is the operator's yes to give; no script does it.
+  Afterwards run the same command again. `C11_RELEASE_NEED_CORES=0` starts it on fewer cores.
+- `release-hold.log` beside the run's other logs has each renewal, and a hold that was lost.
+- A host without the reservation tool, or one that can't be reached for it, stops nothing: the script says
+  `reservation skipped, going ahead`.
+
 ## Pre-flight
 
 Surface these five facts in one batch before touching anything else:

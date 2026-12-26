@@ -19,6 +19,7 @@ MUTANTS = (
     ("board-open-only", "c11-main-backstop.py", 'if row.get("status") not in ("done", "cancelled")', "if True", "test_later_reds_and_the_first_green_go_to_the_open_ticket"),
     ("board-lost-answer", "c11-main-backstop.py", 'if report["text"].splitlines()[0] in shown', "if False and shown", "test_a_write_whose_answer_was_lost_is_not_written_again"),
     ("board-backoff", "c11-main-backstop.py", 'or time.time() < retry.get("after", 0):', "or False:", "test_a_write_whose_answer_was_lost_is_not_written_again"),
+    ("board-judged-clock", "c11-main-backstop.py", '        # Main may already have moved on, but this lane is keeping up with it.\n        (root / "state/unjudged.json").unlink(missing_ok=True)\n', "", "test_a_run_that_judged_a_tip_resets_the_clock_though_main_moved_on"),
     ("board-unjudged", "c11-main-backstop.py", "        seen[\"told\"] = True\n", "", "test_a_main_nobody_judged_for_hours_is_told_once"),
     ("board-dry-run", "c11-main-backstop.py", 'if publish:\n        queue_report(root, last)', 'if True:\n        queue_report(root, last)', "test_a_dry_run_never_reaches_the_board"),
     ("dry-status", "c11-main-backstop.py", "if publish:\n        post(result)", "if True:\n        post(result)", "test_slot_contention_and_dry_run_no_posts"),
@@ -40,6 +41,7 @@ POLLER_MUTANTS = (
     ("poller-warm-stale-module", '                    self._wipe_derived(item["deps"])\n                    return self._warmed(item)', '                    return "warm-failed"', "test_a_stale_module_during_a_warm_build_empties_the_cache_and_does_not_loop"),
     ("poller-slot-not-taken", "if exit_code == SLOT_NOT_TAKEN:", "if False:", "test_a_slot_nobody_gave_leaves_the_head_queued_and_unposted"),
     ("poller-public-paths", 'detail = public_text(', "detail = str(", "test_verdicts_become_statuses"),
+    ("poller-reuse-skills", 'path.startswith(b"docs/")', 'path.startswith((b"docs/", b"skills/"))', "ReleaseReuseTests.test_other_tree_differences_force_build"),
     ("poller-reuse-near", "if WHOLE_SUITE_CONTEXT not in states or any(", "if not states or any(", "ReleaseReuseTests.test_main_backstop_success_reuses_and_other_contexts_or_conflicts_build"),
     ("poller-warm-loop", 'tip[0] == self.warmed:', "False:", "test_an_idle_poller_warms_main_once_and_posts_nothing"),
     ("poller-dry-run", "        if self.dry_run:\n            append_event", "        if False:\n            append_event", "test_a_dry_run_posts_no_status_and_leaves_slot_1_alone"),
@@ -53,10 +55,18 @@ POLLER_MUTANTS = (
     ("poller-pull-404", '        if status != 200:\n            raise LookupUnavailable', '        if status != 200:\n            return None\n            raise LookupUnavailable', "test_production_pull_treats_only_404_as_missing"),
 )
 COPIED = ("c11-main-backstop.py", "c11-main-backstop-test.py", "c11-main-backstop-service.py",
-          "c11-pr-swift-poller.py", "c11-pr-swift-poller-test.py", "host_test_quarantine.py", "atlas_build_slots.py")
+          "c11-pr-swift-poller.py", "c11-pr-swift-poller-test.py", "host_test_quarantine.py", "atlas_build_slots.py",
+          "c11-pr-gate.py", "c11-pr-gate-test.py")
 
 
+GATE_MUTANTS = (
+    ("gate-own-class", "in (types | top) - hidden:", "in ((types - set(classes.get(path, ()))) | top) - hidden:", "PlanTests.test_a_static_helper_on_a_test_class_runs_the_files_that_use_it"),
+    ("gate-removed-fixture", '(status == "D" or not classes.get(path))', '(status != "D" and not classes.get(path))', "PlanTests.test_a_removed_or_renamed_fixture_runs_everything"),
+    ("gate-old-head", 'else git(repo, "ls-tree", "--name-only", base, script)):', "else True):", "RunTests.test_a_head_older_than_a_script_is_not_red_for_it"),
+    ("gate-lost-script", 'else git(repo, "ls-tree", "--name-only", base, script)):', "else False):", "RunTests.test_a_head_without_the_gate_that_loses_a_script_is_red"),
+)
 BACKSTOP_SUITE, POLLER_SUITE = "c11-main-backstop-test.py", "c11-pr-swift-poller-test.py"
+GATE_SUITE = "c11-pr-gate-test.py"
 WORKERS = 8
 
 
@@ -84,7 +94,8 @@ def jobs():
     def named(test):
         return test if "." in test else "CacheResultGuestRevokeTests." + test
     return ([(name, filename, old, new, BACKSTOP_SUITE, "Acceptance." + test) for name, filename, old, new, test in MUTANTS]
-            + [(name, "c11-pr-swift-poller.py", old, new, POLLER_SUITE, named(test)) for name, old, new, test in POLLER_MUTANTS])
+            + [(name, "c11-pr-swift-poller.py", old, new, POLLER_SUITE, named(test)) for name, old, new, test in POLLER_MUTANTS]
+            + [(name, "c11-pr-gate.py", old, new, GATE_SUITE, test) for name, old, new, test in GATE_MUTANTS])
 
 
 def main():

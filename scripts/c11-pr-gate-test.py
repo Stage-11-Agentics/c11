@@ -246,6 +246,24 @@ class PlanTests(GateCase):
         plan = self.plan({"c11Tests/AlphaTests.swift": case("AlphaTests") + shared.replace("= 1", "= 2")})
         self.assertEqual(plan["logic"], ["AlphaTests", "BetaTests", "HealthFlagsTests"])
 
+    def test_a_static_helper_on_a_test_class_runs_the_files_that_use_it(self):
+        def alpha(value):
+            return ("final class AlphaTests: XCTestCase {\n    static func paint() -> Int {\n        %s\n    }\n"
+                    "    func testOne() {}\n}\n" % value)
+        self.files({"c11Tests/AlphaTests.swift": alpha(1),
+                    "c11Tests/BetaTests.swift": case("BetaTests", "_ = AlphaTests.paint()")})
+        self.base = self.commit()
+        plan = self.plan({"c11Tests/AlphaTests.swift": alpha(2)})
+        self.assertEqual(plan["logic"], ["AlphaTests", "BetaTests", "HealthFlagsTests"])
+
+    def test_a_removed_or_renamed_fixture_runs_everything(self):
+        fixture = "c11Tests/Fixtures/paint/one.vt"
+        self.files({fixture: "x\n", "c11Tests/AlphaTests.swift": case("AlphaTests", 'load("Fixtures/paint")')})
+        self.base = self.commit()
+        self.assertEqual(self.plan({}, remove=[fixture])["mode"], "full")
+        self.git("reset", "-q", "--hard", self.base)
+        self.assertEqual(self.plan({"c11Tests/Fixtures/paint/two.vt": "x\n"}, remove=[fixture])["mode"], "full")
+
     def test_a_test_files_own_helpers_pull_in_nothing_else(self):
         def own(value):
             return ("final class AlphaTests: XCTestCase {\n    func manifest() -> Int { %s }\n    func testOne() {}\n}\n"
@@ -395,6 +413,21 @@ class RunTests(GateCase):
         self.out = self.root / "dropped"
         done, verdict = self.run_gate({"scripts/c11-pr-gate.py": "\n".join(scripts[1:])})
         self.assertEqual((done.returncode, verdict["state"]), (0, "success"), verdict["detail"])
+
+    def test_a_head_older_than_a_script_is_not_red_for_it(self):
+        # No gate file and no such script at the base: main added both after this branch began.
+        script = gate.CLI_SCRIPTS[0][0]
+        (self.repo / script).unlink()
+        self.base = self.commit()
+        done, verdict = self.run_gate(self.ALPHA)
+        self.assertEqual((done.returncode, verdict["state"]), (0, "success"), verdict["detail"])
+
+    def test_a_head_without_the_gate_that_loses_a_script_is_red(self):
+        script = gate.CLI_SCRIPTS[0][0]
+        (self.repo / script).unlink()
+        done, verdict = self.run_gate(self.ALPHA)
+        self.assertEqual((done.returncode, verdict["state"]), (1, "failure"))
+        self.assertIn(script + " is missing", verdict["detail"])
 
     def test_a_stopped_gate_takes_its_build_with_it_and_a_dead_one_leaves_the_lock_held(self):
         import fcntl, signal, time

@@ -372,15 +372,17 @@ def choose(repo, base, head, times):
     if len(swift) > WIDE_SOURCES:
         return full("%s app files changed" % len(swift))
     for status, path in changes:
-        if path.startswith("c11Tests/") and status != "D" and not classes.get(path):
-            return full("%s is shared by other tests" % path)
+        # A removed fixture is no longer there to be named, and some tests load a whole folder.
+        if path.startswith("c11Tests/") and (status == "D" or not classes.get(path)):
+            return full("%s is shared by other tests" % path if status != "D" else "%s was removed" % path)
 
     shared = [path for path in paths if path.startswith("c11Tests/") and path in texts]
     for path in shared:
-        # A test file can also hold helpers other files use; its own classes are picked below.
+        # A test file can also hold helpers other files use, static ones on its own class included.
+        # Its own classes are picked below.
         types, _members, top, _functions = changed_scopes(repo, base, head, path)
         hidden = set(re.findall(r"^(?:file)?private\s.*?\b(?:func|let|var|class|struct|enum)\s+(\w+)", texts[path], re.M))
-        for name in ((types - set(classes.get(path, ()))) | top) - hidden:
+        for name in (types | top) - hidden:
             if name == "XCTestCase":
                 return full("%s changes every test case" % path)
             for other in texts:
@@ -679,7 +681,9 @@ def run_gate(repo, base, head, derived, out, full=False):
         for script, extra in CLI_SCRIPTS:
             if not (Path(repo) / script).is_file():
                 # Dropping a script is a change to this list too; without it, the script was lost.
-                if not own_list.is_file() or script in own_list.read_text():
+                # A head from before this gate has no list, and lost only what its base had.
+                if (script in own_list.read_text() if own_list.is_file()
+                        else git(repo, "ls-tree", "--name-only", base, script)):
                     missing.append("%s is missing" % script)
             else:
                 scripts.append(Stage(script, ["/usr/bin/python3", script, *(item.format(cli=cli) for item in extra)],
@@ -774,7 +778,7 @@ def main():
             out.mkdir(parents=True, exist_ok=True)
             return build(repo, args.derived.resolve(), out).code
         return run_gate(repo, args.base, args.head, args.derived.resolve(), out, full=args.full)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, Unsure, subprocess.SubprocessError) as error:
         write_verdict(out, {"state": "error", "detail": "%s: %s" % (type(error).__name__, str(error)[:300]),
                             "mode": "unknown"})
         say("error: %s" % error)

@@ -419,6 +419,8 @@ def cycle(root, publish=False, force=False):
         post(result)
     if result["state"] in ("success", "failure"):
         write(root / "state/last.json", result)
+        # Main may already have moved on, but this lane is keeping up with it.
+        (root / "state/unjudged.json").unlink(missing_ok=True)
         if publish:
             queue_report(root, result)
             deliver_reports(root)

@@ -356,6 +356,15 @@ sys.exit(m.main())
         self.assertEqual(len(queued), 1)
         self.assertIn("has not judged main for 2 hours", queued[0]["title"])
 
+    def test_a_run_that_judged_a_tip_resets_the_clock_though_main_moved_on(self):
+        self.cycle_fixture()
+        clock = self.root / "state/unjudged.json"
+        for tip in ("b" * 40, "c" * 40, "d" * 40):  # main is newer at every look, and every run judges
+            with patch.object(m, "post"), patch.object(m, "lattice"), patch.object(m, "remote_tip", return_value=tip):
+                self.assertEqual(m.cycle(self.root, publish=True), "success")
+            self.assertFalse(clock.exists())
+        self.assertIsNone(m.read(self.root / "state/board-queue.json"))
+
     def test_a_dry_run_never_reaches_the_board(self):
         self.cycle_fixture()
         m.write(self.root / "state/last.json", self.red())

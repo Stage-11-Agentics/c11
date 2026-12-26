@@ -414,7 +414,6 @@ class ReleaseReuseTests(unittest.TestCase):
         self.write(poller.VERSION_PROJECT, "buildSettings = {\n\tMARKETING_VERSION = 1.6.0;\n\tCURRENT_PROJECT_VERSION = 142;\n};\n")
         self.write("CHANGELOG.md", "release notes\n")
         self.write("docs/security.md", "documentation\n")
-        self.write("skills/release/SKILL.md", "release documentation\n")
         return self.commit()
 
     def world(self, sha):
@@ -475,6 +474,7 @@ class ReleaseReuseTests(unittest.TestCase):
             "skills/MANIFEST.json": '{"changed":true}\n',
             "docs/script.py": "print('changed')\n",
             "skills/release/helper.sh": "echo changed\n",
+            "skills/release/SKILL.md": "changed\n",
             poller.VERSION_PROJECT: "buildSettings = {\n\tMARKETING_VERSION = 1.6.0;\n\tCURRENT_PROJECT_VERSION = 142;\n\tOTHER_SETTING = YES;\n};\n",
         }
         for index, (path, contents) in enumerate(samples.items()):

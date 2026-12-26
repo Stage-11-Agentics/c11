@@ -476,7 +476,8 @@ def release_tree_matches(git, worktree, main_sha, release_sha):
         if before == after:
             continue
         # Documentation may be added or removed, but never executable/symlink/gitlink.
-        if path == b"CHANGELOG.md" or (path.endswith(b".md") and path.startswith((b"docs/", b"skills/"))):
+        # Skills are not documentation here: the app ships them and tests read them.
+        if path == b"CHANGELOG.md" or (path.endswith(b".md") and path.startswith(b"docs/")):
             if all(entry is None or entry[:2] == ("100644", "blob") for entry in (before, after)):
                 continue
             return False

@@ -295,8 +295,11 @@ class RunTests(GateCase):
             retry = "retry" in result.name
             failed = [] if retry and mode["flaky"] else mode["fail"]
             for name in [arg.split("/")[1] for arg in args if arg.startswith("-only-testing:") and "/" in arg]:
-                if not (retry and mode.get("skip_retry")):
-                    print("Test case '%%s.testOne()' passed on 'My Mac - xctest (1)' (0.100 seconds)" %% name)
+                if retry and not mode.get("skip_retry"):  # a serial run logs like this
+                    print("Test Case '-[c11LogicTests.%%s testOne]' passed (0.100 seconds)." %% name)
+            if mode.get("pour"):
+                for n in range(9): print("Test case 'T%%s.testOne()' failed on 'My Mac - xctest (1)' (0.1 seconds)" %% n, flush=True)
+                import time; time.sleep(50)
             count = len(failed) if retry else mode.get("failed_count", len(failed))
             (result / "summary.json").write_text(json.dumps({"result": "Failed" if failed else "Passed",
                 "totalTestCount": mode.get("total", 9), "skippedTests": 0, "failedTests": count,
@@ -350,12 +353,12 @@ class RunTests(GateCase):
         self.assertEqual((done.returncode, verdict["state"], verdict["flaky"]), (1, "failure", []))
         self.assertIn("AlphaTests/testOne()", verdict["detail"])
         self.assertEqual([arg for arg in self.calls[-1] if arg.startswith("-only-testing:")],
-                         ["-only-testing:c11LogicTests/AlphaTests"])
+                         ["-only-testing:c11LogicTests/AlphaTests/testOne"])
 
     def test_a_class_that_passes_on_retry_is_green_and_named(self):
         self.set(build=0, fail=["AlphaTests/testOne()"], flaky=True)
         done, verdict = self.run_gate(self.ALPHA)
-        self.assertEqual((done.returncode, verdict["state"], verdict["flaky"]), (0, "success", ["AlphaTests"]))
+        self.assertEqual((done.returncode, verdict["state"], verdict["flaky"]), (0, "success", ["AlphaTests/testOne"]))
 
     def test_a_retry_never_covers_a_failure_it_did_not_rerun(self):
         for label, mode in (
@@ -419,10 +422,26 @@ class RunTests(GateCase):
             os.close(again)
 
     def test_many_failures_are_not_retried(self):
-        self.set(build=0, fail=["T%s/testOne()" % n for n in range(gate.RETRY_CLASSES + 1)], flaky=True)
+        self.set(build=0, fail=["T%s/testOne()" % n for n in range(gate.RETRY_LIMIT + 1)], flaky=True)
         done, verdict = self.run_gate(self.ALPHA)
         self.assertEqual((done.returncode, verdict["state"]), (1, "failure"))
         self.assertEqual(len(self.calls), 2)
+
+    def test_a_real_break_stops_the_tests_at_once(self):
+        import time
+        self.set(build=0, fail=[], flaky=False, pour=True)
+        started = time.monotonic()
+        done, verdict = self.run_gate(self.ALPHA)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual((done.returncode, verdict["state"]), (1, "failure"))
+        self.assertIn("T0/testOne", verdict["detail"])
+        self.assertEqual(len(self.calls), 2)  # no retry
+
+    def test_both_log_formats_are_read(self):
+        text = ("Test case 'A.testOne()' failed on 'My Mac - xctest (1)' (1.0 seconds)\n"
+                "Test Case '-[c11LogicTests.B testTwo]' passed (0.1 seconds).\n"
+                "Test Case '-[c11LogicTests.B testTwo]' started.\n")
+        self.assertEqual((gate.results(text, "failed"), gate.results(text, "passed")), (["A/testOne"], ["B/testTwo"]))
 
     def test_a_broken_cli_script_is_red(self):
         done, verdict = self.run_gate({"tests/test_cli_stale_targets.py": "raise SystemExit('stale target kept')\n"})

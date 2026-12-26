@@ -45,10 +45,11 @@ LOGIC, HOST = "c11LogicTests", "c11Tests"
 BUILD_LIMIT_S = 1500
 TEST_LIMIT_S = 420
 SCRIPT_LIMIT_S = 60
-RETRY_CLASSES = 3  # more failures than this are a break, not a flake
+RETRY_LIMIT = 3  # more failures than this are a break, not a flake
+RETRY_LIMIT_S = 45  # a retry slower than this leaves the first failure standing
 WIDE_SOURCES = 60  # past this many changed Swift files, choosing saves nothing worth the doubt
 HUB_FILES = 15  # a type that more test files than this mention says little on its own
-TEST_BUDGET_S = 200.0  # test seconds chosen at most, over all workers; the rest waits for main
+TEST_BUDGET_S = 150.0  # test seconds chosen at most, over all workers; the rest waits for main
 UNKNOWN_CLASS_S = 1.0  # a class no earlier run has timed
 
 # Small, quick classes from separate areas, run on every PR that reaches the app.
@@ -100,6 +101,9 @@ SCOPE = re.compile(r"^(\s*)(?:@\w+(?:\([^)]*\))?\s+|\w+(?:\(\w+\))?\s+)*?"
                    r"(?:class|struct|enum|actor|protocol|extension)\s+([A-Z]\w+)")
 FUNC = re.compile(r"^(\s*)(?:@\w+(?:\([^)]*\))?\s+|\w+(?:\(\w+\))?\s+)*?func\s+`?([A-Za-z_]\w*)")
 GLOBAL = re.compile(r"^(?:\w+(?:\(\w+\))?\s+)*?(?:let|var)\s+`?([A-Za-z_]\w{4,})", re.M)
+# xcodebuild logs a parallel run as `Test case 'Class.test()' failed on ...` and a serial one as
+# `Test Case '-[Bundle.Class test]' failed (...)`.
+RESULT = re.compile(r"Test [Cc]ase '(?:-\[\w+\.)?(\w+)[. ](\w+)(?:\(\))?\]?' (passed|failed)")
 TOKEN = re.compile(r"[\w.-]+|/[\w-]+(?![\w./-])")
 IMPORT = re.compile(r"^\s*(?:from|import)\s+(\w+)", re.M)
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
@@ -521,9 +525,18 @@ class Stage:
         return self.log.read_text(errors="replace")
 
 
-def finish(stages):
+def finish(stages, look=None):
+    looked = time.monotonic()
     while not all([stage.poll() for stage in stages]):
         time.sleep(0.1)
+        if look and time.monotonic() - looked >= 1:
+            look()
+            looked = time.monotonic()
+
+
+def results(log_text, wanted):
+    return list(dict.fromkeys("%s/%s" % (name, test) for name, test, state in RESULT.findall(log_text)
+                              if state == wanted))
 
 
 def settings(derived):
@@ -670,41 +683,50 @@ def run_gate(repo, base, head, derived, out, full=False):
             else:
                 scripts.append(Stage(script, ["/usr/bin/python3", script, *(item.format(cli=cli) for item in extra)],
                                      out / (Path(script).stem + ".log"), repo, env, SCRIPT_LIMIT_S))
-    finish(tests + scripts)
+    logic, broken_early = tests[0], []
+
+    def look():
+        """More failures than a retry could settle: this head is red, so stop here and say so."""
+        failed = results(logic.text(), "failed") if logic.code is None else []
+        if len(failed) > RETRY_LIMIT:
+            broken_early.extend(failed)
+            stop_tree(logic.process)
+
+    finish(tests + scripts, look)
     failures, errors = list(missing), []
-    logic = tests[0]
     learn_times(times, logic.text())
-    state, detail, counts, failed = judge_tests(logic)
+    if broken_early:
+        state, failed = "failure", broken_early
+        detail = "stopped after %s failures: %s" % (len(failed), ", ".join(failed))
+        counts = {"totalTestCount": None, "skippedTests": None, "failedTests": len(failed)}
+    else:
+        state, detail, counts, failed = judge_tests(logic)
     verdict["counts"]["logic"] = counts
-    # One retry of what failed, alone and at once: a class that then passes is named as flaky in
-    # the status, never hidden. Anything that fails twice is the PR's.
+    # One retry of the failed tests, alone and at once: what then passes is named as flaky in the
+    # status, never hidden. It needs a result that names every failure; anything else stays red.
     retries = []
-    # Only when the bundle names every failure, each in a class of its own name: then a retry of
-    # those classes has rerun all that failed. Anything else stays red.
-    named = [re.fullmatch(r"(\w+)/test\w+(?:\(\))?", name) for name in failed]
-    classes = sorted({match.group(1) for match in named if match})
+    named = [re.fullmatch(r"(\w+/test\w+)(?:\(\))?", name) for name in failed]
     settled = all(named) and len(failed) == counts["failedTests"]
-    if state == "failure" and settled and 0 < len(classes) <= RETRY_CLASSES and logic.code != 124:
-        retries.append(Stage("logic-retry", test_argv(derived, products, LOGIC, classes, skips,
+    again_ids = [match.group(1) for match in named if match]
+    if state == "failure" and settled and 0 < len(again_ids) <= RETRY_LIMIT and logic.code != 124:
+        retries.append(Stage("logic-retry", test_argv(derived, products, LOGIC, again_ids, skips,
                                                       out / "logic-retry.xcresult"), out / "logic-retry.log", repo,
-                             gate_env(), TEST_LIMIT_S, out / "logic-retry.xcresult"))
+                             gate_env(), RETRY_LIMIT_S, out / "logic-retry.xcresult"))
     broken = [stage for stage in scripts if stage.code]
-    if broken and len(broken) <= RETRY_CLASSES:
+    if broken and len(broken) <= RETRY_LIMIT:
         retries += [Stage(stage.name + " (retry)", stage.argv, stage.log.with_suffix(".retry.log"), repo, stage.env,
                           SCRIPT_LIMIT_S) for stage in broken]
     finish(retries)
     again = {stage.name: stage for stage in retries}
     if "logic-retry" in again:
-        second, second_detail, second_counts, _failed = judge_tests(again["logic-retry"])
+        second, _detail, second_counts, _failed = judge_tests(again["logic-retry"])
         verdict["counts"]["logic-retry"] = second_counts
-        ran = set(re.findall(r"Test case '(\w+)\.", again["logic-retry"].text()))
-        if second == "success" and not ran.issuperset(classes):
-            second, second_detail = "failure", detail
-        if second == "success":
+        passed = results(again["logic-retry"].text(), "passed")
+        if second == "success" and set(passed) >= set(again_ids):
             state = "success"
-            verdict["flaky"] += classes
+            verdict["flaky"] += again_ids
         else:
-            state, detail = "failure", second_detail or detail
+            state = "failure"  # `detail` keeps the first run's failures
     if state != "success":
         (failures if state == "failure" else errors).append(detail)
     for stage in broken:

@@ -3284,11 +3284,17 @@ final class TerminalSurface: Identifiable, ObservableObject {
                         self.hcHeadlessGraceTask = nil
                         runtime.recordAttachmentProgress(phase: "headless", outcome: "live", started: started)
                         self.startHCHeadlessNow()
-                    case .ended:
+                    case .ended(let proof):
                         self.hcHeadlessRestoreObservation = nil
                         self.hcHeadlessGraceTask?.cancel()
                         self.hcHeadlessGraceTask = nil
                         runtime.recordAttachmentProgress(phase: "headless", outcome: "ended", started: started)
+                        // C11-779: this panel's terminal never ran (c11 quit before asking hc for it), so there
+                        // is no end to show or resume: a hidden panel gets its first terminal like a new one.
+                        // A panel with a key had a terminal, whose end keeps today's policy.
+                        if proof.kind == .createRejected, proof.key == nil, runtime.identity.key == nil {
+                            self.startHCHeadlessAfterGrace(replacingEnded: true)
+                        }
                     default: break
                     }
                 }
@@ -3306,13 +3312,18 @@ final class TerminalSurface: Identifiable, ObservableObject {
                 }
             }
         case .afterGrace:
-            guard hcHeadlessGraceTask == nil else { return }
-            hcHeadlessGraceTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: HCHeadless.graceNanoseconds)
-                guard let self, !Task.isCancelled else { return }
-                self.hcHeadlessGraceTask = nil
-                self.startHCHeadlessNow()
-            }
+            startHCHeadlessAfterGrace()
+        }
+    }
+
+    @MainActor
+    private func startHCHeadlessAfterGrace(replacingEnded: Bool = false) {
+        guard hcHeadlessGraceTask == nil else { return }
+        hcHeadlessGraceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: HCHeadless.graceNanoseconds)
+            guard let self, !Task.isCancelled else { return }
+            self.hcHeadlessGraceTask = nil
+            self.startHCHeadlessNow(replacingEnded: replacingEnded)
         }
     }
 

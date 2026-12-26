@@ -733,7 +733,8 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
             result = await shard.session.resolve(HCPanelIdentity(panelID: panel, persistence: identity.persistence,
                 creationID: identity.creationID, origin: identity.origin))
         }
-        if case .unresolved(_, .creationPending) = result, let settled = await settleUnsentCreation(identity, in: shard) {
+        if case .unresolved(_, let reason) = result, reason == .creationPending || reason == .creationUncertain,
+           let settled = await settleUnsentCreation(identity, in: shard) {
             result = settled
         }
         switch result {

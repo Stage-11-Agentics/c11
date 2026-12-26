@@ -58,8 +58,8 @@ LEG_LIMIT_S = 20 * 60        # one guest, clone to teardown
 ADMIT_LIMIT_S = 40 * 60      # waiting for a guest slot
 HOST_ROOT = ".c11-sandbox/release-check"
 SHARE = "/Volumes/My Shared Files/out"
-# What's New results that fail on every 2.0 release: the proof's own step, not the sheet.
-KNOWN_WHATSNEW = "G-panel-details"
+# The What's New results that fail on every 2.0 release (C11-695). Any other failure is red.
+KNOWN_WHATSNEW = {"G-panel-details-opens", "G-panel-details-key-sheet-main"}
 
 PRINT_LOCK = threading.Lock()
 BEGAN = time.time()
@@ -569,8 +569,10 @@ o="$HOME/.c11-sandbox/out/$1"; mkdir -p "$o/results"; cp -cR "$HOME/$2" "$o/kit"
         self.settle()
         rc, text = self.timed("the proof", lambda: self.guest("/usr/bin/env", "RUN=rc", "/bin/bash", SHARE + "/kit/whats-new-guest-proof.sh", app, ok=tuple(range(256))))
         found = re.findall(r"RESULT (.*?): (\S.*)", text)
-        checks = [{"check": name, "ok": seen.startswith("pass") or KNOWN_WHATSNEW in name, "seen": seen + (" (known)" if KNOWN_WHATSNEW in name and not seen.startswith("pass") else "")}
-                  for name, seen in found]
+        checks = []
+        for name, seen in found:
+            known = name in KNOWN_WHATSNEW and not seen.startswith("pass")
+            checks.append({"check": name, "ok": known or seen.startswith("pass"), "seen": seen + (" (known, C11-695)" if known else "")})
         self.verdict(checks + [{"check": "the proof ran to its end", "ok": rc in (0, 1) and len(found) >= 30, "seen": f"exit {rc}, {len(found)} results"}])
         self.check.host.run('cd "$HOME/.c11-sandbox/out/$1"; for f in *.png *.log *.out *.txt; do [ ! -f "$f" ] || mv "$f" results/; done', self.run_id)
 

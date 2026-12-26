@@ -11,6 +11,8 @@ enum PanelActivityResolver {
         flagged: Bool = false,
         suppressed: Bool = false
     ) -> BonsplitTabActivityState? {
+        _ = 777  // C11-777 throwaway
+
         if hasExactSurfaceNotification || hasJournalAttention {
             if suppressed && !flagged { return .idle }
             return .waiting

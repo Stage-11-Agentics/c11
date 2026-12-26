@@ -233,12 +233,12 @@ final class HCHeadlessLifecycleTests: XCTestCase {
         super.tearDown()
     }
 
-    private func restoredPanel() throws -> (Workspace, TerminalPanel, HCPanelSession, UUID) {
+    private func restoredPanel(hadTerminal: Bool = true) throws -> (Workspace, TerminalPanel, HCPanelSession, UUID) {
         let id = UUID()
         let panel = SessionPanelSnapshot(id: id, type: .terminal, title: "Fixture", customTitle: nil,
             directory: "/fixture", isPinned: false, isManuallyUnread: false, gitBranch: nil, listeningPorts: [], ttyName: nil,
             terminal: SessionTerminalPanelSnapshot(workingDirectory: nil, scrollback: nil,
-                hcIdentity: HCPanelIdentity(panelID: id, key: key), hcRemoteTarget: studio), browser: nil, markdown: nil)
+                hcIdentity: HCPanelIdentity(panelID: id, key: hadTerminal ? key : nil), hcRemoteTarget: studio), browser: nil, markdown: nil)
         let snapshot = SessionWorkspaceSnapshot(id: UUID(), processTitle: "Fixture", customTitle: nil, customColor: nil,
             isPinned: false, currentDirectory: "/fixture", focusedPanelId: id,
             layout: .pane(SessionAreaLayoutSnapshot(panelIds: [id], selectedPanelId: id)), panels: [panel],
@@ -307,6 +307,50 @@ final class HCHeadlessLifecycleTests: XCTestCase {
         await settle(0.1)
         XCTAssertEqual(starts.count, 1, "one restored terminal gets one bridge")
         XCTAssertEqual(outcomes.filter { $0 == "live" }.count, 1, "duplicate requests share one subscription")
+    }
+
+    /// C11-779: c11 quit before asking hc for this panel's terminal. Hidden, it still gets its first terminal
+    /// without being shown. A panel whose terminal ran and ended keeps today's policy, also when only its
+    /// replacement never ran.
+    func testAHiddenPanelWhoseTerminalNeverRanStartsWithoutBeingShown() async throws {
+        HCHeadless.graceNanoseconds = 40_000_000
+        for (hadTerminal, kind) in [(false, HCEndKind.createRejected), (true, .createRejected), (true, .finished)] {
+            starts = []
+            HCBackendComposition.shared.setInitialRestoreReady(false)
+            let (workspace, panel, runtime, id) = try restoredPanel(hadTerminal: hadTerminal)
+            defer { workspace.retireForSessionRestore(); HCPanelRestoreState.shared.remove(panelID: id) }
+            panel.surface.requestHCHeadlessStart(restoring: true)
+            HCBackendComposition.shared.setInitialRestoreReady(true)
+            await settle(0.1)       // the restored panel's own first lookup is over
+            let ended = HCLifecycle.ended(HCEndEvidence(id: UUID(), key: kind == .finished ? key : nil, creationID: UUID(),
+                revision: HCRevision(connectionGeneration: 1, sequence: 2), kind: kind))
+            // The inventory blinks during the grace, which drops that start; the next answer starts it, once.
+            runtime.publish(ended)
+            await settle(0.01)
+            runtime.publish(.unresolved(runtime.identity, .inventoryPending))
+            await settle(0.1)
+            XCTAssertTrue(starts.isEmpty, "not while hc's inventory is pending")
+            runtime.publish(ended)
+            runtime.publish(ended)
+            await settle(0.4)
+            XCTAssertEqual(starts.map(\.0), hadTerminal ? [] : [id], "hadTerminal=\(hadTerminal) \(kind)")
+        }
+    }
+
+    /// C11-779: End All during that panel's grace keeps it ended; no shell appears behind the operator's back.
+    func testEndAllDuringTheGraceKeepsANeverRunHiddenPanelEnded() async throws {
+        HCHeadless.graceNanoseconds = 100_000_000
+        let (workspace, panel, runtime, id) = try restoredPanel(hadTerminal: false)
+        defer { workspace.retireForSessionRestore(); HCPanelRestoreState.shared.remove(panelID: id) }
+        panel.surface.requestHCHeadlessStart(restoring: true)
+        HCBackendComposition.shared.setInitialRestoreReady(true)
+        await settle(0.1)
+        runtime.publish(.ended(HCEndEvidence(id: UUID(), creationID: UUID(),
+            revision: HCRevision(connectionGeneration: 1, sequence: 2), kind: .createRejected)))
+        await settle(0.02)
+        workspace.prepareForEndAllSessions([id])
+        await settle(0.4)
+        XCTAssertTrue(starts.isEmpty)
     }
 
     func testALiveNotificationSupersededByAnEndCannotStartAHeadlessTerminal() async throws {

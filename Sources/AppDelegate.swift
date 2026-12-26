@@ -3735,6 +3735,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminatingApp = true
+        // C11-779: a terminal being created reaches hc before c11 exits, or is not sent at all. Returns at once
+        // when none is; a creation runs off main, so waiting here cannot hold it up.
+        if let pool = HCBackendComposition.shared.pool,
+           case .timedOut = BoundedLifecycleWait.run(timeout: 0.5, operation: { await pool.finishSendingCreationsForQuit() }) {
+            NSLog("app.quit.creations timed_out=1")
+        }
         // C11-568: count each agent's background work while it is still alive.
         writeRelaunchRecordForQuit()
         // C11-163: drain any queued events before exit so a tailing consumer

@@ -84,42 +84,44 @@ GitHub's jobs, 25 heads, run time (queue is 6 to 7 s each):
 
 ### After (2026-12-25, throwaway PRs opened one at a time and closed)
 
-Real changes from recent PRs, replayed as reverts on top of the new gate, each pushed as its own PR. The build host was in use by other seats (one-minute load 11 to 35).
+Real changes from recent PRs, replayed as reverts, each pushed as its own PR. A dry-run poller on the build host judged them, with the gate's branch standing in for `main` as it will after the merge. Other seats were building at the same time (one-minute load 22 to 55 at admission).
 
-| Change | Push to build start s | Compile s | Tests s | **Push to `c11/pr-swift` green s** | Push to required check green s |
-|---|---:|---:|---:|---:|---:|
-| 4 app files (#1025) | 9 | 38 | 31 | **83** | 117 |
-| One test file (#1030) | 9 | 39 | 29 | **84** | 91 |
-| Scripts only (#1021) | 8 | 49 | 30 | **94** | red: a flaky test, fixed here |
-| 10 app files, 26 in all (#1026) | 9 | 50 | 30 | **95** | 105 |
-| 1 app file | 36 | 60 | 29 | **128** | 95 |
+| Change | Push to build start s | Compile s | Tests s | **Push to verdict s** | Old gate s | Push to required check green s |
+|---|---:|---:|---:|---:|---:|---:|
+| One test file (#1030) | 15 | 14 | 14 | **44** | 408 | 95 |
+| 1 app file | 10 | 21 | 14 | **49** | | 92 |
+| 4 app files (#1025) | 15 | 37 | 15 | **72** | 256 | 95 |
+| Scripts only (#1021) | 11 | 72 | 17 | **103** | 214 | 98 |
+| 10 app files, 26 in all (#1026) | 9 | 65 | 26 | **107** | 343 | 129 |
 
-The last one waited 27 s behind another seat's PR. For the same PRs the old gate took 243 to 413 s from push to green. The required check's median over 20 green runs is 93 s, the slowest 121 s; it was 170 s.
+The old gate's times run from the PR's first check to `c11/pr-swift` green. The required check's median over 41 green runs is 95 s; three runs took 121 to 129 s, the ones looked at because GitHub was slow to hand out runners. It was 170 s.
 
-"Typical" is a PR of up to about 25 files that changes no project setting, package, submodule or shared test helper, at the build host's usual load. A change that needs the whole logic suite took 99 s from slot to verdict (15 s build, 84 s tests, 7,278 tests).
+"Typical" is a PR of up to about 25 files that changes no project setting, package, submodule or shared test helper, with no other PR ahead of it. A change that needs the whole logic suite took 99 s from slot to verdict (15 s build, 84 s tests, 7,278 tests).
 
-A broken PR is red in the same budget:
+A broken PR is red about as fast. The last three rows come from the round before, where each PR also carried the gate's own changes, which adds time.
 
 | Deliberate break | Push to red s |
 |---|---:|
-| Compile error in the app | 17 |
-| Compile error in a `c11Tests` class | 35 |
-| Broken CLI script | 82 |
-@@BREAKS@@
+| Compile error in the app | 23 |
+| Wrong result in app code, failing assertions nearby | 81 |
+| Wrong result in app code that **crashes** the test process | **131**, over budget: each crash restarts the process |
+| Compile error in a `c11Tests` class | 54 |
+| One failing assertion in a test | 87 |
+| Broken CLI script | 89 |
 
-What bought the time, largest first:
+What bought the time:
 
-| Change | Saves |
+| Change | Effect |
 |---|---|
-| The Ghostty CLI helper is kept by commit (`~/.cache/c11/ghostty-helper`) | 68 s of every build |
+| The Ghostty CLI helper is kept by commit (`~/.cache/c11/ghostty-helper`) | 68 s off every build |
 | No waiting for guests or the main backstop, and a poll every 10 s | 23 s at the median, up to 20 min |
 | No second full build after a red one, or after a flake | the whole gate again |
-| Tests near the change, on 12 workers | about 40 s, and up to 190 s |
-| `WorkspaceRowView.body` split in three, so its 12 s type check no longer holds the app target | about 60 s when `ContentView.swift` recompiles |
-| `C11MigrationTests` split in four | the floor of the test stage falls from 40-128 s to 29-52 s |
-| `workflow-guards` and `agent-runtime-tests` as three jobs each | 77 s of the required check |
+| Tests near the change, on 12 workers | the test stage falls from a median of 71 s to 14-26 s |
+| `WorkspaceRowView.body` split in three | its type check falls from 12.2 s to under 0.8 s |
+| `C11MigrationTests` split in four | one class no longer holds a test run for 40 to 128 s |
+| `workflow-guards` and `agent-runtime-tests` as three jobs each | the required check falls from 170 s to 95 s |
 
-**What limits it now.** PRs pushed together queue in one lane, about 80 to 100 s each. The slowest GitHub groups are the OpenCode wrapper test (43 s of real probe timeouts) and the plugin tests (45 s).
+**What limits it now.** PRs pushed together queue in one lane, 30 to 100 s each. The slowest GitHub groups are the OpenCode wrapper test (43 s of real probe timeouts) and the plugin tests (45 s).
 
 **To re-measure:** the poller's `result` rows (`state/decisions.jsonl`) carry the stage seconds, `gate-start` the queue time, and `ci-timing.yml` the GitHub jobs.
 

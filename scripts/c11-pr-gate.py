@@ -555,7 +555,7 @@ def test_argv(derived, products, target, classes, skips, result, workers=None):
     argv += ["-skip-testing:" + item for item in skips if item.startswith(target + "/")]
     if workers:
         argv += ["-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", workers]
-    # Each crashed test otherwise costs about 30 s of system diagnostics that nobody reads.
+    # Nobody reads the system diagnostics a failure would collect.
     argv += ["-collect-test-diagnostics", "never"]
     return argv + ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "60",
                    "-maximum-test-execution-time-allowance", "60"]

@@ -132,6 +132,7 @@ jobs:
         run: python3 tests/test_sandbox_stage_tar.py
 
       - name: Validate the release check's leg choice and guest admission
+        if: matrix.group == 'rest'
         run: python3 tests/test_release_check.py
 
       - name: Validate current GhosttyKit checksum pin

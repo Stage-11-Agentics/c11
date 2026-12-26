@@ -158,15 +158,17 @@ def by_hand(hold):
 def join(tool, registry, a):
     """Take or renew the hold for this step, never shortening one taken by hand; (exit code, text)."""
     answered, hold = tool.ours()
-    if answered and (hold is None or by_hand(hold)):
+    if not answered:
+        return None, "the reservation tool gave no answer"  # a hold by hand may be there: touch nothing
+    if hold is None or by_hand(hold):
         registry.covered = None  # its owner let it go, or has just set it anew
     entry = {"until": time.time() + a.minutes * 60 + 30, "why": marked(a.why, a.id), "seat": a.seat}
     if by_hand(hold) and hold["until"] >= time.time() + a.minutes * 60:
         code, text = 0, f"c11 holds it already, for: {hold['why']}"
     else:
+        if by_hand(hold):
+            registry.covered = hold  # first, because the tool may take ours and then not answer
         code, text = tool.hold(entry["why"], a.seat, a.minutes)
-        if code == 0 and by_hand(hold):
-            registry.covered = hold
     if code == 0:
         registry.steps[a.id] = entry
     return code, text
@@ -204,10 +206,12 @@ def host_renew(tool, a):
         if a.id in registry.gone:
             return {"result": "gone", "text": "this step was let go already"}
         code, text = join(tool, registry, a)
-        return {"result": "held" if code == 0 else "lost", "text": text}
+        return {"result": {0: "held", 3: "lost"}.get(code, "unreachable"), "text": text}
 
 
 def host_drop(tool, a):
+    if not os.access(tool.path, os.X_OK):
+        return {"result": "released", "text": "no reservation tool on the build host"}
     with Registry() as registry:
         registry.gone[a.id] = time.time() + 3600
         answered, hold = tool.ours()
@@ -228,9 +232,7 @@ def host_drop(tool, a):
             code, text = tool.hold(rest["why"], rest["seat"], max(1, int((rest["until"] - time.time() + 59) // 60)))
             text = f"let go; c11 still holds the build host for: {rest['why']}" if code == 0 else text
         if code not in (0, 3):  # 3: another project has it, so there is nothing of ours to let go
-            if mine:
-                registry.steps[a.id] = mine
-            return {"result": "failed", "text": text}
+            return {"result": "failed", "text": text}  # the mark on the hold brings the next try back here
         if rest is registry.covered:
             registry.covered = None  # back in its owner's hands
         return {"result": "released", "text": text}
@@ -317,8 +319,18 @@ def start(a):
         more += ["--exclude", str(a.parent)]
     answer = trip(state, "take", START_SECONDS, *more)
     result, text = answer["result"], answer["text"]
+    def keeper(*more):
+        with path.with_suffix(".log").open("a") as log:
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), "keep", "--state", str(path),
+                              "--parent", str(a.parent), *more],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
     if result in ("refused", "short"):
-        path.unlink(missing_ok=True)
+        # Short of cores, the host has let the hold go already; make sure of it, or leave a keeper to.
+        if result == "refused":
+            path.unlink(missing_ok=True)
+        elif let_go(path, state)["result"] != "released":
+            keeper("--held")
         if result == "refused":
             needs_you([f"The release step \"{a.why}\" has not started, because another project holds the build host: {text}\n"
                        "   Wait until that ends and run the same command again (recommended), or settle it with that project."])
@@ -331,10 +343,7 @@ def start(a):
         note(f"reservation skipped, going ahead: {text}")
         return 0
     # An unreachable host may have taken the hold without our hearing of it, and may come back.
-    with path.with_suffix(".log").open("a") as log:
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "keep", "--state", str(path), "--parent", str(a.parent),
-                          *(["--held"] if result == "held" else [])],
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    keeper(*(["--held"] if result == "held" else []))
     if result == "held":
         note(f"{text} (renewed while this runs)")
     else:
@@ -374,7 +383,7 @@ def keep(a):
     def say(text):
         print(time.strftime("%Y-%m-%d %H:%M:%S ") + text, flush=True)
 
-    say(f"keeping \"{state['why']}\" for pid {a.parent}")
+    say(f"keeper {os.getpid()}: \"{state['why']}\" for pid {a.parent}")
     every = seconds("C11_RELEASE_RENEW_S", RENEW_SECONDS)
     renewed = time.monotonic() - (0 if a.held else every)
     ending = None

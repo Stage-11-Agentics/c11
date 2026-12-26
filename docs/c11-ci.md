@@ -86,7 +86,7 @@ The build host is shared with other projects. Its reservation tool (`C11_BUILD_H
 
 - **N is measured,** as the mean cores a job's processes use over their busiest minute: these builds are mostly incremental, so a short burst to 15 or 20 cores says little. A guest's is its virtual CPUs, a release build's its `-jobs` cap.
 - **A waiting build holds no lane,** so c11's own release or another job can take it. After a hold ends, the host must stay free for two looks 15 seconds apart, because a release often ends one step and starts the next a second later.
-- **Each run of a cut has its own hold,** so a second run of the same tag that stops early lets nothing go. A hold somebody took by hand ends when they said, whatever a cut does beside it.
+- **Each step of a cut marks its hold** with its id, `(step 1a2b3c4d)` in the reason, so a run that stops early lets nothing go that is not its own. A c11 hold without a mark was taken by hand: it ends when its owner said, or when they let it go, whatever a cut does beside it.
 - **A hold of c11's own lets c11's jobs through.** Work that is already running when a hold begins is never stopped.
 - **The gate never holds a job by its own fault.** Where the tool is missing (a GitHub runner, a guest, the laptop), fails, or gives no answer in 15 seconds, the job goes ahead and logs `reservation gate skipped: <why>`.
 - **Every wait is one JSON line** (`reserve-wait`: job, need, free cores, holder, reason, seconds waited, outcome), in the job's own log: a seat build's output, the poller's `state/decisions.jsonl`, the backstop's and the lanes' `state/events.jsonl`. An admitted build's row in `admission.jsonl` carries it too.

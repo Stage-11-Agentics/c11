@@ -5,7 +5,7 @@ RESERVE_STUB names a folder. `hold.json` is the hold ({"project", "until", ...})
 (24 without the file), `hang` makes every call sleep behind a child that keeps the output open, and
 `broken` makes every call exit 1. Each call is appended to `calls`, one JSON argv per line, and `path`
 keeps the last call's PATH. `silent-hold` takes a hold and then never answers; `stuck-release` makes a
-release fail.
+release fail, and `no-status` a status.
 """
 import json
 import os
@@ -43,6 +43,8 @@ def main(argv):
     command, project = argv[0], value(argv, "--project", "")
     other = hold is not None and hold["project"] != project
     if command == "status":
+        if (ROOT / "no-status").exists():
+            return 1
         print(json.dumps({"hold": hold, "free_cores": free, "cores": 24, "top": []}))
         return 0
     if command == "gate":

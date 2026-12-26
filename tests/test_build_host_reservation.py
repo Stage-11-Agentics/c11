@@ -15,6 +15,7 @@ import socket_guard
 socket_guard.install()
 import json
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -237,6 +238,15 @@ class ReleaseHold(Base):
         super().setUp()
         self.state = self.base / "cut" / "release-hold.json"
         self.registry = self.base / ".local/state/c11/release-hold.json"
+        self.addCleanup(self.keepers_end)
+
+    def keepers_end(self):
+        """No keeper outlives its test: each ends once its state file is gone."""
+        for log in self.base.rglob("release-hold.log"):
+            log.with_suffix(".json").unlink(missing_ok=True)
+        for log in self.base.rglob("release-hold.log"):
+            for pid in re.findall(r"keeper (\d+):", log.read_text()):
+                self.until(lambda: subprocess.run(["ps", "-p", pid], stdout=subprocess.DEVNULL).returncode, "the keeper ends", 15)
 
     def tool(self, mode, *args, state=None, **env):
         return subprocess.run([sys.executable, str(HOLD), mode, "--state", str(state or self.state), *args],
@@ -363,6 +373,31 @@ class ReleaseHold(Base):
         self.tool("stop")
         self.assertIsNone(self.holder())
 
+    def test_short_of_cores_with_a_release_that_fails_still_ends_the_hold(self):
+        self.free(2)
+        (self.stub / "stuck-release").touch()
+        self.assertEqual(self.start(C11_RELEASE_RENEW_S="0.5").returncode, 75)
+        self.assertEqual(self.holder(), "c11")
+        (self.stub / "stuck-release").unlink()
+        self.until(lambda: self.holder() is None, "the keeper lets go", limit=20)
+
+    def test_a_hold_by_hand_survives_a_tool_that_half_answers(self):
+        with self.subTest("status gives no answer"):
+            self.hold("c11", seconds=6600)
+            (self.stub / "no-status").touch()
+            self.start()
+            (self.stub / "no-status").unlink()
+            self.tool("stop")
+            self.assertAlmostEqual(self.ends_in(), 6600, delta=65)
+        with self.subTest("the hold that covers it is taken without an answer"):
+            self.hold("c11", seconds=600)
+            (self.stub / "silent-hold").touch()
+            self.start(C11_RELEASE_TOOL_S="1")
+            (self.stub / "silent-hold").unlink()
+            stopped = self.tool("stop").stdout
+            self.assertAlmostEqual(self.ends_in(), 600, delta=65)
+            self.assertNotIn("another project held", stopped)
+
     def test_the_keeper_finishes_a_stop_that_could_not(self):
         self.start(C11_RELEASE_RENEW_S="1")
         (self.stub / "stuck-release").touch()
@@ -427,7 +462,9 @@ class ReleaseHold(Base):
                 run = self.start(*args, **env)
                 self.assertEqual(run.returncode, 0, run.stdout)
                 self.assertEqual(run.stdout.count("reservation skipped, going ahead"), 1, run.stdout)
-                self.state.unlink()  # which also ends the keeper that goes on trying an unreachable host
+                if name == "missing":
+                    self.assertNotIn("could not", self.tool("stop", **env).stdout)
+                    self.assertFalse(self.state.exists())
 
     def test_a_start_or_a_renewal_that_arrives_after_the_stop_does_not_hold(self):
         self.start()

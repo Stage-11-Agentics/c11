@@ -1909,9 +1909,11 @@ class Supervisor:
             return self._slot_busy("slot")
         if not self._fetch(item):
             self._rotate(item)
+            self.host = None  # the next head waits for itself
             return "fetch_failed"
         if not self._prepare_tree(item):
             self._rotate(item)
+            self.host = None
             return "residue"
         item["deps"] = self._dependency_key(item)
         if self.world.slot_held(self.world.slot):

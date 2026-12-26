@@ -530,6 +530,23 @@ class ReleaseLocalStageTests(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["hold"])
         self.assertTrue(held, "another project's hold was let go")
 
+    def test_a_run_that_stops_early_leaves_another_runs_hold_alone(self):
+        box = self.sandbox()
+        stub = box.root / "reserve"
+        stub.mkdir()
+        env = {"RESERVE_STUB": str(stub), "C11_BUILD_HOST_RESERVE": str(REPO / "tests/fixtures/reserve_tool.py")}
+        tool = [sys.executable, str(REPO / "scripts/release_hold.py")]
+        first = ["--state", str(box.out / "release-hold.json")]  # another run of this tag, holding the host
+        everywhere = {**os.environ, **env, "HOME": str(box.home)}
+        subprocess.run([*tool, "start", *first, "--why", "first run", "--need", "0", "--parent", str(os.getpid())],
+                       env=everywhere, check=True, stdout=subprocess.DEVNULL)
+        (box.repo / "CHANGELOG.md").write_text((box.repo / "CHANGELOG.md").read_text() + "dirty\n")
+        run = box.run("--stage", TAG, extra_env=env)
+        self.assertIn("working tree must be clean", run.output)
+        self.assertTrue((stub / "hold.json").exists(), "a run that never held the host let it go")
+        subprocess.run([*tool, "stop", *first], env=everywhere, check=True, stdout=subprocess.DEVNULL)
+        self.assertFalse((stub / "hold.json").exists())
+
     # 5 ----------------------------------------------------------------------
     def test_dmg_signature_without_a_keychain_and_by_another_signer(self):
         other = "Developer ID Application: Someone Else (AAAAAAAAAA)"

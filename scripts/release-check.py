@@ -622,7 +622,7 @@ class Check:
 
 def hold_host(check):
     """Hold the shared build host for this check, or stop with the numbered item release_hold.py prints."""
-    tool, state = str(REPO / "scripts/release_hold.py"), str(check.out / "release-hold.json")
+    tool, state = str(REPO / "scripts/release_hold.py"), str(check.out / f"release-hold.{os.getpid()}.json")
     atexit.register(subprocess.run, [sys.executable, tool, "stop", "--state", state])
     if subprocess.run([sys.executable, tool, "start", "--state", state, "--host", check.host.name, "--parent", str(os.getpid()),
                        "--why", f"{check.version} cut, release check", "--need", str(HOLD_CORES)]).returncode:

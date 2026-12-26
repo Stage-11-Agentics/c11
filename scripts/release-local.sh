@@ -209,7 +209,7 @@ note "release body source: CHANGELOG.md section for $TAG ($RELEASE_NOTES)"
 
 KEY_DIR=""
 DAEMON_PID=""
-HOLD_STATE="$OUT/release-hold.json"
+HOLD_STATE="$OUT/release-hold.$$.json"   # this run's own: another run of this tag may hold the host too
 cleanup() {
   # The exported Sparkle key lives only in this 0700 dir during step 13.
   if [[ -n "$KEY_DIR" && -d "$KEY_DIR" ]]; then rm -rf "$KEY_DIR"; fi
@@ -291,7 +291,10 @@ fi
 # The build host is shared with other projects, so a cut holds it from here, the first heavy step, to
 # its end (scripts/release_hold.py). A held or busy host stops the run with a numbered "Needs you" item.
 HOLD_NEED=12   # the release build's own cap, xcodebuild -jobs 12
-[[ "$REUSE_BUILD" -eq 1 && -d "$OUT/pristine/c11.app" ]] && HOLD_NEED=4   # signing, notarizing, the DMG
+if [[ "$REUSE_BUILD" -eq 1 && -d "$OUT/pristine/c11.app" \
+      && "$(jq -r .head "$OUT/pristine/build-identity.json" 2>/dev/null)" == "$HEAD_SHA" ]]; then
+  HOLD_NEED=4   # the build step will reuse that build, which leaves signing, notarizing and the DMG
+fi
 HOLD_WHY="$VERSION cut"
 [[ "$STAGE" -eq 1 ]] && HOLD_WHY="$VERSION cut, stage"
 [[ "$DRY_RUN" -eq 1 ]] && HOLD_WHY="$VERSION cut, dry run"

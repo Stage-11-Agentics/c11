@@ -39,8 +39,8 @@ RENEW_SECONDS = 300.0
 WATCH_SECONDS = 2.0
 TOOL_SECONDS = 15.0       # one call of the tool
 CORES_WAIT_SECONDS = 30   # a one-second sample can catch a spike, so the cores get this long
-START_SECONDS = 120.0     # one whole trip to the build host for `start`
-TRIP_SECONDS = 60.0       # and for a renewal or a release
+START_SECONDS = 200.0     # one whole trip to the build host for `start`: longer than its calls can add up to
+TRIP_SECONDS = 90.0       # and for a renewal or a release
 STOP_TRIES = 3
 NOT_NOW = 75
 
@@ -57,7 +57,9 @@ def bounded(argv, limit, stdin=None):
     with tempfile.TemporaryFile() as out:
         try:
             process = subprocess.Popen(argv, stdin=stdin or subprocess.DEVNULL, stdout=out,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
+                                       stderr=subprocess.STDOUT, start_new_session=True,
+                                       # The tool runs iostat and lsof by name.
+                                       env=dict(os.environ, PATH=os.environ.get("PATH", "/usr/bin:/bin") + ":/usr/sbin:/sbin"))
         except OSError as error:
             return None, str(error)
         try:
@@ -100,11 +102,24 @@ class Registry:
         except (OSError, ValueError):
             data = {}
         now = time.time()
-        self.steps = {k: v for k, v in data.get("steps", {}).items() if v > now}
-        # A step let go before its `start` reached the host (a Ctrl-C mid-trip) must not hold later.
+        # {step id: {"until", "why", "seat"}}; a hold taken by hand is kept the same way, beside them.
+        self.steps = {k: v for k, v in data.get("steps", {}).items() if v["until"] > now}
+        # A step that was let go must not hold again, by a `start` or a renewal that arrives late.
         self.gone = {k: v for k, v in data.get("gone", {}).items() if v > now}
-        self.by_hand = data.get("by_hand", 0) if data.get("by_hand", 0) > now else 0
+        by_hand = data.get("by_hand")
+        self.by_hand = by_hand if by_hand and by_hand["until"] > now else None
         return self
+
+    def notice(self, hold):
+        """A c11 hold that ends later than any step's was taken, or made longer, by hand: remember it."""
+        known = [entry["until"] for entry in (*self.steps.values(), self.by_hand) if entry]
+        if hold and hold["until"] > max(known, default=0) + 60:
+            self.by_hand = hold
+
+    def last(self):
+        """Whoever else needs the host the longest, or None."""
+        others = [entry for entry in (*self.steps.values(), self.by_hand) if entry]
+        return max(others, key=lambda entry: entry["until"], default=None)
 
     def __exit__(self, *_):
         temporary = self.path.with_suffix(".tmp")
@@ -120,40 +135,46 @@ class Tool:
     def call(self, *args, limit=TOOL_SECONDS):
         return bounded([self.path, *args], limit)
 
-    def hold_until(self):
-        """When c11's own hold ends, 0 without one."""
+    def ours(self):
+        """c11's own hold as it stands, or None."""
         code, text = self.call("status", "--json")
         try:
             hold = json.loads(text)["hold"] if code == 0 else None
-            return float(hold["until"]) if hold and hold["project"] == PROJECT else 0
+            if hold and hold["project"] == PROJECT:
+                return {"until": float(hold["until"]), "why": hold.get("why") or "by hand", "seat": hold.get("seat") or "c11"}
         except (ValueError, KeyError, TypeError):
-            return 0
+            pass
+        return None
 
     def hold(self, why, seat, minutes):
-        """Take or renew, but never shorten a longer hold somebody took by hand."""
-        until = self.hold_until()
-        if until >= time.time() + minutes * 60:
-            return 0, "held already", until
-        code, text = self.call("hold", "--project", PROJECT, "--why", why, "--seat", seat, "--minutes", str(minutes))
-        return code, text, until
+        return self.call("hold", "--project", PROJECT, "--why", why, "--seat", seat, "--minutes", str(minutes))
+
+
+def join(tool, registry, a):
+    """Take or renew the hold for this step, never shortening a longer one; (exit code, text)."""
+    hold = tool.ours()
+    registry.notice(hold)
+    code, text = 0, "held already, for longer than this step asks"
+    if not hold or hold["until"] < time.time() + a.minutes * 60:
+        code, text = tool.hold(a.why, a.seat, a.minutes)
+    if code == 0:
+        # A little past the hold itself, so what a dead step leaves is never taken for a hold by hand.
+        registry.steps[a.id] = {"until": time.time() + a.minutes * 60 + 30, "why": a.why, "seat": a.seat}
+    return code, text
 
 
 def host_take(tool, a):
     if not os.access(tool.path, os.X_OK):
         return {"result": "skipped", "text": "no reservation tool on the build host"}
-    lease = a.minutes * 60 + 30  # outlives the hold itself, so our own leftover never looks like one by hand
     with Registry() as registry:
         if a.id in registry.gone:
             return {"result": "skipped", "text": "this step was let go already"}
         first = not registry.steps
-        code, text, before = tool.hold(a.why, a.seat, a.minutes)
+        code, text = join(tool, registry, a)
         if code == 3:
             return {"result": "refused", "text": text}
         if code != 0:
             return {"result": "skipped", "text": f"the reservation tool failed: {text or 'exit %s' % code}"[:300]}
-        if first and before:
-            registry.by_hand = before
-        registry.steps[a.id] = time.time() + lease
     # Only the first step asks for cores: the next ones would count this cut's own work against it.
     if first and a.need > 0:
         code, said = tool.call("gate", "--project", PROJECT, "--need", f"{a.need:g}", "--wait",
@@ -167,28 +188,33 @@ def host_take(tool, a):
 
 
 def host_renew(tool, a):
+    """Also takes the hold back when it ran out, after a sleep or a `start` that never got through."""
     with Registry() as registry:
-        if a.id not in registry.steps:
-            return {"result": "gone", "text": "this step holds nothing"}
-        code, text, _ = tool.hold(a.why, a.seat, a.minutes)
-        if code == 0:
-            registry.steps[a.id] = time.time() + a.minutes * 60 + 30
+        if a.id in registry.gone:
+            return {"result": "gone", "text": "this step was let go already"}
+        code, text = join(tool, registry, a)
         return {"result": "held" if code == 0 else "lost", "text": text}
 
 
 def host_drop(tool, a):
     with Registry() as registry:
         registry.gone[a.id] = time.time() + 3600
-        if registry.steps.pop(a.id, None) is None:
+        if a.id not in registry.steps:
             return {"result": "released", "text": "this step holds nothing"}
-        if registry.steps:
-            return {"result": "released", "text": "another step of the cut still holds the build host"}
-        if registry.by_hand:
-            return {"result": "released", "text": "the hold taken by hand before this step stays"}
-        code, text = tool.call("release", "--project", PROJECT)
-        if code != 0:
-            registry.steps[a.id] = time.time() + 60  # still ours to let go: the caller tries again
-        return {"result": "released" if code == 0 else "failed", "text": text}
+        registry.notice(tool.ours())
+        mine = registry.steps.pop(a.id)
+        rest = registry.last()
+        if rest is None:
+            code, text = tool.call("release", "--project", PROJECT)
+        else:
+            # What is left ends when it would have ended without this step.
+            minutes = max(1, int((rest["until"] - time.time() + 59) // 60))
+            code, text = tool.hold(rest["why"], rest["seat"], minutes)
+            text = f"let go; c11 still holds the build host for: {rest['why']}"
+        if code not in (0, 3):  # 3: another project has it, so there is nothing of ours to let go
+            registry.steps[a.id] = mine  # still ours to let go: the caller tries again
+            return {"result": "failed", "text": text}
+        return {"result": "released", "text": text}
 
 
 def host_main(argv):
@@ -282,13 +308,18 @@ def start(a):
                        "   After a yes and the bump, or once that work ends, run the same command again. To start on fewer cores,"
                        " run it with C11_RELEASE_NEED_CORES=0."])
         return NOT_NOW
-    if result != "held":
+    if result == "skipped":
         note(f"reservation skipped, going ahead: {text}")
         return 0
+    # An unreachable host may have taken the hold without our hearing of it, and may come back.
     with path.with_suffix(".log").open("a") as log:
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "keep", "--state", str(path), "--parent", str(a.parent)],
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "keep", "--state", str(path), "--parent", str(a.parent),
+                          *(["--held"] if result == "held" else [])],
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    note(f"{text} (renewed while this runs)")
+    if result == "held":
+        note(f"{text} (renewed while this runs)")
+    else:
+        note(f"reservation skipped, going ahead: the build host gave no answer ({text}). Its hold is tried again while this runs")
     return 0
 
 
@@ -297,6 +328,12 @@ def stop(a):
     if state is None:
         return 0
     answer = let_go(a.state, state)
+    try:
+        lost = " renew: lost: " in Path(a.state).with_suffix(".log").read_text()
+    except OSError:
+        lost = False
+    if lost:
+        note(f"another project held the build host for part of this run: {Path(a.state).with_suffix('.log')}")
     if answer["result"] == "released":
         note(answer["text"])
     else:
@@ -320,7 +357,7 @@ def keep(a):
 
     say(f"keeping \"{state['why']}\" for pid {a.parent}")
     every = seconds("C11_RELEASE_RENEW_S", RENEW_SECONDS)
-    renewed = time.monotonic()
+    renewed = time.monotonic() - (0 if a.held else every)
     while (read_state(a.state) or {}).get("id") == state["id"]:
         if not alive(a.parent):
             say(f"pid {a.parent} is gone: letting go")
@@ -357,6 +394,7 @@ def main():
         s = sub.add_parser(name)
         s.add_argument("--state", required=True)
     s.add_argument("--parent", type=int, required=True)
+    s.add_argument("--held", action="store_true", help="start took the hold; without it, try at once")
     a = parser.parse_args()
     return {"start": start, "stop": stop, "keep": keep}[a.mode](a)
 

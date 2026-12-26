@@ -143,6 +143,11 @@ class Admission(Base):
         self.assertIn("[atlas-slots] admission timed out waiting for the build host: 3.0 free cores, needs 8", out)
         self.assertEqual([(w["job"], w["outcome"]) for w in self.waits()], [("main-backstop", "gave-up")])
 
+    def test_the_tool_finds_the_systems_own_commands_under_a_lanes_short_path(self):
+        # It runs iostat and lsof by name; without iostat it can't count the cores and answers go.
+        self.done(self.build(PATH="/opt/homebrew/bin:/usr/bin:/bin"))
+        self.assertIn("/usr/sbin", (self.stub / "path").read_text().split(":"))
+
     def test_a_missing_broken_or_silent_tool_leaves_the_gate_open(self):
         for name, why, env in (("missing", "no reservation tool on this machine", {"C11_BUILD_HOST_RESERVE": "/nonexistent"}),
                                ("broken", "the reservation tool exited 1", {}),
@@ -167,11 +172,18 @@ class Admission(Base):
 
 @unittest.skipUnless(sys.platform == "darwin", "the guests' scripts run on a Mac")
 class Guest(Base):
-    """scripts/sandbox-up.sh asks before it uploads or clones; the stand-in tart records any call."""
+    """scripts/sandbox-up.sh asks before it uploads or clones. The stand-in tart only lists the goldens, and
+    the sandbox has no guest key, so a run that got its turn stops at the next check."""
+
+    PAST_IT = "Golden-image setup installs this key"
 
     def up(self, **env):
         tart = self.base / "tart"
-        tart.write_text(f"#!/bin/sh\necho \"$@\" >> {self.base}/tart-calls\nexit 1\n")
+        tart.write_text(f"""#!/bin/sh
+[ "$1" = list ] || {{ echo "$@" >> {self.base}/tart-calls; exit 1; }}
+echo 'local c11-sandbox-golden 50 32 now stopped'
+echo 'local c11-sandbox-golden-b 50 32 now stopped'
+""")
         tart.chmod(0o755)
         process = subprocess.Popen(["/bin/bash", str(ROOT / "scripts/sandbox-up.sh"), "resv-test", "--no-app"],
                                    env={**self.env, "C11_SANDBOX_HOST": "local", "C11_SANDBOX_TART_BIN": str(tart), **env},
@@ -179,28 +191,24 @@ class Guest(Base):
         self.addCleanup(lambda: process.poll() is None and process.kill())
         return process
 
-    def tarted(self):
-        return (self.base / "tart-calls").exists()
-
     def test_a_guest_waits_out_a_hold_and_is_refused_when_cores_are_short(self):
         self.hold("neighbour")
         waiting = self.up()
         self.until(lambda: len(self.calls("status")) >= 3, "it looks again")
         self.assertIsNone(waiting.poll())
-        self.assertFalse(self.tarted(), "a guest started under another project's hold")
         (self.stub / "hold.json").unlink()
         out, _ = waiting.communicate(timeout=15)
-        self.assertTrue(self.tarted(), out)
         self.assertIn('"job": "sandbox-guest"', out)
-        (self.base / "tart-calls").unlink()
+        self.assertIn(self.PAST_IT, out)
         self.free(2.5)
         refused = self.up()
         out, _ = refused.communicate(timeout=15)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("refused: 2.5 free cores, needs 4", out)
-        self.assertFalse(self.tarted())
-        self.up(C11_RESERVE_NEED="0").communicate(timeout=15)  # a release check has asked already
-        self.assertTrue(self.tarted())
+        self.assertNotIn(self.PAST_IT, out)
+        out, _ = self.up(C11_RESERVE_NEED="0").communicate(timeout=15)  # a release check has asked already
+        self.assertIn(self.PAST_IT, out)
+        self.assertFalse((self.base / "tart-calls").exists(), "a guest was cloned")
 
 
 class Patience(Base):
@@ -228,6 +236,7 @@ class ReleaseHold(Base):
     def setUp(self):
         super().setUp()
         self.state = self.base / "cut" / "release-hold.json"
+        self.registry = self.base / ".local/state/c11/release-hold.json"
 
     def tool(self, mode, *args, state=None, **env):
         return subprocess.run([sys.executable, str(HOLD), mode, "--state", str(state or self.state), *args],
@@ -283,17 +292,59 @@ class ReleaseHold(Base):
         self.assertEqual(self.start().returncode, 0)
         self.free(1)  # the first step is using them
         self.assertEqual(self.start(state=second).returncode, 0)
-        self.assertIn("another step of the cut still holds", self.tool("stop").stdout)
+        self.assertIn("c11 still holds the build host for: 9.8.7 cut", self.tool("stop").stdout)
         self.assertEqual(self.holder(), "c11")
         self.tool("stop", state=second)
         self.assertIsNone(self.holder())
 
-    def test_a_hold_taken_by_hand_is_neither_shortened_nor_let_go(self):
+    def ends_in(self):
+        return json.loads((self.stub / "hold.json").read_text())["until"] - time.time()
+
+    def test_a_hold_taken_by_hand_ends_when_its_owner_said(self):
+        for name, minutes in (("longer than a step's", 60), ("shorter than a step's", 5)):
+            with self.subTest(name):
+                self.hold("c11", seconds=minutes * 60)
+                self.assertEqual(self.start().returncode, 0)
+                self.assertGreater(self.ends_in(), max(minutes, 20) * 60 - 30)
+                self.assertIn("still holds the build host for: by hand", self.tool("stop").stdout)
+                self.assertAlmostEqual(self.ends_in(), minutes * 60, delta=65)
+                (self.stub / "hold.json").unlink()
+                self.registry.unlink()
+
+    def test_a_hold_made_longer_by_hand_during_a_cut_stays(self):
+        self.start()
         self.hold("c11", seconds=3600)
-        self.assertEqual(self.start().returncode, 0)
-        self.assertEqual(self.calls("hold"), [])
-        self.assertIn("by hand", self.tool("stop").stdout)
-        self.assertEqual(self.holder(), "c11")
+        self.tool("stop")
+        self.assertAlmostEqual(self.ends_in(), 3600, delta=65)
+
+    def test_what_a_dead_step_left_does_not_outlive_it(self):
+        self.start()  # and suppose this script and its keeper are both killed
+        data = json.loads(self.registry.read_text())
+        next(iter(data["steps"].values()))["until"] = time.time() + 120
+        self.registry.write_text(json.dumps(data))
+        self.hold("c11", seconds=90)  # its hold, as old as its entry
+        second = self.base / "check" / "release-hold.json"
+        self.start(state=second)
+        self.tool("stop", state=second)
+        self.assertLess(self.ends_in(), 200)
+
+    def test_a_hold_that_ran_out_is_taken_again(self):
+        self.start(C11_RELEASE_RENEW_S="0.2")
+        self.until(lambda: len(self.calls("hold")) >= 2, "a renewal")
+        (self.stub / "hold.json").unlink()  # the machine slept past the lease
+        self.registry.write_text("{}")
+        self.until(lambda: self.holder() == "c11", "the hold is back")
+        self.tool("stop")
+        self.assertIsNone(self.holder())
+
+    def test_a_failed_release_is_tried_again_and_stays_ours(self):
+        self.start()
+        (self.stub / "broken").touch()
+        self.assertIn("could not let go", self.tool("stop").stdout)
+        self.assertTrue(self.state.exists(), "nothing is left to try again")
+        (self.stub / "broken").unlink()
+        self.tool("stop")
+        self.assertIsNone(self.holder())
 
     def test_short_of_cores_stops_with_the_question_and_no_hold(self):
         self.free(2)
@@ -322,16 +373,16 @@ class ReleaseHold(Base):
                 run = self.start(*args, **env)
                 self.assertEqual(run.returncode, 0, run.stdout)
                 self.assertEqual(run.stdout.count("reservation skipped, going ahead"), 1, run.stdout)
-                self.state.unlink()
+                self.state.unlink()  # which also ends the keeper that goes on trying an unreachable host
 
     def test_a_start_or_a_renewal_that_arrives_after_the_stop_does_not_hold(self):
         self.start()
         step = json.loads(self.state.read_text())["id"]
         self.tool("stop")
-        for op, said in (("take", "let go already"), ("renew", "this step holds nothing")):
+        for op in ("take", "renew"):
             late = subprocess.run([sys.executable, str(HOLD), "host", op, "--id", step, "--tool", str(STUB)],
                                   env=self.env, stdout=subprocess.PIPE, text=True, timeout=20)
-            self.assertIn(said, late.stdout)
+            self.assertIn("let go already", late.stdout)
             self.assertIsNone(self.holder())
 
 

@@ -3,7 +3,8 @@
 
 RESERVE_STUB names a folder. `hold.json` is the hold ({"project", "until", ...}), `free` the free cores
 (24 without the file), `hang` makes every call sleep behind a child that keeps the output open, and
-`broken` makes every call exit 1. Each call is appended to `calls`, one JSON argv per line.
+`broken` makes every call exit 1. Each call is appended to `calls`, one JSON argv per line, and `path`
+keeps the last call's PATH.
 """
 import json
 import os
@@ -22,6 +23,7 @@ def value(argv, name, default=None):
 def main(argv):
     with (ROOT / "calls").open("a") as calls:
         calls.write(json.dumps(argv) + "\n")
+    (ROOT / "path").write_text(os.environ["PATH"])
     if (ROOT / "hang").exists():
         subprocess.call(["sleep", "60"])
     if (ROOT / "broken").exists():

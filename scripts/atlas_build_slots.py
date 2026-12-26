@@ -90,7 +90,8 @@ RESERVE_PROJECT = "c11"
 RESERVE_CALL_SECONDS = 15.0  # The tool samples the CPU for a second and gives itself ten.
 RESERVE_POLL_SECONDS = 15.0
 RESERVE_JOBS = {
-    "fu-371r": ("pr-gate", 8, 30.0),  # Outranks the niced seat builds, on a two-minute budget.
+    "fu-371r": ("pr-gate", 8, 15.0),  # Outranks the niced seat builds, on a two-minute budget. Its looks fall
+                                      # 10 to 20 s apart, so 15 here is 30 at most.
     "astra-466": ("main-backstop", 8, None),
     "c11-host-tests": ("host-tests-build", 8, None),
     "c11-perf-lane": ("perf-lane", 8, None),  # A busy host would skew what it measures.
@@ -114,9 +115,11 @@ def reserve_call(*args):
     limit = seconds_from_env("C11_RESERVE_CALL_SECONDS", RESERVE_CALL_SECONDS)
     if not os.access(tool, os.X_OK):
         return None, "no reservation tool on this machine"
+    # The tool runs iostat and lsof by name, and a lane's own PATH may leave their folder out.
+    env = dict(os.environ, PATH=os.environ.get("PATH", "/usr/bin:/bin") + ":/usr/sbin:/sbin")
     with tempfile.TemporaryFile() as out:
         try:
-            process = subprocess.Popen([tool, *args], stdin=subprocess.DEVNULL, stdout=out,
+            process = subprocess.Popen([tool, *args], env=env, stdin=subprocess.DEVNULL, stdout=out,
                                        stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as error:
             return None, f"the reservation tool did not start: {error}"
@@ -178,8 +181,9 @@ class Reservation:
         if code == 4 and not self.patient:
             self.answer = f"goes short of cores: {text}"
             return self._go("short")
+        self.clear = False
         if not self.waiting:
-            self.started, self.short_since, self.clear = now, None, False
+            self.started, self.short_since = now, None
             self.holder = self.free = self.until = None
             self.next_look = time.monotonic() + self.poll
             self._status()

@@ -14,9 +14,11 @@
 //
 // It answers no approval and no question, stores nothing, and writes no dsh setting. While the
 // console is up, the sign-in token never reaches the screen: c11 gets it on the standard input of
-// `c11 browser open`, and nothing else does. The same goes for the handle that lets only this plugin
-// re-point or close the page: the agent's own commands come from this terminal too. dsh treats an uncaught error anywhere in the process
-// as fatal, so every callback here is guarded: a failure costs a c11 feature, never dsh.
+// `c11 browser open`. So does the handle that lets only this plugin re-point or close the page: the
+// agent's own commands come from this terminal too. The one exception is a page c11 will not show at
+// the start: its address goes to macOS's `open`, as dsh would have sent it. dsh treats an uncaught
+// error anywhere in the process as fatal, so every callback here is guarded: a failure costs a c11
+// feature, never dsh.
 // It imports nothing from dsh and declares no dsh version, because a mismatch would disable it.
 //
 // The shapes drawn here are read back by c11 (PromptInputClassifier.swift, WaitingCheckJudge.swift).

@@ -262,7 +262,8 @@ final class HCShardPoolTests: XCTestCase {
     }
 
     private func makePool(_ fakes: [HCFakeShard], placement: HCShardPlacement,
-                          intents: [Int: HCCreationIntentStore] = [:], placementEnabled: Bool = true) throws -> HCShardPool {
+                          intents: [Int: HCCreationIntentStore] = [:], placementEnabled: Bool = true,
+                          inherited: Set<UUID> = []) throws -> HCShardPool {
         let shards = try fakes.map { fake -> HCShard in
             var configuration = try HCLaunchPolicy.configuration(home: home, tag: nil, shard: fake.index, inherited: [:])
             if intents[fake.index] != nil {
@@ -273,7 +274,8 @@ final class HCShardPoolTests: XCTestCase {
             }
             return HCShard(index: fake.index, configuration: configuration, session: fake, intents: intents[fake.index])
         }
-        return HCShardPool(shards: shards, placement: placement, placementEnabled: placementEnabled)
+        return HCShardPool(shards: shards, placement: placement, placementEnabled: placementEnabled,
+                           inheritedCreation: { inherited.contains($0) })
     }
 
     private func fakes() -> [HCFakeShard] { (0...HCShardPool.size).map { HCFakeShard(index: $0) } }
@@ -1328,6 +1330,96 @@ final class HCShardPoolTests: XCTestCase {
         XCTAssertTrue(pendingEnds.saved.isEmpty)
         let oldShardCalls = await shards[0].calls
         XCTAssertFalse(oldShardCalls.contains("end"), "the old key needed no lookup")
+    }
+
+    // MARK: C11-779: c11 quit between naming a creation and sending it
+
+    /// How far a creation got before c11 quit.
+    private enum QuitPoint: CaseIterable { case named, claimed, transmitted }
+
+    /// A panel saved with a creation that reached `point`, and its shard 0 store.
+    private func quit(at point: QuitPoint, panel: UUID, creation: UUID) async throws -> HCCreationIntentStore {
+        let session = try HCLaunchPolicy.configuration(home: home, tag: nil, shard: 0, inherited: [:]).session
+        let store = HCCreationIntentStore(directory: temporary.appendingPathComponent(session))
+        if point != .named {
+            _ = try await store.claim(HCCreateRequest(identity: HCPanelIdentity(panelID: panel, origin: .fresh), creationID: creation, argv: []),
+                                      coreID: "core-0", process: HCProcessIdentity(pid: 100, startTimeMicroseconds: 1))
+        }
+        if point == .transmitted { try await store.markTransmitted(panelID: panel, creationID: creation) }
+        return store
+    }
+
+    /// The relaunch settles a creation hc was never sent, so the panel starts a
+    /// fresh terminal; the old creation can no longer be sent by anyone. One hc
+    /// was sent keeps waiting for its terminal, and binds to it.
+    func testARelaunchSettlesACreationItQuitBeforeSendingAndWaitsForOneItSent() async throws {
+        for point in QuitPoint.allCases {
+            let shards = fakes()
+            let (panel, creation) = (UUID(), UUID())
+            let store = try await quit(at: point, panel: panel, creation: creation)
+            await shards[0].use(store: store)
+            let pool = try makePool(shards, placement: HCShardPlacement(), intents: [0: store], inherited: [creation])
+            let saved = HCPanelIdentity(panelID: panel, creationID: creation, origin: .restored)
+            let lifecycle = await pool.route(panelID: panel).resolve(saved)
+            if point == .transmitted {
+                guard case .unresolved(_, .creationPending) = lifecycle else {
+                    XCTFail("a sent creation may still appear, got \(lifecycle)"); continue
+                }
+                let key = await shards[0].seedLive(panel: panel, creation: creation)
+                let found = await pool.route(panelID: panel).resolve(saved)
+                XCTAssertEqual(identity(found), key, "its terminal is reattached, not replaced")
+                continue
+            }
+            guard case .ended(let proof) = lifecycle, proof.creationID == creation, proof.kind == .createRejected else {
+                XCTFail("\(point): a creation hc was never sent must settle, got \(lifecycle)"); continue
+            }
+            let late = try? await store.claim(HCCreateRequest(identity: saved, creationID: creation, argv: []),
+                                              coreID: "core-0", process: HCProcessIdentity(pid: 100, startTimeMicroseconds: 1))
+            XCTAssertNil(late, "\(point): the old app can no longer send it")
+            let replaced = await pool.route(panelID: panel).create(HCCreateRequest(identity: saved, creationID: UUID(), argv: []))
+            XCTAssertNotNil(boundKey(replaced), "\(point): the panel starts a fresh terminal")
+        }
+    }
+
+    /// What c11 cannot prove unsent stays waiting: a creation of this run (named
+    /// just before its claim), one whose claim may be in a store that cannot be
+    /// read, and one whose terminal hc lists though its record is gone.
+    func testACreationThatMayHaveBeenSentIsNeverSettled() async throws {
+        let (panel, creation) = (UUID(), UUID())
+        let saved = HCPanelIdentity(panelID: panel, creationID: creation, origin: .restored)
+        for reason in ["this run", "unreadable store", "listed terminal"] {
+            let shards = fakes()
+            let store = HCCreationIntentStore(directory: temporary.appendingPathComponent("\(reason)-s0"))
+            await shards[0].use(store: store)
+            var intents = [0: store]
+            if reason == "unreadable store" {
+                let directory = temporary.appendingPathComponent("c11-s3")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let file = directory.appendingPathComponent("creation-intents.json")
+                try Data("not json".utf8).write(to: file)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                intents[3] = HCCreationIntentStore(directory: directory)
+            }
+            if reason == "listed terminal" { await shards[0].seedLive(panel: panel, state: .starting, creation: creation) }
+            let pool = try makePool(shards, placement: HCShardPlacement(), intents: intents,
+                                    inherited: reason == "this run" ? [] : [creation])
+            let lifecycle = await pool.route(panelID: panel).resolve(saved)
+            guard case .unresolved(_, .creationPending) = lifecycle else {
+                XCTFail("\(reason): must keep waiting, got \(lifecycle)"); continue
+            }
+            let record = try await store.read(panelID: panel)
+            XCTAssertNil(record, "\(reason): nothing is recorded")
+        }
+    }
+
+    /// The app's own list of inherited creations is what its saved session named.
+    func testOnlyASavedCreationIsInherited() {
+        let state = HCPanelRestoreState()
+        let (saved, mine, panel) = (UUID(), UUID(), UUID())
+        state.seed(HCPanelIdentity(panelID: panel, creationID: saved, origin: .restored))
+        state.recordCreation(panelID: panel, creationID: mine, replacing: nil)
+        XCTAssertTrue(state.isInherited(creation: saved))
+        XCTAssertFalse(state.isInherited(creation: mine), "a creation of this run is about to be claimed")
     }
 
     /// B2 across a relaunch whose snapshot predates the refusal (no saved

@@ -134,7 +134,9 @@ private actor HCFakeShard: HCShardSession, HCCreationSettling {
             let intent: HCStoredCreation?
             do { intent = try await store.read(panelID: identity.panelID) }
             catch { return .unresolved(identity, .intentStoreFailure) }
-            return HCLifecycleResolver.resolve(identity, snapshot: current, intent: intent)
+            let answer = HCLifecycleResolver.resolve(identity, snapshot: current, intent: intent)
+            if waitedOut, case .unresolved(_, .creationPending) = answer { return .unresolved(identity, .creationUncertain) }
+            return answer
         }
         if let key = identity.key {
             guard let record = records[key] else {
@@ -187,10 +189,16 @@ private actor HCFakeShard: HCShardSession, HCCreationSettling {
         return HCLifecycleResolver.neverRan(identity, intent: intent)
     }
 
-    func recordNeverRun(_ request: HCCreateRequest) async {
+    func recordNeverRun(_ request: HCCreateRequest, unanswered: Bool) async {
         calls.append("never-run")
-        if let store { _ = try? await store.recordNeverRun(request, coreID: coreID, process: identity.process, revision: current.revision) }
+        if let store {
+            _ = try? await store.recordNeverRun(request, coreID: coreID, process: identity.process, revision: current.revision,
+                                                unanswered: unanswered)
+        }
     }
+    /// C11-779: a pending creation has been waited out, as a real session says after `creationResolutionSeconds`.
+    func setWaitedOut(_ value: Bool) { waitedOut = value }
+    private var waitedOut = false
 
     func end(_ key: HCTerminalKey) async -> HCEndResult {
         calls.append("end")
@@ -1409,6 +1417,39 @@ final class HCShardPoolTests: XCTestCase {
             }
             let record = try await store.read(panelID: panel)
             XCTAssertNil(record, "\(reason): nothing is recorded")
+        }
+    }
+
+    /// A creation marked sent that hc never answered (c11 crashed as it sent it) is retired once waited out:
+    /// never while hc lists its terminal, even one still starting, and never on another machine.
+    func testASentCreationHCNeverAnsweredIsRetiredOnlyOnceWaitedOut() async throws {
+        for (listed, machine) in [(false, nil), (true, nil), (false, "studio")] as [(Bool, String?)] {
+            let shards = fakes()
+            let (panel, creation) = (UUID(), UUID())
+            let store = try await quit(at: .transmitted, panel: panel, creation: creation)
+            await shards[0].use(store: store)
+            if let machine {
+                HCPanelPlacements.shared.set(.machine(machine), for: panel)
+                await shards[0].setMachines([machine: .connected])
+            }
+            let pool = try makePool(shards, placement: HCShardPlacement(), intents: [0: store], inherited: [creation])
+            let saved = HCPanelIdentity(panelID: panel, creationID: creation, origin: .restored)
+            guard case .unresolved(_, .creationPending) = await pool.route(panelID: panel).resolve(saved) else {
+                XCTFail("it waits first"); continue
+            }
+            if listed { await shards[0].seedLive(panel: panel, state: .starting, creation: creation) }
+            await shards[0].setWaitedOut(true)
+            let lifecycle = await pool.route(panelID: panel).resolve(saved)
+            let phase = try await store.read(panelID: panel)?.phase
+            if listed || machine != nil {
+                guard case .unresolved = lifecycle else { XCTFail("must keep waiting, got \(lifecycle)"); continue }
+                XCTAssertEqual(phase, .transmitted, "listed=\(listed) machine=\(machine ?? "-")")
+            } else {
+                guard case .ended(let proof) = lifecycle, proof.creationID == creation else {
+                    XCTFail("must be retired, got \(lifecycle)"); continue
+                }
+                XCTAssertEqual(phase, .ended)
+            }
         }
     }
 

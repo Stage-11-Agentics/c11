@@ -50,15 +50,17 @@ protocol HCShardSession: HCSession, HCInventorySource {
     /// C11H-267: stop this shard's own core as the app quits.
     func stopForQuit(deadlineUptimeNanoseconds: UInt64) async -> HCQuitStopOutcome
     /// C11H-313: record in this shard's store that a creation the pool
-    /// stopped before any shard's `create` never ran.
-    func recordNeverRun(_ request: HCCreateRequest) async
+    /// stopped before any shard's `create` never ran. C11-779: `unanswered`
+    /// also for one marked sent that hc never answered, once waited out.
+    func recordNeverRun(_ request: HCCreateRequest, unanswered: Bool) async
     /// C11-779: start sending no more creations, and return once those being sent have their answer.
     func finishSendingCreationsForQuit() async
 }
 
 extension HCShardSession {
     func stopForQuit(deadlineUptimeNanoseconds: UInt64) async -> HCQuitStopOutcome { .notRunning }
-    func recordNeverRun(_ request: HCCreateRequest) async {}
+    func recordNeverRun(_ request: HCCreateRequest, unanswered: Bool) async {}
+    func recordNeverRun(_ request: HCCreateRequest) async { await recordNeverRun(request, unanswered: false) }
     func finishSendingCreationsForQuit() async {}
 }
 
@@ -744,7 +746,7 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
                 creationID: identity.creationID, origin: identity.origin))
         }
         if case .unresolved(_, let reason) = result, reason == .creationPending || reason == .creationUncertain,
-           let settled = await settleUnsentCreation(identity, in: shard) {
+           let settled = await settleUnansweredCreation(identity, in: shard, waitedOut: reason == .creationUncertain) {
             result = settled
         }
         switch result {
@@ -787,10 +789,17 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
     /// creation and spends the id, so an app still quitting can no longer send
     /// it. A terminal hc lists for the creation, or a machine whose line is down
     /// and so cannot list one, leaves the panel waiting. Nil: nothing settled.
-    private func settleUnsentCreation(_ identity: HCPanelIdentity, in shard: HCShard) async -> HCLifecycle? {
+    ///
+    /// A creation marked sent may have died with the app before hc read it (a
+    /// crash; a quit waits for it, `finishSendingCreationsForQuit`). It is given
+    /// `creationResolutionSeconds` (30) from this run's first look, three times
+    /// the `spawnMilliseconds` (10 s) after which hc itself gives up on a spawn
+    /// (`waitedOut`). Then a fresh listing without it settles it too, on this Mac
+    /// only: another machine's hc runs its own clock.
+    private func settleUnansweredCreation(_ identity: HCPanelIdentity, in shard: HCShard, waitedOut: Bool) async -> HCLifecycle? {
         guard identity.origin == .restored, identity.key == nil, let creation = identity.creationID,
               inheritedCreation(creation), readEveryStore(for: identity.panelID) else { return nil }
-        let snapshot = await shard.session.snapshot()
+        let snapshot = waitedOut ? await shard.session.refresh() : await shard.session.snapshot()
         guard case .ready = snapshot.readiness, !snapshot.records.values.contains(where: {
             $0.labels["c11.creation"]?.lowercased() == creation.uuidString.lowercased()
         }) else { return nil }
@@ -799,7 +808,8 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
             guard snapshot.machines[name] == .connected else { return nil }
             machine = name
         }
-        await shard.session.recordNeverRun(HCCreateRequest(identity: identity, creationID: creation, argv: [], machine: machine))
+        await shard.session.recordNeverRun(HCCreateRequest(identity: identity, creationID: creation, argv: [], machine: machine),
+                                           unanswered: waitedOut && machine == nil)
         return await shard.session.resolve(identity)
     }
 

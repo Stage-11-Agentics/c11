@@ -3337,9 +3337,13 @@ final class TerminalSurface: Identifiable, ObservableObject {
             try? await Task.sleep(nanoseconds: HCHeadless.graceNanoseconds)
             guard let self else { return }
             self.hcNeverRunStartPending = false
-            guard !self.hcEndedOnPurpose,
+            // A shown panel's own start replaces it as it resolves; one under way is left alone.
+            guard !self.hcEndedOnPurpose, let runtime = self.hcSession, !runtime.isStartingAttachment,
+                  case .ended = runtime.lifecycle,
                   HCPanelRestoreState.shared.entry(for: self.id)?.migrationEnd == nil else { return }
-            self.startHCHeadlessNow(replacingEnded: true)
+            guard self.surface != nil else { return self.startHCHeadlessNow(replacingEnded: true) }
+            // It settled only after that start gave up (a slow inventory, or a creation waited out).
+            try? await self.replaceEndedHCWithShell(evenWhenHidden: true)
         }
     }
 

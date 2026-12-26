@@ -749,9 +749,9 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
     /// C11H-313: the pool stopped this creation before any shard's `create`.
     /// It waits for the panel's creation under way here, if any, then is
     /// recorded like any creation that never reached its claim.
-    func recordNeverRun(_ request: HCCreateRequest) async {
+    func recordNeverRun(_ request: HCCreateRequest, unanswered: Bool) async {
         if let ahead = panelCreations[request.identity.panelID] { _ = await ahead.value }
-        await writeNeverRun(request)
+        await writeNeverRun(request, unanswered: unanswered)
     }
 
     /// C11H-313: a creation that left `create` before its claim never ran.
@@ -759,7 +759,7 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
     /// hc event will. Never while another creation of the panel is under way
     /// here: that one may still run, and the record would speak for the panel.
     /// A store that cannot take it leaves the close pending.
-    private func writeNeverRun(_ request: HCCreateRequest) async {
+    private func writeNeverRun(_ request: HCCreateRequest, unanswered: Bool = false) async {
         let core = (runtime ?? lastVerifiedRuntime)?.verified.identity
         let panel = request.identity.panelID.uuidString, creation = request.creationID.uuidString
         guard !activeCreations.contains(request.identity.panelID) else {
@@ -772,7 +772,7 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
                 // never for an ended intent).
                 if try await intents.recordNeverRun(request, coreID: core?.coreID ?? "",
                         process: core?.process ?? HCProcessIdentity(pid: 0, startTimeMicroseconds: 0),
-                        revision: lastSnapshot.revision) {
+                        revision: lastSnapshot.revision, unanswered: unanswered) {
                     initialInputs.removeValue(forKey: request.creationID)
                     Self.logger.info("hc_creation_never_run panel=\(panel, privacy: .public) creation=\(creation, privacy: .public)")
                     creationSettlements.publish(panelID: request.identity.panelID)

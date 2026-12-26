@@ -127,15 +127,19 @@ final class HCCreationIntentStore: Sendable {
     /// that reported failure but landed (still `prepared`) is ended the same way.
     /// The ended predecessor's key is kept on the record (`predecessorKey`).
     /// True when the record is written.
+    ///
+    /// C11-779: `unanswered` also ends a creation marked sent that never bound a
+    /// terminal. Only for one the caller has waited out (`HCShardPool`).
     @discardableResult
     func recordNeverRun(_ request: HCCreateRequest, coreID: String, process: HCProcessIdentity,
-                        revision: HCRevision) async throws -> Bool {
+                        revision: HCRevision, unanswered: Bool = false) async throws -> Bool {
         try await transaction { document in
             let panel = request.identity.panelID
             let evidence = HCEndEvidence(id: UUID(), creationID: request.creationID, revision: revision, kind: .createRejected)
             if var prior = document.active[panel.uuidString] {
                 if prior.creationID == request.creationID {
-                    guard prior.phase == .prepared else { return false }
+                    let waitedOut = unanswered && prior.key == nil && (prior.phase == .transmitted || prior.phase == .uncertain)
+                    guard prior.phase == .prepared || waitedOut else { return false }
                     prior.phase = .ended
                     prior.endEvidence = evidence
                     document.active[panel.uuidString] = prior

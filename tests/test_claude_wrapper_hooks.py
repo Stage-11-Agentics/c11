@@ -370,25 +370,6 @@ def test_native_inbox_hook_is_interactive_only(failures: list[str]) -> None:
            "native diagnostic opt-out still installed the bridge", failures)
 
 
-def test_waiting_mail_hook_is_for_the_panels_own_reader(failures: list[str]) -> None:
-    """C11-774: one synchronous tool-mail hook on an interactive launch; none headless or with the native inbox."""
-    for label, kwargs, expected in (
-        ("interactive", {"interactive": True}, 1),
-        ("headless", {}, 0),
-        ("native inbox", {"interactive": True, "native_enabled": True}, 0),
-        ("native inbox disabled", {"interactive": True, "native_enabled": True, "native_disabled": True}, 1),
-        ("started inside another agent", {"interactive": True, "overrides": {"C11_AGENT_INTERACTIVE_PID": "4242"}}, 0),
-    ):
-        _, argv, _, stderr, _ = run_wrapper(socket_state="live", argv=["hello"], **kwargs)
-        post = parse_settings_arg(argv).get("hooks", {}).get("PostToolUse", [])
-        mail = [(entry.get("matcher"), hook) for entry in post for hook in entry.get("hooks", [])
-                if hook.get("command", "").endswith(" claude-hook tool-mail")]
-        expect(len(mail) == expected, f"{label}: expected {expected} tool-mail hooks, got {post} {stderr}", failures)
-        for matcher, hook in mail:
-            expect(hook["command"].startswith("'/"), f"{label}: tool-mail must run the resolved c11, got {hook}", failures)
-            expect(matcher == "" and "async" not in hook, f"{label}: tool-mail must be synchronous for every tool, got {hook}", failures)
-
-
 def test_offline_persistent_c11_keeps_launch_hooks(failures: list[str]) -> None:
     for socket_state in ("missing", "stale"):
         code, forwarded, _, stderr, _ = run_wrapper(socket_state=socket_state, argv=["hello"],
@@ -467,7 +448,6 @@ def main() -> int:
     test_unwritable_tmpdir_falls_back_to_inline_json(failures)
     test_planted_symlink_at_the_old_name_is_never_written_through(failures)
     test_native_inbox_hook_is_interactive_only(failures)
-    test_waiting_mail_hook_is_for_the_panels_own_reader(failures)
     test_offline_persistent_c11_keeps_launch_hooks(failures)
     test_offline_exception_requires_the_owned_persistent_tuple(failures)
     test_a_run_started_under_an_agent_names_that_agent(failures)

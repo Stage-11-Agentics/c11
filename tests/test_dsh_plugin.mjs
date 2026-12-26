@@ -381,6 +381,31 @@ const tests = {
     assert.ok(!dsh.term.bytes.includes('SECRET'), 'token reached the terminal')
   },
 
+  async 'a dsh that would open its page opens it once, as /web does'() {
+    const dsh = await boot({ cols: 200, env: { C11_DSH_OPEN_WEB: '1' } })
+    await until('the page', () => dsh.term.text.includes('is open beside this panel, signed in'))
+    assert.equal(process.env.C11_DSH_OPEN_WEB, undefined, 'a dsh the agent starts would inherit it')
+    assert.equal(dsh.web().length, 1)
+    assert.ok(dsh.web()[0].args.includes('--operator-only') && !dsh.web()[0].args.includes('--if-open'))
+    assert.ok(dsh.web()[0].args.includes('dsh.sessions.current={"sessionId":"session-new"}'), 'not on its session')
+    await dsh.start()
+    await until('the look after a restart', () => dsh.kinds().filter(kind => kind === 'agent-hook idle').length === 2)
+    assert.equal(dsh.web().filter(({ args }) => !args.includes('--if-open')).length, 1, 'opened again')
+    dsh.stop()
+  },
+
+  async 'a page c11 will not show at the start goes to the default browser, once'() {
+    const opened = path.join(temp, 'opened')
+    const browser = path.join(temp, 'browser')
+    fs.writeFileSync(browser, `#!/bin/sh\necho "$@" >> '${opened}'\n`, { mode: 0o755 })
+    const dsh = await boot({ cols: 200, env: { C11_DSH_OPEN_WEB: '1', C11_OPEN_WRAPPER_SYSTEM_OPEN: browser, FAKE_C11_REFUSES: 'plain HTTP' } })
+    await until('the default browser', () => fs.existsSync(opened) && dsh.term.text.includes('is open in your default browser'))
+    await sleep(100)
+    assert.equal(fs.readFileSync(opened, 'utf8'), `${dsh.url}\n`)
+    assert.ok(!dsh.term.text.includes(dsh.token), 'the token is on the screen')
+    dsh.stop()
+  },
+
   async '/web hands c11 the address on stdin and the bound session by id'() {
     const dsh = await boot({ cols: 200 })
     await until('the session', () => dsh.kinds().includes('agent-hook idle'))

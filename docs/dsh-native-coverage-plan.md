@@ -201,7 +201,7 @@ Not proven: the MCP leak was shown with a stand-in child and by reading the inst
 > 5. Quit and relaunch c11: the panel reattaches with the same process. Kill the server: `c11 conversation resume` brings back the same session id.
 > 6. With the plugin file made to throw, dsh still boots and the wrapper passes through.
 > 7. A `dsh headless` run from the agent's own shell changes nothing about the panel: not its type, its conversation or its marks.
-> 8. `dsh web` typed by hand keeps port 3080 and its browser hand-off, and gains the prompt; with `C11_DSH_CONSOLE_DISABLED=1` it does not.
+> 8. `dsh web` typed by hand keeps port 3080, opens its page once as `/web` does (in the default browser when terminal links go there), and gains the prompt; with `C11_DSH_CONSOLE_DISABLED=1` it does not.
 > 9. The sign-in token is absent from `c11 read-screen` output and from saved scrollback.
 > 10. Closing the panel leaves no dsh process behind.
 > 11. While output streams, the panel is narrowed below the width of an unsent draft and widened again, twice: no output line is lost or joined to another.

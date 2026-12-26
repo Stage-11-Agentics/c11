@@ -29,7 +29,7 @@ What runs on a pull request, on `main` and on the build host, and what each one 
 
 - **What it runs, and what it leaves for main:** `docs/c11-pr-swift-poller.md`, The gate. Doubt about what a change can reach runs the whole logic suite.
 - **Host-app tests are compiled, never run.** A `c11Tests` class that no longer compiles is red on the PR; one that fails is red after the merge.
-- **CLI scripts.** The Linux jobs have no built CLI. The gate does, and runs the scripts listed in `scripts/c11-pr-gate.py` (`CLI_SCRIPTS`), the same ones as `CI main (macOS)`'s python job. A new CLI script goes in both lists and stays under 60 seconds.
+- **CLI scripts.** The Linux jobs have no built CLI. The gate does, and runs the scripts listed in `scripts/c11-pr-gate.py` (`CLI_SCRIPTS`): those of `CI main (macOS)`'s python job, less one that is slow and deadline-bound. A new CLI script goes in both lists when it runs in under 15 seconds and does not depend on tight real-time deadlines, else in the hourly job alone.
 - **Verdict.** The status reports seconds, what ran, and any class that passed only on its one retry. It is red for a build or test failure, including zero executed tests; elapsed time alone never posts failure.
 - **Slots.** Slot 1 is the gate's alone. Slots 3-5 are the shared fleet lanes, for seat builds and the main backstop; slot 2 is the lane older copies use (`AGENTS.md`, Builds, Admission).
 - **Priority.** Normal, with xcodebuild capped at `-jobs 12` (Build-host priority, below).

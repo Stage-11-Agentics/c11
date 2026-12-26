@@ -279,29 +279,35 @@ sys.exit(m.main())
         with contextlib.ExitStack() as stack:
             gate = stack.enter_context((slots / "slot-1.lock").open("a+"))
             fcntl.flock(gate, fcntl.LOCK_EX)
-            with patch.object(m, "post") as post:
+            with patch.object(m, "post") as post, patch.object(m, "LANE_WAIT", 3):
                 self.assertEqual(m.cycle(self.root), "success")
                 post.assert_not_called()
         (self.root / "started").unlink()
         with contextlib.ExitStack() as stack:
             for lane in m.LANES:
                 fcntl.flock(stack.enter_context((slots / ("slot-%s.lock" % lane)).open("a+")), fcntl.LOCK_EX)
-            self.assertEqual(m.cycle(self.root, force=True), "deferred")
+            with patch.object(m, "LANE_WAIT", 0):
+                self.assertEqual(m.cycle(self.root, force=True), "deferred")
             self.assertFalse((self.root / "started").exists())
 
-    def board(self, *results, rows=(), fail=()):
-        """Report each result in turn; returns every lattice call made."""
+    def board(self, *results, rows=(), fail=(), shown="", clock=None):
+        """Report each result in turn, then keep delivering; returns every lattice call made."""
         calls = []
 
         def lattice(*args):
             calls.append(args)
             if len(calls) in fail:
                 raise RuntimeError("board unreachable")
-            return list(rows) if args[0] == "list" else {"short_id": "C11-9"}
+            return {"list": list(rows), "show": {"events": shown}}.get(args[0], {"short_id": "C11-9"})
 
-        with patch.object(m, "lattice", side_effect=lattice):
+        now = [1_000_000.0]
+        with patch.object(m, "lattice", side_effect=lattice), patch.object(m.time, "time", side_effect=lambda: now[0]):
             for result in results:
-                m.report_safely(self.root, result)
+                m.queue_report(self.root, result)
+                m.deliver_reports(self.root)
+            for step in clock or ():
+                now[0] += step
+                m.deliver_reports(self.root)
         return calls
 
     def red(self, sha=SHA):
@@ -309,6 +315,11 @@ sys.exit(m.main())
             {"stage": "app", "state": "success", "exit": 0, "seconds": 60},
             {"stage": "logic", "state": "failure", "exit": 65, "seconds": 90,
              "summary": {"testFailures": [{"testIdentifierString": "AlphaTests/testOne()"}]}}]}
+
+    def green(self, sha):
+        return {"sha": sha, "state": "success", "seconds": 300, "stages": []}
+
+    OPEN = ({"short_id": "C11-1", "status": "done"}, {"short_id": "C11-9", "status": "backlog"})
 
     def test_a_red_main_opens_one_ticket_naming_the_failing_test(self):
         calls = self.board(self.red(), self.red())
@@ -319,14 +330,30 @@ sys.exit(m.main())
         self.assertNotIn("- app", text)
 
     def test_later_reds_and_the_first_green_go_to_the_open_ticket(self):
-        rows = [{"short_id": "C11-1", "status": "done"}, {"short_id": "C11-9", "status": "backlog"}]
-        green = {"sha": "c" * 40, "state": "success", "seconds": 300, "stages": []}
-        calls = self.board(self.red(), self.red("b" * 40), green, dict(green, sha="d" * 40), rows=rows)
-        self.assertEqual([call[:2] for call in calls if call[0] != "list"], [("comment", "C11-9")] * 3)
+        calls = self.board(self.red(), self.red("b" * 40), self.green("c" * 40), self.green("d" * 40), rows=self.OPEN)
+        self.assertEqual([call[:2] for call in calls if call[0] not in ("list", "show")], [("comment", "C11-9")] * 3)
 
-    def test_an_undelivered_report_is_tried_again_and_a_deferral_is_silent(self):
-        calls = self.board({"sha": None, "state": "deferred"}, {}, self.red(), self.red(), fail=(1,))
-        self.assertEqual([call[0] for call in calls], ["list", "list", "create"])
+    def test_a_red_found_while_the_board_is_down_is_told_after_a_green(self):
+        calls = self.board(self.red(), self.green("b" * 40), fail=(1,), clock=[m.BOARD_RETRY_S + 1, 1])
+        self.assertEqual([call[0] for call in calls], ["list", "list", "create", "list"])
+        self.assertIn(SHA, calls[2][calls[2].index("--description") + 1])
+
+    def test_a_write_whose_answer_was_lost_is_not_written_again(self):
+        first = "%s failure at main %s (300 s)." % (m.CONTEXT, SHA)
+        calls = self.board(self.red(), rows=self.OPEN, fail=(3,), clock=[30] * 15)
+        self.assertEqual([call[0] for call in calls], ["list", "show", "comment"])  # it waits before a retry
+        calls = self.board(rows=self.OPEN, shown=first, clock=[m.BOARD_RETRY_S + 1, 30, 30])
+        self.assertEqual([call[0] for call in calls], ["list", "show"])
+
+    def test_a_main_nobody_judged_for_hours_is_told_once(self):
+        with patch.object(m.time, "time", return_value=0.0 + 1):
+            m.note_unjudged(self.root, SHA)
+        for tip, now in (("b" * 40, m.UNJUDGED_S), ("c" * 40, m.UNJUDGED_S + 5), ("c" * 40, m.UNJUDGED_S + 50)):
+            with patch.object(m.time, "time", return_value=float(now)):
+                m.note_unjudged(self.root, tip)
+        queued = m.read(self.root / "state/board-queue.json")
+        self.assertEqual(len(queued), 1)
+        self.assertIn("has not judged main for 2 hours", queued[0]["title"])
 
     def test_a_dry_run_never_reaches_the_board(self):
         self.cycle_fixture()
@@ -334,6 +361,7 @@ sys.exit(m.main())
         with patch.object(m, "lattice") as lattice:
             m.cycle(self.root)
         lattice.assert_not_called()
+        self.assertIsNone(m.read(self.root / "state/board-queue.json"))
 
     def test_status_context_and_elapsed_are_not_failure(self):
         with patch.object(m, "api") as api:

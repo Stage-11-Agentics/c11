@@ -34,6 +34,9 @@ SLOTS = Path(__file__).with_name("atlas_build_slots.py")
 LANES = ("3", "4", "5")  # a shared fleet lane; slot 1 is the PR gate's alone
 CADENCE = 30
 TIMEOUT = 1800  # the gate takes 8 to 13 minutes under load, and it is never cut short for a PR
+LANE_WAIT = 600  # how long one attempt queues for a fleet lane before it looks at main again
+UNJUDGED_S = 2 * 3600
+BOARD_RETRY_S = 600
 RED_TAG = "main-atlas-red"
 # The host-tests lane's own board access: its attached folder, its token wrapper and its actor.
 BOARD_DIR = Path.home() / "c11-host-tests/board"
@@ -288,56 +291,101 @@ def failures(result):
     return lines
 
 
-def report(root, result):
-    """The board hears a red main once per tip on one open ticket, and the first green after it.
+def queue_report(root, result):
+    """Queue what the board should hear: each red tip once, and the first green after a red.
 
-    PRs run only the tests near their change, so this lane is where the rest of the logic
-    suite can fail. A report that doesn't land is tried again on every later cycle.
+    The queue is a file of its own, so a red found while the board is down is still told after
+    a later run has replaced state/last.json.
     """
-    done = read(root / "state/board.json", {})
+    told = read(root / "state/board.json", {})
     key = [result.get("sha"), result.get("state")]
-    if result.get("state") not in ("success", "failure") or done.get("key") == key:
-        return None
-    action = "none"
-    if result["state"] == "failure" or done.get("red"):
+    if result.get("state") not in ("success", "failure") or told.get("key") == key:
+        return
+    if result["state"] == "failure" or told.get("red"):
         text = "\n".join([f"{CONTEXT} {result['state']} at main {result['sha']} ({int(result['seconds'])} s).",
                           *failures(result)])
+        push_report(root, result["sha"], result["state"] == "failure", f"{CONTEXT} red on main {result['sha'][:10]}", text)
+    write(root / "state/board.json", {"key": key, "red": result["state"] == "failure"})
+
+
+def push_report(root, sha, opens, title, text):
+    path = root / "state/board-queue.json"
+    write(path, [*read(path, []), {"sha": sha, "opens": opens, "title": title, "text": text}][-50:])
+
+
+def note_unjudged(root, tip):
+    """This lane is where most of the suite first runs, so a tip it can't get to is itself a fault."""
+    path = root / "state/unjudged.json"
+    seen = read(path, {})
+    if seen.get("tip") != tip:
+        # A newer tip does not restart the clock: it is still main that goes unjudged.
+        seen = {"tip": tip, "since": seen.get("since") or time.time(), "told": seen.get("told", False)}
+    if not seen["told"] and time.time() - seen["since"] > UNJUDGED_S:
+        hours = (time.time() - seen["since"]) / 3600
+        push_report(root, tip, True, f"{CONTEXT} has not judged main for {hours:.0f} hours",
+                    f"{CONTEXT} has not judged main for {hours:.1f} hours; its tip is {tip}. "
+                    "state/events.jsonl says what deferred it (no free fleet lane, or a sandbox guest).")
+        seen["told"] = True
+    write(path, seen)
+
+
+def deliver_reports(root):
+    """Send the oldest queued report. A board fault never changes or loses the gate's result.
+
+    A write whose answer was lost may still have landed, so the ticket is read for this tip
+    before anything is written, and a fault waits BOARD_RETRY_S before the next try.
+    """
+    path = root / "state/board-queue.json"
+    queue = read(path, [])
+    retry = read(root / "state/board-retry.json", {})
+    if not queue or time.time() < retry.get("after", 0):
+        return
+    report = queue[0]
+    try:
         rows = lattice("list", "--tag", RED_TAG) or []
         ticket = next((row for row in rows if row.get("status") not in ("done", "cancelled")), None)
+        action = "none"
         if ticket:
-            action = "comment " + ticket["short_id"]
-            lattice("comment", ticket["short_id"], text, "--actor", BOARD_ACTOR)
-        elif result["state"] == "failure":
-            made = lattice("create", f"{CONTEXT} red on main {result['sha'][:10]}", "--type", "bug", "--priority",
-                           "high", "--tag", RED_TAG, "--description", text, "--actor", BOARD_ACTOR)
+            shown = json.dumps(lattice("show", ticket["short_id"], "--full"))
+            if report["text"].splitlines()[0] in shown.replace("\\n", "\n"):
+                action = "already on " + ticket["short_id"]
+            else:
+                lattice("comment", ticket["short_id"], report["text"], "--actor", BOARD_ACTOR)
+                action = "comment " + ticket["short_id"]
+        elif report["opens"]:
+            made = lattice("create", report["title"], "--type", "bug", "--priority", "high", "--tag", RED_TAG,
+                           "--description", report["text"], "--actor", BOARD_ACTOR)
             action = "create " + str((made or {}).get("short_id"))
-    write(root / "state/board.json", {"key": key, "red": result["state"] == "failure"})
-    record(root, "board", sha=result["sha"], action=action)
-    return action
-
-
-def report_safely(root, result):
-    try:
-        report(root, result)
-    except Exception as error:  # A board fault never changes or loses the gate's result.
-        record(root, "board-undelivered", sha=result.get("sha"), reason=str(error)[:300])
+    except Exception as error:
+        write(root / "state/board-retry.json", {"after": time.time() + BOARD_RETRY_S})
+        record(root, "board-undelivered", sha=report["sha"], waiting=len(queue), reason=str(error)[:300])
+        return
+    write(path, queue[1:])
+    record(root, "board", sha=report["sha"], action=action)
 
 
 def cycle(root, publish=False, force=False):
+    tip = remote_tip()
+    last = read(root / "state/last.json", {})
+    judged = last.get("sha") == tip and last.get("state") in ("success", "failure")
     if publish:
-        report_safely(root, read(root / "state/last.json", {}))
+        queue_report(root, last)
+        if judged:
+            (root / "state/unjudged.json").unlink(missing_ok=True)
+        else:
+            note_unjudged(root, tip)
+        deliver_reports(root)
     if guest_running():
         record(root, "deferred", reason="a sandbox guest has priority")
         return "deferred"
-    tip = remote_tip()
-    last = read(root / "state/last.json", {})
-    if not force and last.get("sha") == tip and last.get("state") in ("success", "failure"):
+    if not force and judged:
         record(root, "unchanged", sha=tip)
         return "unchanged"
     attempt = root / "state/results" / uuid.uuid4().hex
     attempt.mkdir(parents=True)
     env = poller.build_env()
-    env["C11_BUILD_LOCK_TIMEOUT"] = "0"  # A busy fleet defers this cycle instead of queueing in it.
+    # It queues for a lane like a seat's build: one try every 30 s would lose each free lane to them.
+    env["C11_BUILD_LOCK_TIMEOUT"] = str(LANE_WAIT)
     argv = ["/usr/bin/python3", str(SLOTS), "astra-466", "/usr/bin/python3",
             str(Path(__file__).resolve()), "child", "--root", str(root), "--attempt", str(attempt)]
     with (attempt / "admission.log").open("w") as log:
@@ -347,7 +395,7 @@ def cycle(root, publish=False, force=False):
         interruption = None
         try:
             while process.poll() is None:
-                if time.monotonic() - started > TIMEOUT:
+                if time.monotonic() - started > LANE_WAIT + TIMEOUT:
                     interruption = "hard deadline exceeded"
                     break
                 if guest_running():
@@ -372,7 +420,8 @@ def cycle(root, publish=False, force=False):
     if result["state"] in ("success", "failure"):
         write(root / "state/last.json", result)
         if publish:
-            report_safely(root, result)
+            queue_report(root, result)
+            deliver_reports(root)
     return result["state"]
 
 

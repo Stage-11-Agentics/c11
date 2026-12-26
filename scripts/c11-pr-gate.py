@@ -73,8 +73,9 @@ CLI_SCRIPTS = (
     ("tests/test_cli_linked_strings_escaped.py", ()),
     ("tests/test_claude_hook_session_start_window.py", ()),
     ("tests_v2/test_send_raw_and_flags.py", ("--offline",)),
-    ("tests/test_claude_mailbox_bridge.py", ()),
 )
+# tests/test_claude_mailbox_bridge.py is not here: it takes 50 s and checks real two-second
+# deadlines, which a shared, loaded host misses. CI main (macOS) runs it.
 
 PROJECT = "GhosttyTabs.xcodeproj/project.pbxproj"
 # A change here can alter any part of the build, so nothing less than the whole suite answers it.
@@ -83,7 +84,10 @@ FULL_PATHS = re.compile(
     r"|.*Bridging-Header\.h|ghostty\.h|Assets\.xcassets/.*|AppIcon\.icon/.*|Resources/Info\.plist"
     r"|scripts/host-test-quarantine\.tsv)$")
 # Project lines that only list a file: a new, moved or removed source, never a setting.
-LISTING = re.compile(r'^\s*[0-9A-Z]{24} /\* [^*]+ \*/( = \{isa = PBX(BuildFile|FileReference);.*\};|,)\s*$')
+LISTING = re.compile(
+    r'^\s*[0-9A-Z]{24} /\* [^*]+ \*/ = \{isa = PBXFileReference;.*\};\s*$'
+    r'|^\s*[0-9A-Z]{24} /\* [^*]+ in (Sources|Resources) \*/ = \{isa = PBXBuildFile; fileRef = \w+ /\* [^*]+ \*/; \};\s*$'
+    r'|^\s*[0-9A-Z]{24} /\* ([^*]+ in (Sources|Resources)|[^*]+\.\w+) \*/,\s*$')
 # Paths the app never reads. A test that names one of these files still counts as reached.
 OUTSIDE = re.compile(
     r"^(docs|notes|plans|design|web|daemon|\.github|upstream-triage|homebrew-c11|tests_v2|tests|scripts|spec|tools)/"
@@ -94,6 +98,10 @@ MEMBER = re.compile(r"\b(?:func|var|let|case|init)\s+`?([A-Za-z_]\w{4,})")
 FUNCTION = re.compile(r"\bfunc\s+`?([A-Za-z_]\w{7,})")
 SCOPE = re.compile(r"^(\s*)(?:@\w+(?:\([^)]*\))?\s+|\w+(?:\(\w+\))?\s+)*?"
                    r"(?:class|struct|enum|actor|protocol|extension)\s+([A-Z]\w+)")
+FUNC = re.compile(r"^(\s*)(?:@\w+(?:\([^)]*\))?\s+|\w+(?:\(\w+\))?\s+)*?func\s+`?([A-Za-z_]\w*)")
+GLOBAL = re.compile(r"^(?:\w+(?:\(\w+\))?\s+)*?(?:let|var)\s+`?([A-Za-z_]\w{4,})", re.M)
+TOKEN = re.compile(r"[\w.-]+|/[\w-]+(?![\w./-])")
+IMPORT = re.compile(r"^\s*(?:from|import)\s+(\w+)", re.M)
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 CASE_CLASS = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+)?class\s+(\w+)\s*:\s*(\w+)", re.M)
 WORD = re.compile(r"\w+")
@@ -162,28 +170,50 @@ def listing_only(repo, base, head):
     return all(LISTING.match(line) for line in lines if line.strip())
 
 
-def touched_types(text, spans):
-    """The types whose bodies hold a changed line, outermost to innermost.
+def scope_end(lines, number, indent):
+    """The last line of the declaration that starts on line `number`.
 
-    A type ends at the first closing brace on its own indent, which is how this tree is written.
+    It ends at the first closing brace on its own indent, which is how this tree is written.
+    The opening brace may come lines later, after a long signature; a declaration without a
+    body (a protocol's) is its own line.
     """
+    opened = None
+    for at in range(number, min(number + 25, len(lines)) + 1):
+        line = lines[at - 1].rstrip()
+        if at > number and (not line or (line.startswith(indent + "}") and "{" not in line)):
+            break
+        if "{" in line:
+            opened = at
+            break
+    if opened is None or (lines[opened - 1].count("{") <= lines[opened - 1].count("}")):
+        return opened or number
+    return next((at for at in range(opened + 1, len(lines) + 1) if lines[at - 1].rstrip() == indent + "}"), len(lines))
+
+
+def touched(text, spans, pattern):
+    """[(name, indent)] of the declarations `pattern` finds whose lines hold a changed line."""
     lines = text.splitlines()
-    names = set()
+    names = []
     for number, line in enumerate(lines, 1):
-        found = SCOPE.match(line)
-        if not found:
-            continue
-        indent, end = found.group(1), number
-        if "{" in line and not line.rstrip().endswith("}"):
-            end = next((at for at in range(number + 1, len(lines) + 1) if lines[at - 1].rstrip() == indent + "}"),
-                       len(lines))
-        if any(first <= end and last >= number for first, last in spans):
-            names.add(found.group(2))
+        found = pattern.match(line)
+        if found:
+            end = scope_end(lines, number, found.group(1))
+            if any(first <= end and last >= number for first, last in spans):
+                names.append((found.group(2), found.group(1)))
     return names
 
 
+def touched_types(text, spans):
+    return {name for name, _indent in touched(text, spans, SCOPE)}
+
+
 def changed_scopes(repo, base, head, path):
-    """(types touched on either side, members on or around the changed lines, functions on them)."""
+    """What a file's change touches: (types, members, names that count on their own).
+
+    Members are the functions around the changed lines and everything declared on them.
+    The last set is top-level functions and globals, which no type stands for, and any
+    function declared on a changed line.
+    """
     diff = git(repo, "diff", "-U0", base, head, "--", path)
     old, new = [], []
     for old_at, old_count, new_at, new_count in HUNK.findall(diff):
@@ -192,11 +222,51 @@ def changed_scopes(repo, base, head, path):
             if size:
                 spans.append((at, at + size - 1))
     now = (repo / path).read_text(errors="replace") if (repo / path).is_file() else ""
-    types = touched_types(now, new) | touched_types(old_text(repo, base, path), old)
+    before = old_text(repo, base, path)
+    types = touched_types(now, new) | touched_types(before, old)
+    functions = touched(now, new, FUNC) + touched(before, old, FUNC)
     changed = "\n".join(line[1:] for line in diff.splitlines()
                         if line[:1] in "+-" and not line.startswith(("+++", "---")))
-    around = "\n".join(line for line in diff.splitlines() if line.startswith("@@"))
-    return types, set(MEMBER.findall(changed)) | set(MEMBER.findall(around)), set(FUNCTION.findall(changed))
+    alone = {name for name, indent in functions if not indent} | set(GLOBAL.findall(changed))
+    return (types, set(MEMBER.findall(changed)) | {name for name, _indent in functions},
+            alone | set(FUNCTION.findall(changed)))
+
+
+def named_scripts(repo, roots, texts):
+    """{script: the roots that reach it}: every tests/ or scripts/ file a root names, imports or
+    sources, directly or through another. `texts` holds each root's own text.
+    """
+    by_name, by_module = {}, {}
+    for path in git(repo, "ls-files", "tests", "tests_v2", "scripts").splitlines():
+        name = Path(path).name
+        if name.endswith(".py"):
+            by_module.setdefault(name[:-3], []).append(path)
+        if not name.endswith(".md"):
+            # A file with no extension is often a common word, so it counts only as part of a path.
+            by_name.setdefault(name if "." in name else "/" + name, []).append(path)
+    direct = {}
+
+    def named(path, text=None):
+        if path not in direct or text is not None:
+            if text is None:
+                text = (repo / path).read_text(errors="replace") if (repo / path).is_file() else ""
+            direct[path] = {target for token in set(TOKEN.findall(text)) for target in by_name.get(token, ())}
+            if path.endswith(".py"):
+                direct[path] |= {target for module in IMPORT.findall(text) for target in by_module.get(module, ())}
+        return direct[path]
+
+    reach = {}
+    for root in roots:
+        seen, queue = set(), [root]
+        while queue:
+            path = queue.pop()
+            for target in named(path, texts.get(path) if path == root else None):
+                if target not in seen:
+                    seen.add(target)
+                    queue.append(target)
+        for target in seen:
+            reach.setdefault(target, set()).add(root)
+    return reach
 
 
 def within_budget(ranked, times, budget=TEST_BUDGET_S):
@@ -260,12 +330,19 @@ def choose(repo, base, head, times):
     project = (repo / PROJECT).read_text()
     bundles = bundle_files(project)
 
-    # A file the app never reads still counts when a test or a build phase names it.
+    # A file the app never reads still counts when a test, a CLI script or a build phase uses it,
+    # however many scripts lie between them. A removed script is looked up as the base had it.
+    gate_scripts = [script for script, _extra in CLI_SCRIPTS]
+    phases = "\n".join(re.findall(r"shellScript = .*", project))
+    reach = named_scripts(repo, [PROJECT, *gate_scripts, *texts], {PROJECT: phases, **texts})
+    for status, path in changes:
+        if status == "D" and path.startswith(("tests/", "tests_v2/", "scripts/")):
+            return {"mode": "full", "reason": "%s was removed" % path, "logic": [], "scripts": True,
+                    "host_after_merge": []}
     reached = [path for path in paths
-               if not OUTSIDE.search(path) or FULL_PATHS.match(path) or Path(path).name in project
-               or any(Path(path).name in text for text in texts.values())]
-    scripts_touched = [path for path in paths if path in {script for script, _ in CLI_SCRIPTS}]
-    if not reached and not scripts_touched:
+               if not OUTSIDE.search(path) or FULL_PATHS.match(path) or path in reach or path in gate_scripts
+               or any(path in text or ("." in Path(path).name and Path(path).name in text) for text in texts.values())]
+    if not reached:
         return {"mode": "none", "reason": "nothing here reaches the app or its tests", "logic": [], "scripts": False,
                 "host_after_merge": []}
 
@@ -296,6 +373,17 @@ def choose(repo, base, head, times):
         if path.startswith("c11Tests/") and status != "D" and not classes.get(path):
             return full("%s is shared by other tests" % path)
 
+    shared = [path for path in paths if path.startswith("c11Tests/") and path in texts]
+    for path in shared:
+        # A test file can also hold helpers other files use; its own classes are picked below.
+        types, _members, alone = changed_scopes(repo, base, head, path)
+        for name in (types - set(classes.get(path, ()))) | alone:
+            if name == "XCTestCase":
+                return full("%s changes every test case" % path)
+            for other in texts:
+                if other != path and name in words[other] and not name.startswith("test"):
+                    pick(other, 1, "%s in %s" % (name, Path(path).name))
+
     mentions, declared = {}, set()
     for path in swift:
         types, members, changed = changed_scopes(repo, base, head, path)
@@ -309,7 +397,7 @@ def choose(repo, base, head, times):
                 pick(path, 1, name)
             elif len(near) <= HUB_FILES:
                 pick(path, 2, name)
-    # A function on a changed line also counts alone, when it is not a common word in the tests.
+    # These also count alone, when they are not a common word in the tests.
     for name in declared:
         near = [path for path in texts if name in words[path]]
         if len(near) <= HUB_FILES:
@@ -328,9 +416,14 @@ def choose(repo, base, head, times):
         needles = [parts[-1]] if "." in parts[-1] else ["/".join(parts[-2:])]
         if parts[0] == "skills":
             needles.append("skills/")
+        elif parts[0] == "Resources" and len(parts) > 2 and parts[1] != "bin":
+            needles.append(parts[1])  # tests load a folder of resources, not each file in it
+        before = len(picked)
         for test, text in texts.items():
-            if any(needle in text for needle in needles):
+            if any(needle in text for needle in needles) or test in reach.get(path, ()):
                 pick(test, 1, path)
+        if parts[0] == "Resources" and len(picked) == before and not path.endswith((".xcstrings", ".png", ".icns")):
+            return full("no test names %s" % path)
 
     known = {name for names in classes.values() for name in names}
     ranked = {name: rank for name, (rank, _why) in picked.items() if name not in host_names}
@@ -375,6 +468,29 @@ def stop_tree(process):
             continue
 
 
+LIVE = []  # stages started and not yet reaped
+
+
+def inherited_locks():
+    """The slot's and the poller's lock descriptors. Each stage holds them too, so a gate that
+    dies alone can never look finished while its build still runs."""
+    held = []
+    for fd in range(3, 256):
+        try:
+            if os.get_inheritable(fd):
+                held.append(fd)
+        except OSError:
+            continue
+    return tuple(held)
+
+
+def stop_all():
+    for stage in list(LIVE):
+        if stage.process.poll() is None:
+            stop_tree(stage.process)
+    LIVE.clear()
+
+
 class Stage:
     def __init__(self, name, argv, log, repo, env, limit, result=None):
         self.name, self.result, self.limit = name, result, limit
@@ -382,7 +498,8 @@ class Stage:
         self.output = self.log.open("wb")
         self.started = time.monotonic()
         self.process = subprocess.Popen(argv, cwd=repo, env=env, stdout=self.output, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, start_new_session=True)
+                                        stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=inherited_locks())
+        LIVE.append(self)
         self.code = self.seconds = None
 
     def poll(self):
@@ -396,6 +513,8 @@ class Stage:
             return False
         self.code, self.seconds = code, round(time.monotonic() - self.started, 3)
         self.output.close()
+        if self in LIVE:
+            LIVE.remove(self)
         return True
 
     def text(self):
@@ -539,15 +658,20 @@ def run_gate(repo, base, head, derived, out, full=False):
     tests = [Stage("logic", test_argv(derived, products, LOGIC, plan["logic"], skips, out / "logic.xcresult",
                                       LOGIC_WORKERS), out / "logic.log", repo, gate_env(), TEST_LIMIT_S,
                    out / "logic.xcresult")]
-    scripts = []
+    scripts, missing = [], []
     if plan["scripts"]:
         env = gate_env({"C11_CLI_BIN": str(cli), "C11_CLI": str(cli), "C11_TEST_CLI": str(cli)})
+        own_list = Path(repo) / "scripts/c11-pr-gate.py"
         for script, extra in CLI_SCRIPTS:
-            if (Path(repo) / script).is_file():
+            if not (Path(repo) / script).is_file():
+                # Dropping a script is a change to this list too; without it, the script was lost.
+                if not own_list.is_file() or script in own_list.read_text():
+                    missing.append("%s is missing" % script)
+            else:
                 scripts.append(Stage(script, ["/usr/bin/python3", script, *(item.format(cli=cli) for item in extra)],
                                      out / (Path(script).stem + ".log"), repo, env, SCRIPT_LIMIT_S))
     finish(tests + scripts)
-    failures, errors = [], []
+    failures, errors = list(missing), []
     logic = tests[0]
     learn_times(times, logic.text())
     state, detail, counts, failed = judge_tests(logic)
@@ -555,8 +679,12 @@ def run_gate(repo, base, head, derived, out, full=False):
     # One retry of what failed, alone and at once: a class that then passes is named as flaky in
     # the status, never hidden. Anything that fails twice is the PR's.
     retries = []
-    classes = sorted({name.split("/")[0] for name in failed})
-    if state == "failure" and classes and len(classes) <= RETRY_CLASSES and logic.code != 124:
+    # Only when the bundle names every failure, each in a class of its own name: then a retry of
+    # those classes has rerun all that failed. Anything else stays red.
+    named = [re.fullmatch(r"(\w+)/test\w+(?:\(\))?", name) for name in failed]
+    classes = sorted({match.group(1) for match in named if match})
+    settled = all(named) and len(failed) == counts["failedTests"]
+    if state == "failure" and settled and 0 < len(classes) <= RETRY_CLASSES and logic.code != 124:
         retries.append(Stage("logic-retry", test_argv(derived, products, LOGIC, classes, skips,
                                                       out / "logic-retry.xcresult"), out / "logic-retry.log", repo,
                              gate_env(), TEST_LIMIT_S, out / "logic-retry.xcresult"))
@@ -569,6 +697,9 @@ def run_gate(repo, base, head, derived, out, full=False):
     if "logic-retry" in again:
         second, second_detail, second_counts, _failed = judge_tests(again["logic-retry"])
         verdict["counts"]["logic-retry"] = second_counts
+        ran = set(re.findall(r"Test case '(\w+)\.", again["logic-retry"].text()))
+        if second == "success" and not ran.issuperset(classes):
+            second, second_detail = "failure", detail
         if second == "success":
             state = "success"
             verdict["flaky"] += classes
@@ -614,16 +745,19 @@ def main():
     if not (args.derived and args.out):
         parser.error("%s needs --derived and --out" % args.action)
     out = args.out.resolve()
-    if args.action == "warm":
-        out.mkdir(parents=True, exist_ok=True)
-        return build(repo, args.derived.resolve(), out).code
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
+        if args.action == "warm":
+            out.mkdir(parents=True, exist_ok=True)
+            return build(repo, args.derived.resolve(), out).code
         return run_gate(repo, args.base, args.head, args.derived.resolve(), out, full=args.full)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         write_verdict(out, {"state": "error", "detail": "%s: %s" % (type(error).__name__, str(error)[:300]),
                             "mode": "unknown"})
         say("error: %s" % error)
         return 1
+    finally:
+        stop_all()
 
 
 if __name__ == "__main__":

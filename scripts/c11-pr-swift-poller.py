@@ -67,6 +67,8 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 USER_AGENT = "c11-pr-swift-poller"
 CADENCE_S = 10  # an unchanged list answers 304, which costs no rate limit
 SLOT_RETRY_S = 2  # a head is waiting and slot 1 is busy: look again soon
+SLOT_WAIT_S = 30  # slot 1 was free a moment ago; a dry run waits its turn in the fleet instead
+SLOT_NOT_TAKEN = 75
 WARM_CHECK_S = 30  # how often an idle poller asks for main's tip
 YIELD_INTERVAL_S = 5
 TERM_GRACE_S = 10
@@ -552,7 +554,7 @@ def result_directory(state, attempt_id, invocation):
 def gate_argv(worktree, derived, result_path, base, head, full=False):
     """The installed c11-pr-gate.py, never the PR's copy. It chooses, builds, tests and writes a verdict."""
     return [
-        "/usr/bin/python3", str(Path(__file__).resolve().parent / "c11-pr-gate.py"), "run",
+        sys.executable, str(Path(__file__).resolve().parent / "c11-pr-gate.py"), "run",
         "--repo", str(worktree), "--base", base, "--head", head,
         "--derived", str(derived), "--out", str(result_path), *(["--full"] if full else []),
     ]
@@ -560,7 +562,7 @@ def gate_argv(worktree, derived, result_path, base, head, full=False):
 
 def warm_argv(worktree, derived, result_path):
     return [
-        "/usr/bin/python3", str(Path(__file__).resolve().parent / "c11-pr-gate.py"), "warm",
+        sys.executable, str(Path(__file__).resolve().parent / "c11-pr-gate.py"), "warm",
         "--repo", str(worktree), "--derived", str(derived), "--out", str(result_path),
     ]
 
@@ -1915,7 +1917,11 @@ class Supervisor:
     def _new_head(self):
         """True when the open PRs hold a head this process has not reported. Unknown is False."""
         store = self.state() / "list.json"
-        response = self.world.list_page(self._list_headers())
+        try:
+            response = self.world.list_page(self._list_headers())
+        except Exception as error:  # a reset or cut-short reply is a missed look, never a dead supervisor
+            self.log(decision="lookup-unavailable", during="warm", reason=str(error)[:200])
+            return False
         if response.get("status") != 200 or type(response.get("body")) is not list:
             return False
         for obj in response["body"]:
@@ -2103,7 +2109,11 @@ class Supervisor:
                 break
             build_log = self.world.build_log or ""
             if STALE_MODULE in build_log:
-                return "warm-failed" if item.get("warm") else self._cache_fault(item, invocation)
+                if item.get("warm"):
+                    # Empty it, or the next PR meets the same stale module.
+                    self._wipe_derived(item["deps"])
+                    return self._warmed(item)
+                return self._cache_fault(item, invocation)
             start = self.acquired_at if self.acquired_at is not None else invocation_start
             elapsed = max(0.0, self.build_end - start)
             kind = stale_cache_signature(build_log)
@@ -2112,15 +2122,19 @@ class Supervisor:
             self.log(decision="stale-cache", pr=item["pr"], sha=item["sha"], deps=item["deps"],
                      kind=kind, seconds=round(elapsed, 3))
             if not self._wipe_derived(item["deps"]):
-                return "warm-failed" if item.get("warm") else self._cache_fault(
+                return self._warmed(item) if item.get("warm") else self._cache_fault(
                     item, invocation, "cache: stale, wipe failed")
         if item.get("warm"):
-            self.warmed = item["sha"]
-            self.log(decision="warmed", sha=item["sha"], exit=self.world.last_exit,
-                     build_seconds=round(self.build_seconds(), 3))
-            return "warmed"
+            return self._warmed(item)
         self._finish(item, self.world.last_exit)
         return "started"
+
+    def _warmed(self, item):
+        """This tip has had its one build, whatever came of it."""
+        self.warmed = item["sha"]
+        self.log(decision="warmed", sha=item["sha"], exit=self.world.last_exit,
+                 build_seconds=round(self.build_seconds(), 3))
+        return "warmed"
 
     def _wipe_derived(self, key):
         """Empty this dependency key's DerivedData so the second invocation builds clean."""
@@ -2178,6 +2192,10 @@ class Supervisor:
         append_event(self.root, {"event": "spawn", "sha": item["sha"], "invocation": invocation, "result": str(result)})
         exit_code = self.world.spawn(command, log_path)
         self.world.last_exit = exit_code
+        if exit_code == SLOT_NOT_TAKEN:
+            # Nothing ran and nothing was posted, so the next list admits this head again.
+            self.log(decision="slot-not-taken", pr=item["pr"], sha=item["sha"], invocation=invocation)
+            return "rejected"
         if exit_code in (3, 4):
             self.log(decision="child-rejected", pr=item["pr"], sha=item["sha"], invocation=invocation, exit=exit_code)
             return "rejected"
@@ -2661,14 +2679,23 @@ class ProductionWorld:
         stale = read_running(self.root)
         with self.log_path.open("wb") as log:
             proc = subprocess.Popen(command, start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + 30
+        deadline = None if self.dry_run else time.monotonic() + SLOT_WAIT_S
         record = None
-        while proc.poll() is None and time.monotonic() < deadline:
+        while proc.poll() is None and (deadline is None or time.monotonic() < deadline):
             record = read_running(self.root)
             if record is not None and record != stale:
                 break
             record = None
             time.sleep(0.05)
+        if proc.poll() is None and record is None:
+            _signal_group(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                _signal_group(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=5)
+            self.last_exit = SLOT_NOT_TAKEN
+            return self.last_exit
         if proc.poll() is None and record is not None and self.supervisor is not None:
             self.supervisor.watch_while(lambda: proc.poll() is None, record)
         if proc.poll() is None:

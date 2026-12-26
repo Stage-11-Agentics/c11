@@ -1171,6 +1171,47 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
         self.assertEqual(len(supervisor.spawns), 1)
         self.assertEqual(world.posts, [])
 
+    def test_a_stale_module_during_a_warm_build_empties_the_cache_and_does_not_loop(self):
+        world = self.warm_world()
+        world.exits = [1, 0]
+        world.build_log = "error: x has been modified since the module file was built\n"
+        supervisor = poller.Supervisor(self.root, world)
+        self.assertEqual(supervisor.poll_once(), "warmed")
+        self.assertIn("cache-wiped", [d.get("decision") for d in _decisions(self.root)])
+        for _ in range(3):
+            world.sleep(poller.WARM_CHECK_S)
+            self.assertEqual(supervisor.poll_once(), "idle")
+        self.assertEqual(len(supervisor.spawns), 1)
+        self.assertEqual(world.posts, [])
+
+    def test_a_dropped_connection_during_a_warm_build_is_a_missed_look(self):
+        world = self.warm_world()
+        world.list_page = unittest.mock.Mock(side_effect=ConnectionResetError("reset"))
+        supervisor = poller.Supervisor(self.root, world)
+        self.assertIsNone(supervisor.watch({"pgid": 99999999, "pr": None, "sha": SHA_B, "ref": "main", "warm": True}))
+
+    def test_a_slot_nobody_gave_leaves_the_head_queued_and_unposted(self):
+        world = World(body=[pr()])
+        world.exits = [poller.SLOT_NOT_TAKEN, 0]
+        supervisor = poller.Supervisor(self.root, world)
+        self.assertEqual(supervisor.poll_once(), "rejected")
+        self.assertEqual((world.posts, supervisor.reported), ([], {}))
+        world.sleep(poller.CADENCE_S)
+        self.assertEqual(supervisor.poll_once(), "started")
+        self.assertEqual([body["state"] for body in world.posts], ["success"])
+
+    def test_only_a_dry_run_waits_past_the_slot_limit(self):
+        # A wrapper that takes its slot late: running.json appears after the limit.
+        late = ("import json,pathlib,sys,time; time.sleep(1.2); p=pathlib.Path(sys.argv[1]); "
+                "p.parent.mkdir(exist_ok=True); p.write_text(json.dumps({'pgid': 1, 'acquired_at': 1})); time.sleep(.3)")
+        for dry, expected in ((True, 0), (False, poller.SLOT_NOT_TAKEN)):
+            root = self.root / str(dry)
+            (root / "state").mkdir(parents=True)
+            world = poller.ProductionWorld(root, root, dry_run=dry)
+            with unittest.mock.patch.object(poller, "SLOT_WAIT_S", 0.4):
+                self.assertEqual(world.spawn([sys.executable, "-c", late, str(poller.running_path(root))],
+                                             root / "log"), expected)
+
     def test_the_tree_is_warmed_again_after_a_pr_used_it(self):
         world = self.warm_world(body=[pr()])
         supervisor = poller.Supervisor(self.root, world)

@@ -8,19 +8,20 @@ The poller runs as the existing build-host user, the same trust boundary as `rem
 
 Budget: 2 minutes from push to the status. Each attempt runs the installed `c11-pr-gate.py`, never the PR's own copy:
 
-1. **Plan.** It reads the PR's diff against its merge base with `main` and picks one of three modes. `none`: nothing in the change reaches the app, its tests or a script they run, so it passes without a build. `near`: the `c11LogicTests` classes that mention the types and functions the change touches, nearest first within a budget of test time, plus a small smoke set. `full`: the whole logic suite, for project settings, packages, submodules, assets, the quarantine list, shared test helpers, more than 60 app files, every `release/*` head, and anything the planner cannot read.
+1. **Plan.** It reads the PR's diff against its merge base with `main` and picks one of three modes. `none`: nothing in the change reaches the app, its tests or a script they run, so it passes without a build. `near`: the `c11LogicTests` classes that mention the types and functions the change touches, nearest first within a budget of test time, plus a small smoke set. `full`: the whole logic suite, for project settings, packages, submodules, assets, the quarantine list, shared test helpers, a removed test or build script, a resource no test names, more than 60 app files, every `release/*` head, and anything the planner cannot read.
 2. **Build once.** An incremental `build-for-testing` of scheme `c11-ci`, which compiles the app, the CLI, `c11LogicTests` and `c11Tests`.
-3. **Test, side by side.** The chosen logic classes on 12 workers, and the 14 CLI scripts `CI main (macOS)` also runs, against the CLI it just built. What failed is run once more, alone: a pass is reported as green with the class named (`passed on retry: X`), and more than three failing classes are not retried.
-4. **Verdict.** `verdict.json` holds the state, the reason, the stage seconds, and the classes near the change that were left for `main`. No verdict, or an unreadable result bundle, is `error`, never `failure`. Zero executed tests are red.
+3. **Test, side by side.** The chosen logic classes on 12 workers, and 13 of the 14 CLI scripts `CI main (macOS)` runs, against the CLI it just built. What failed is run once more, alone: a pass is reported as green with the class named (`passed on retry: X`). There is no retry when more than three classes failed, or when the result does not name every failure by class. A listed script that is gone is red.
+4. **Verdict.** `verdict.json` holds the state, the reason, the stage seconds, and the classes near the change that were left for `main`. No verdict, or an unreadable result bundle after a clean exit, is `error`, never `failure`. Zero executed tests are red.
 
 **What it does not catch,** and where that is caught:
 
 | Not in the PR gate | Caught by |
 |---|---|
 | A logic test that breaks although it never mentions what changed, or that was over the time budget | `c11/main-atlas` (whole suite, on main's tip, minutes after the merge) and the hourly `CI main (macOS)`. The backstop opens a `main-atlas-red` ticket |
+| `tests/test_claude_mailbox_bridge.py`: 50 s, with real two-second deadlines that a loaded host misses | `CI main (macOS)` |
 | Any `c11Tests` (host-app) failure. The gate compiles these classes and never runs them, because they launch the app in the build host's own session | `c11/main-atlas`, `CI main (macOS)`, and the host-app lane, which opens `host-tests-red` tickets |
 
-**The tree is kept warm.** With no head waiting, the poller builds `main`'s tip in its own tree, so the next PR compiles only its own change. That build posts nothing and is stopped within 5 seconds of a new head appearing. A tip that fails to build is not tried again.
+**The tree is kept warm.** With no head waiting, the poller builds `main`'s tip in its own tree, so the next PR compiles only its own change. That build posts nothing and is stopped within 5 seconds of a new head appearing. A tip that fails to build is not tried again, and a stale module empties the cache.
 
 **Sandbox guests do not hold it.** A guest shares the machine with the gate, as it does with seat builds.
 

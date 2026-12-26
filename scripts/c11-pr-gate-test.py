@@ -55,6 +55,7 @@ class GateCase(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
+        self.files({script: "print('ok')\n" for script, _ in gate.CLI_SCRIPTS})
         self.files({
             gate.PROJECT: project(BUNDLES),
             "Sources/Alpha.swift": "struct Alpha {\n    func value() -> Int { 1 }\n}\n",
@@ -206,6 +207,59 @@ class PlanTests(GateCase):
         self.git("reset", "-q", "--hard", self.base)
         self.assertEqual(self.plan({"tests/test_cli_stale_targets.py": "print('new')\n"})["mode"], "near")
 
+    def test_a_helper_any_script_uses_reaches_the_gate(self):
+        scripts = [script for script, _ in gate.CLI_SCRIPTS]
+        self.files({scripts[0]: "import socket_guard\n", "tests/socket_guard.py": "import deeper\n",
+                    "tests/deeper.py": "x = 1\n", "tests/unrelated.py": "x = 1\n",
+                    "scripts/phase.sh": ". scripts/lib.sh\n", "scripts/lib.sh": "true\n",
+                    "scripts/tool.sh": "true\n", "c11Tests/AlphaTests.swift": case("AlphaTests", 'run("scripts/tool.sh")'),
+                    gate.PROJECT: project(BUNDLES) + '\t\t\tshellScript = "exec scripts/phase.sh";\n'})
+        self.base = self.commit()
+        for path, mode in (("tests/deeper.py", "near"), ("scripts/lib.sh", "near"), ("scripts/tool.sh", "near"),
+                           ("tests/unrelated.py", "none")):
+            with self.subTest(path):
+                self.git("reset", "-q", "--hard", self.base)
+                plan = self.plan({path: "changed = 1\n"})
+                self.assertEqual(plan["mode"], mode, plan["reason"])
+                if path == "scripts/tool.sh":
+                    self.assertIn("AlphaTests", plan["logic"])
+        self.git("reset", "-q", "--hard", self.base)
+        self.assertEqual(self.plan({}, remove=["tests/deeper.py"])["mode"], "full")
+
+    def test_the_body_of_a_top_level_function_finds_its_tests(self):
+        self.files({"Sources/Free.swift": "func tidy(\n    _ text: String\n) -> String {\n    text\n}\n\nlet freeLimit = 3\n",
+                    "c11Tests/AlphaTests.swift": case("AlphaTests", '_ = tidy("x")'),
+                    "c11Tests/BetaTests.swift": case("BetaTests", "_ = freeLimit")})
+        self.base = self.commit()
+        text = (self.repo / "Sources/Free.swift").read_text()
+        plan = self.plan({"Sources/Free.swift": text.replace("    text\n", "    text + text\n")})
+        self.assertEqual(plan["logic"], ["AlphaTests", "HealthFlagsTests"])
+        self.git("reset", "-q", "--hard", self.base)
+        plan = self.plan({"Sources/Free.swift": text.replace("= 3", "= 4")})
+        self.assertEqual(plan["logic"], ["BetaTests", "HealthFlagsTests"])
+
+    def test_a_helper_beside_a_test_class_runs_the_files_that_use_it(self):
+        shared = "enum SharedData {\n    static let x = 1\n}\n"
+        self.files({"c11Tests/AlphaTests.swift": case("AlphaTests") + shared,
+                    "c11Tests/BetaTests.swift": case("BetaTests", "_ = SharedData.x")})
+        self.base = self.commit()
+        plan = self.plan({"c11Tests/AlphaTests.swift": case("AlphaTests") + shared.replace("= 1", "= 2")})
+        self.assertEqual(plan["logic"], ["AlphaTests", "BetaTests", "HealthFlagsTests"])
+
+    def test_a_resource_is_found_by_its_folder_and_an_unnamed_one_runs_everything(self):
+        self.files({"c11Tests/AlphaTests.swift": case("AlphaTests", 'load("Resources/themes-x")')})
+        self.base = self.commit()
+        plan = self.plan({"Resources/themes-x/dark.toml": "a = 1\n"})
+        self.assertEqual(plan["logic"], ["AlphaTests", "HealthFlagsTests"])
+        self.git("reset", "-q", "--hard", self.base)
+        self.assertEqual(self.plan({"Resources/other/data.json": "{}\n"})["mode"], "full")
+
+    def test_removing_a_build_phase_is_a_setting(self):
+        phase = "\t\t\t\t%s /* Bundle helper */,\n" % key(900)
+        self.files({gate.PROJECT: project(BUNDLES) + phase})
+        self.base = self.commit()
+        self.assertEqual(self.plan({gate.PROJECT: project(BUNDLES)})["mode"], "full")
+
     def test_a_shared_base_class_is_never_asked_for_by_name(self):
         text = "class SharedCase: XCTestCase {}\n" + case("FirstTests", parent="SharedCase") + case("SecondTests", parent="SharedCase")
         self.assertEqual(gate.test_classes({"a.swift": text}), {"a.swift": ["FirstTests", "SecondTests"]})
@@ -240,8 +294,12 @@ class RunTests(GateCase):
             result = pathlib.Path(args[args.index("-resultBundlePath") + 1]); result.mkdir()
             retry = "retry" in result.name
             failed = [] if retry and mode["flaky"] else mode["fail"]
+            for name in [arg.split("/")[1] for arg in args if arg.startswith("-only-testing:") and "/" in arg]:
+                if not (retry and mode.get("skip_retry")):
+                    print("Test case '%%s.testOne()' passed on 'My Mac - xctest (1)' (0.100 seconds)" %% name)
+            count = len(failed) if retry else mode.get("failed_count", len(failed))
             (result / "summary.json").write_text(json.dumps({"result": "Failed" if failed else "Passed",
-                "totalTestCount": mode.get("total", 9), "skippedTests": 0, "failedTests": len(failed),
+                "totalTestCount": mode.get("total", 9), "skippedTests": 0, "failedTests": count,
                 "testFailures": [{"testIdentifierString": name} for name in failed]}))
             sys.exit(65 if failed else 0)
             """ % str(self.root)))
@@ -298,6 +356,67 @@ class RunTests(GateCase):
         self.set(build=0, fail=["AlphaTests/testOne()"], flaky=True)
         done, verdict = self.run_gate(self.ALPHA)
         self.assertEqual((done.returncode, verdict["state"], verdict["flaky"]), (0, "success", ["AlphaTests"]))
+
+    def test_a_retry_never_covers_a_failure_it_did_not_rerun(self):
+        for label, mode in (
+            ("more failures than names", {"fail": ["AlphaTests/testOne()"], "failed_count": 5}),
+            ("a failure outside any class", {"fail": ["AlphaTests/testOne()", "c11LogicTests"]}),
+            ("a retry that ran nothing", {"fail": ["AlphaTests/testOne()"], "skip_retry": True}),
+        ):
+            with self.subTest(label):
+                self.git("reset", "-q", "--hard", self.base)
+                self.out = self.root / label.replace(" ", "-")
+                self.set(build=0, flaky=True, **mode)
+                done, verdict = self.run_gate(self.ALPHA)
+                self.assertEqual((done.returncode, verdict["state"], verdict["flaky"]), (1, "failure", []), label)
+
+    def test_a_lost_cli_script_is_red_unless_the_list_drops_it_too(self):
+        scripts = [script for script, _ in gate.CLI_SCRIPTS]
+        self.files({script: "print('ok')\n" for script in scripts})
+        self.files({"scripts/c11-pr-gate.py": "\n".join(scripts)})
+        self.base = self.commit()
+        (self.repo / scripts[0]).unlink()
+        done, verdict = self.run_gate({})
+        self.assertEqual((done.returncode, verdict["state"]), (1, "failure"))
+        self.assertIn(scripts[0] + " is missing", verdict["detail"])
+        self.out = self.root / "dropped"
+        done, verdict = self.run_gate({"scripts/c11-pr-gate.py": "\n".join(scripts[1:])})
+        self.assertEqual((done.returncode, verdict["state"]), (0, "success"), verdict["detail"])
+
+    def test_a_stopped_gate_takes_its_build_with_it_and_a_dead_one_leaves_the_lock_held(self):
+        import fcntl, signal, time
+        self.files(self.ALPHA)
+        head = self.commit()
+        pid_file = self.root / "build.pid"
+        self.xcodebuild.write_text("#!/usr/bin/env python3\nimport os, pathlib, time\n"
+                                   "pathlib.Path(%r).write_text(str(os.getpid()))\ntime.sleep(60)\n" % str(pid_file))
+        env = dict(os.environ, C11_GATE_XCODEBUILD=str(self.xcodebuild), C11_POLLER_XCRUN=str(self.xcrun))
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            pid_file.unlink(missing_ok=True)
+            lock = os.open(self.root / "running.lock", os.O_RDWR | os.O_CREAT)
+            os.set_inheritable(lock, True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = subprocess.Popen([sys.executable, str(HERE / "c11-pr-gate.py"), "run", "--repo", str(self.repo),
+                                        "--base", self.base, "--head", head, "--derived", str(self.derived),
+                                        "--out", str(self.root / ("out-%s" % int(sig)))], env=env, pass_fds=(lock,),
+                                       stdout=subprocess.DEVNULL)
+            os.close(lock)
+            deadline = time.monotonic() + 20
+            while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            build = int(pid_file.read_text())
+            process.send_signal(sig)
+            process.wait(timeout=20)
+            again = os.open(self.root / "running.lock", os.O_RDWR)
+            if sig == signal.SIGTERM:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(build, 0)
+                fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.kill(build, signal.SIGKILL)
+            os.close(again)
 
     def test_many_failures_are_not_retried(self):
         self.set(build=0, fail=["T%s/testOne()" % n for n in range(gate.RETRY_CLASSES + 1)], flaky=True)

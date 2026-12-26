@@ -43,15 +43,87 @@ The appcast step used to clone Sparkle and xcodebuild its tools on every release
 
 Critical path: 18 min of guest yield plus 9 min of gate, of which 4.5 min was the cold-cache retry.
 
-## PR checks
+## PR gate
 
-| Check | Measured | Owner of the fix |
-|---|---|---|
-| CI (`ci.yml`) | 272 s recent median, 85 s with #807 | C11-538 A |
-| `c11/pr-swift` (the build host, advisory) | 288-364 s; tests 225-269 s, `CLIResolutionSnapshotTests` 192 s; plus guest yields up to 20 min and the cold retry (removed in PR B) | C11-538 B, poller |
-| Drawbridge (dry run) | 210-416 s; its two serial LLM jobs about 150 s | Atin's call |
+The budget is 2 minutes from push to every required check green.
 
-The `test_default_local_lock_remains_single_slot` failure (`2 != 1`, seen on #805 and on the v1.6.0 release PR) was a real build-lock race on Ubuntu 26's uutils `mkdir`, not a flaky test; #807 fixes the lock.
+### Before C11-777 (heads pushed 2026-12-21 to 2026-12-25)
+
+`c11/pr-swift`, on the build host. Queue times come from GitHub's push and status times (36 heads that built), build and test times from the poller's `result` rows (26 green builds), and the phases inside the build from the 12 result bundles still on disk.
+
+| Stage | Median s | p90 s | Worst s | Where it goes |
+|---|---:|---:|---:|---|
+| Push to build start | 32 | 461 | 1262 | 25 s polling, then sandbox guests (feature heads wait up to 10 min for them) and the slot shared with the main backstop |
+| Slot to verdict | 219 | 504 | 739 | the three rows below |
+| Compile | 129 | 277 | 558 | next table |
+| Tests, whole suite, 8 workers | 71 | 141 | 222 | 7,317 cases, 650 s of test time; `C11MigrationTests` is one class of 40 to 128 s and one class never splits across workers |
+| xcodebuild around them | 24 | | 63 | package resolution, launch, writing the bundle |
+| **Push to `c11/pr-swift` green** (31 heads) | **401** | 1386 | 2015 | 0 of 31 heads were inside 120 s; the fastest took 173 |
+
+| Inside the compile | Median s | Worst s | Why |
+|---|---:|---:|---|
+| `Run Script` phase | 68 | 87 | builds the Ghostty CLI helper with zig from nothing every time: the poller's `git clean -ffdx` in `ghostty` deletes zig's cache, and nothing else compiles while it runs |
+| `ContentView.swift` batch | 33 | 61 | one batch of type checking that the rest of the app waits for |
+| SDK stat cache | 2 | 92 | rebuilt on every invocation, slow when the disk is cold |
+
+GitHub's jobs, 25 heads, run time (queue is 6 to 7 s each):
+
+| Job | Median s | Worst s | Done after push, median s |
+|---|---:|---:|---:|
+| `workflow-guard-tests` (required; waits for the four below) | 5 | 8 | 170 |
+| `agent-runtime-tests` | 136 | 146 | 158 |
+| `workflow-guards` | 83 | 97 | 106 |
+| `remote-daemon-tests` | 36 | 49 | 61 |
+| `web-typecheck` | 16 | 27 | 41 |
+| `c11 shareable` | 36 | 43 | 46 |
+| `actionlint` | 12 | 15 | 20 |
+| `scope` | 6 | 11 | 13 |
+| `Mailbox parity` | 9 | 11 | 16 |
+
+`agent-runtime-tests` runs 18 scripts one after another: 86 s of wrapper tests, then 43 s of plugin tests.
+
+### After (2026-12-25, throwaway PRs opened one at a time and closed)
+
+Real changes from recent PRs, replayed as reverts, each pushed as its own PR. A dry-run poller on the build host judged them, with the gate's branch standing in for `main` as it will after the merge. Other seats were building at the same time (one-minute load 22 to 55 at admission).
+
+| Change | Push to build start s | Compile s | Tests s | **Push to verdict s** | Old gate s | Push to required check green s |
+|---|---:|---:|---:|---:|---:|---:|
+| One test file (#1030) | 15 | 14 | 14 | **44** | 408 | 95 |
+| 1 app file | 10 | 21 | 14 | **49** | | 92 |
+| 4 app files (#1025) | 15 | 37 | 15 | **72** | 256 | 95 |
+| Scripts only (#1021) | 11 | 72 | 17 | **103** | 214 | 98 |
+| 10 app files, 26 in all (#1026) | 9 | 65 | 26 | **107** | 343 | 129 |
+
+The old gate's times run from the PR's first check to `c11/pr-swift` green. The required check's median over 41 green runs is 95 s; three took 121 to 129 s, and the one traced had waited about 20 s for GitHub's runners. It was 170 s.
+
+"Typical" is a PR of up to about 25 files that changes no project setting, package, submodule or shared test helper, with no other PR ahead of it. A change that needs the whole logic suite took 99 s from slot to verdict (15 s build, 84 s tests, 7,278 tests).
+
+A broken PR is red about as fast. The last three rows come from the round before, where each PR also carried the gate's own changes, which adds time.
+
+| Deliberate break | Push to red s |
+|---|---:|
+| Compile error in the app | 23 |
+| Wrong result in app code, failing assertions nearby | 81 |
+| Wrong result in app code that **crashes** the test process | **131**, over budget: each crash restarts the process |
+| Compile error in a `c11Tests` class | 54 |
+| One failing assertion in a test | 87 |
+| Broken CLI script | 89 |
+
+What bought the time:
+
+| Change | Effect |
+|---|---|
+| The Ghostty CLI helper is kept by commit (`~/.cache/c11/ghostty-helper`) | 68 s off every build |
+| No waiting for guests or the main backstop, and a poll every 10 s | 23 s at the median, up to 20 min |
+| No second full build after a red one, or after a flake | the whole gate again |
+| Tests near the change, on 12 workers | the test stage falls from a median of 71 s to 14-26 s |
+| `WorkspaceRowView.body` split in three | its type check falls from 12.2 s to under 0.8 s |
+| `C11MigrationTests` split in four | one class no longer holds a test run for 40 to 128 s |
+| `workflow-guards` and `agent-runtime-tests` as three jobs each | the required check falls from 170 s to 95 s |
+
+**What limits it now.** PRs pushed together queue in one lane, 30 to 100 s each. The slowest GitHub groups are the OpenCode wrapper test (43 s of real probe timeouts) and the plugin tests (45 s).
+
+**To re-measure:** the poller's `result` rows (`state/decisions.jsonl`) carry the stage seconds, `gate-start` the queue time, and `ci-timing.yml` the GitHub jobs.
 
 ## Plan, ranked by minutes saved per unit of effort
 

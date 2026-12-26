@@ -316,7 +316,9 @@ def test_own_leader_is_reaped_when_grok_exits() -> None:
         sock = run.leader_socket()
         leader = int(run.leader_pid_file.read_text().strip())
         expect(wait_for(lambda: not alive(leader), 6), "leader still running after Grok exited")
-        expect(not Path(sock).exists() and not Path(sock[:-5] + ".lock").exists(), "socket or lock left behind")
+        # The wrapper removes the files just after the leader is gone.
+        expect(wait_for(lambda: not Path(sock).exists() and not Path(sock[:-5] + ".lock").exists(), 6),
+               "socket or lock left behind")
     finally:
         run.close()
 

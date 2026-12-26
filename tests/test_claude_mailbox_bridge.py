@@ -86,7 +86,7 @@ class Peer:
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
-        base = Path(os.environ.get("C11_TEST_ROOT", str(Path.home() / "c11h-run/evidence/C11H-8")))
+        base = Path(os.environ.get("C11_TEST_ROOT") or tempfile.gettempdir())
         base.mkdir(parents=True, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(prefix="cm-", dir=base)
         self.root = Path(self.tmp.name)

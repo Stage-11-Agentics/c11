@@ -29,7 +29,6 @@ import base64
 import fcntl
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
@@ -51,7 +50,8 @@ BONSPLIT_URL = "https://github.com/Stage-11-Agentics/bonsplit.git"
 PINNED_URLS = frozenset((PARENT_URL, GHOSTTY_URL, BONSPLIT_URL))
 GITLINKS = (("ghostty", GHOSTTY_URL), ("vendor/bonsplit", BONSPLIT_URL))
 STATUS_CONTEXT = "c11/pr-swift"
-REUSE_CONTEXTS = (STATUS_CONTEXT, "CI main (macOS)")
+WHOLE_SUITE_CONTEXT = "CI main (macOS)"
+REUSE_CONTEXTS = (STATUS_CONTEXT, WHOLE_SUITE_CONTEXT)  # either one not green blocks reuse
 SLUG = "fu-371r"
 LABEL = "com.stage11.c11-pr-swift-poller"
 # Half the build host's 24 cores: a deciding lane keeps normal priority and leaves the rest to
@@ -65,13 +65,15 @@ LIST_URL = (
 )
 API = "https://api.github.com"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-HOST_TEST_ID = re.compile(r"c11(?:Logic)?Tests/[A-Za-z0-9_]+/test[A-Za-z0-9_]+\Z")
 USER_AGENT = "c11-pr-swift-poller"
-CADENCE_S = 25
+CADENCE_S = 10  # an unchanged list answers 304, which costs no rate limit
+SLOT_RETRY_S = 2  # a head is waiting and slot 1 is busy: look again soon
+SLOT_WAIT_S = 30  # slot 1 was free a moment ago; a dry run waits its turn in the fleet instead
+SLOT_NOT_TAKEN = 75
+WARM_CHECK_S = 30  # how often an idle poller asks for main's tip
 YIELD_INTERVAL_S = 5
 TERM_GRACE_S = 10
 KILL_BUDGET_S = 60
-BUDGET_S = 120
 HTTP_TIMEOUT_S = 20
 MAX_PAGES = 10
 DECISION_LIMIT = 200
@@ -95,7 +97,7 @@ STALE_CACHE_MARKERS = (
 SUMMARY_TIMEOUT_S = 120
 TIMING_TIMEOUT_S = 30
 SUMMARY_RETRY_S = 5
-GUEST_WAIT_S = 600
+MAIN_REF = "refs/c11-gate/main"  # main as of the last fetch, in the poller's own clone
 DISARMED_SLEEP_S = 3600
 TERMINAL_STATES = frozenset(("success", "failure"))
 KNOWN_STAGES = frozenset(("plist_installed", "app_installed", "key_placed", "gh_configured"))
@@ -119,10 +121,6 @@ _LOCK_FDS = []
 
 class OriginRefused(Exception):
     pass
-
-
-class QuarantineUnreadable(Exception):
-    """The captured head's quarantine inventory cannot be read or validated."""
 
 
 class ScopeStop(Exception):
@@ -374,9 +372,13 @@ def revalidate(captured, fetch_pr, ls_remote):
 
 
 def fetch_captured(git, worktree, captured):
-    """Fetch only the captured SHA from pinned URLs. Never a pull ref or a new tip."""
+    """Fetch only the captured SHA, and main for the merge base, from pinned URLs.
+
+    Never a pull ref or a new tip. A submodule commit already here needs no network.
+    """
     sha = captured["sha"]
-    parent = git(["fetch", "--no-tags", "--no-recurse-submodules", PARENT_URL, sha], worktree)
+    parent = git(["fetch", "--no-tags", "--no-recurse-submodules", PARENT_URL, sha,
+                  "+refs/heads/main:" + MAIN_REF], worktree)
     if parent.returncode != 0:
         return False, "fetch_failed"
     checkout = git(["checkout", "--detach", sha], worktree)
@@ -390,9 +392,10 @@ def fetch_captured(git, worktree, captured):
         if SHA_RE.fullmatch(gitlink) is None:
             return False, "fetch_failed"
         sub = Path(worktree) / path
-        fetched = git(["fetch", "--no-tags", "--no-recurse-submodules", url, gitlink], sub)
-        if fetched.returncode != 0:
-            return False, "fetch_failed"
+        if git(["cat-file", "-e", gitlink + "^{commit}"], sub).returncode != 0:
+            fetched = git(["fetch", "--no-tags", "--no-recurse-submodules", url, gitlink], sub)
+            if fetched.returncode != 0:
+                return False, "fetch_failed"
         reset = git(["reset", "--hard", gitlink], sub)
         if reset.returncode != 0:
             return False, "fetch_failed"
@@ -415,7 +418,10 @@ def release_head(item):
 
 
 def successful_reuse_context(statuses):
-    """Combined status has the latest entry per context; any non-green blocks reuse."""
+    """The context that proves the whole suite passed, or None; any non-green blocks reuse.
+
+    A `c11/pr-swift` pass covers only the tests near one change, so it never proves a release.
+    """
     if type(statuses) is not list:
         return None
     states = {}
@@ -427,9 +433,9 @@ def successful_reuse_context(statuses):
             if context in states:  # An ambiguous response is not a proof.
                 return None
             states[context] = item.get("state")
-    if not states or any(state != "success" for state in states.values()):
+    if WHOLE_SUITE_CONTEXT not in states or any(state != "success" for state in states.values()):
         return None
-    return next(context for context in REUSE_CONTEXTS if context in states)
+    return WHOLE_SUITE_CONTEXT
 
 
 def complete_commit_statuses(response, sha):
@@ -470,7 +476,8 @@ def release_tree_matches(git, worktree, main_sha, release_sha):
         if before == after:
             continue
         # Documentation may be added or removed, but never executable/symlink/gitlink.
-        if path == b"CHANGELOG.md" or (path.endswith(b".md") and path.startswith((b"docs/", b"skills/"))):
+        # Skills are not documentation here: the app ships them and tests read them.
+        if path == b"CHANGELOG.md" or (path.endswith(b".md") and path.startswith(b"docs/")):
             if all(entry is None or entry[:2] == ("100644", "blob") for entry in (before, after)):
                 continue
             return False
@@ -549,57 +556,46 @@ def result_directory(state, attempt_id, invocation):
     return path
 
 
-def logic_quarantine_ids(worktree):
-    """Read all logic-test quarantine rows from the captured PR worktree."""
-    path = Path(worktree) / "scripts" / "host-test-quarantine.tsv"
-    test_ids = []
-    seen = set()
-    for line_number, line in enumerate(path.read_text().splitlines(), 1):
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) != 3 or any(not field for field in fields):
-            raise ValueError("%s:%s: expected selector, scope, and one-line reason" % (path, line_number))
-        test_id, scope, reason = fields
-        if not reason.strip() or reason != reason.strip():
-            raise ValueError("%s:%s: expected selector and one-line reason" % (path, line_number))
-        if not HOST_TEST_ID.fullmatch(test_id):
-            raise ValueError("%s:%s: expected one exact c11Tests or c11LogicTests method selector" %
-                             (path, line_number))
-        # "remote"; an older inventory's name for it is still read.
-        if scope not in ("all", "remote", "atlas"):
-            raise ValueError("%s:%s: scope must be all or remote" % (path, line_number))
-        if test_id in seen:
-            raise ValueError("%s:%s: duplicate host quarantine selector %s" %
-                             (path, line_number, test_id))
-        seen.add(test_id)
-        if test_id.startswith("c11LogicTests/"):
-            test_ids.append(test_id)
-    return test_ids
-
-
-def xcodebuild_argv(worktree, derived, result_path):
-    try:
-        skipped_test_ids = logic_quarantine_ids(worktree)
-    except (OSError, ValueError) as error:
-        raise QuarantineUnreadable(str(error)) from error
+def gate_argv(worktree, derived, result_path, base, head, full=False):
+    """The installed c11-pr-gate.py, never the PR's copy. It chooses, builds, tests and writes a verdict."""
     return [
-        os.environ.get("C11_POLLER_XCODEBUILD") or XCODEBUILD,
-        "-project", str(Path(worktree) / "GhosttyTabs.xcodeproj"),
-        "-scheme", "c11-logic",
-        "-configuration", "Debug",
-        "-destination", "platform=macOS",
-        "-derivedDataPath", str(derived),
-        "-resultBundlePath", str(result_path),
-        "-jobs", XCODEBUILD_JOBS,
-        "test",
-        *("-skip-testing:" + test_id for test_id in skipped_test_ids),
-        "-parallel-testing-enabled", "YES",
-        "-parallel-testing-worker-count", "8",
-        "-test-timeouts-enabled", "YES",
-        "-default-test-execution-time-allowance", "60",
-        "-maximum-test-execution-time-allowance", "60",
+        sys.executable, str(Path(__file__).resolve().parent / "c11-pr-gate.py"), "run",
+        "--repo", str(worktree), "--base", base, "--head", head,
+        "--derived", str(derived), "--out", str(result_path), *(["--full"] if full else []),
     ]
+
+
+def warm_argv(worktree, derived, result_path):
+    return [
+        sys.executable, str(Path(__file__).resolve().parent / "c11-pr-gate.py"), "warm",
+        "--repo", str(worktree), "--derived", str(derived), "--out", str(result_path),
+    ]
+
+
+def public_text(text):
+    """A status is public. Absolute paths name this machine's user and folders, so only the file name stays."""
+    return re.sub(r"(?<![\w.:])(?:~|/[\w.@+-]+)(?:/[\w.@+-]+)*/(?=[\w.@+-])", "", text)
+
+
+def classify_verdict(seconds, verdict, exit_code):
+    """(state, description) from the gate's verdict.json. No verdict is an error, never a failure."""
+    whole = int(seconds)
+    if type(verdict) is not dict or verdict.get("state") not in ("success", "failure", "error"):
+        return "error", "gate left no verdict %ss" % whole
+    state = verdict["state"]
+    if state == "success" and exit_code != 0:
+        return "error", "gate exited %s after a pass %ss" % (exit_code, whole)
+    detail = public_text(" ".join(str(verdict.get("detail") or "").split()))
+    if state == "success":
+        mode = verdict.get("mode")
+        note = "nothing reaches the app" if mode == "none" else (
+            "%s tests, %s" % (verdict.get("tests_run", 0), "whole logic suite" if mode == "full" else "near the change"))
+        if verdict.get("logic_after_merge"):
+            note += ", %s classes left for main" % len(verdict["logic_after_merge"])
+        if verdict.get("flaky"):
+            note += "; passed on retry: " + ", ".join(verdict["flaky"])
+        return "success", ("%ss, %s" % (whole, note))[:140]
+    return state, ("%s %ss: %s" % ("failed" if state == "failure" else "error", whole, detail))[:140]
 
 
 def build_env():
@@ -612,6 +608,8 @@ def build_env():
     env["DEVELOPER_DIR"] = DEVELOPER_DIR
     for key in BUILD_ENV_DROP:
         env.pop(key, None)
+    # The lanes clean their checkouts, which deletes zig's own cache (build-ghostty-cli-helper.sh).
+    env["C11_GHOSTTY_HELPER_CACHE"] = str(Path.home() / ".cache/c11/ghostty-helper")
     return env
 
 
@@ -688,51 +686,6 @@ def xcresult_report(result_path, command, timeout=TIMING_TIMEOUT_S):
     if type(report) is not dict:
         raise ValueError("xcresult summary is not an object")
     return report
-
-
-def xcresult_interval(report):
-    """Log-section wall interval; summary dates include compile and cannot split phases."""
-    if type(report) is not dict:
-        return None
-    start, duration = report.get("startTime"), report.get("duration")
-    if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (start, duration)):
-        return None
-    end = start + duration
-    return (start, end) if math.isfinite(end) else None
-
-
-def xcresult_phase_timings(build_log, action_log):
-    build = xcresult_interval(build_log) if isinstance(build_log, dict) and build_log.get("domainType") == "Xcode.IDEActivityLogDomainType.BuildLog" else None
-    suites = []
-
-    def visit(section):
-        if type(section) is not dict:
-            return
-        if (section.get("domainType") == "com.apple.dt.IDE.UnitTestLogSection"
-                and str(section.get("title", "")).startswith("Run test suite ")):
-            suites.append(xcresult_interval(section))
-            return  # Nested suites duplicate parent duration; parallel suites overlap.
-        for child in section.get("subsections", []) if isinstance(section.get("subsections"), list) else []:
-            visit(child)
-
-    visit(action_log)
-    tests = None
-    if suites and all(interval is not None for interval in suites):
-        tests = round(max(interval[1] for interval in suites) - min(interval[0] for interval in suites), 3)
-    return {"compile_seconds": round(build[1] - build[0], 3) if build else None,
-            "test_seconds": tests}
-
-
-def xcresult_passes(report):
-    if type(report) is not dict or report.get("result") != "Passed":
-        return False
-    total = report.get("totalTestCount")
-    skipped = report.get("skippedTests")
-    failed = report.get("failedTests")
-    return (
-        type(total) is int and type(skipped) is int and type(failed) is int
-        and total - skipped > 0 and failed == 0
-    )
 
 
 def classify_result(build_seconds, summary, unreadable=None):
@@ -1032,12 +985,6 @@ def running_guests(tart_list):
     return names
 
 
-def yield_reason(guests):
-    if guests:
-        return "guest"
-    return None
-
-
 def open_inheritable_lock(path):
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     flags = fcntl.fcntl(fd, fcntl.F_GETFD)
@@ -1076,6 +1023,7 @@ def child_main(root, exec_argv, revalidate_fn, post_pending):
         "ref": current["ref"],
         "slot": int(slot) if slot and slot.isdigit() else None,
         "acquired_at": time.time(),
+        "warm": bool(current.get("warm")),
     })
     # The lock fd stays open across exec. Do not close it.
     ok, reason, _detail = revalidate_fn(root)
@@ -1580,17 +1528,15 @@ class Supervisor:
         self.attempt_clock = None
         self.acquired_at = None
         self.build_end = None
-        self.test_summary = None
-        self.phase_timings = []
+        self.verdict = None
         self.delivered = False
         self.stopped = None
         self.credential_skipped = False
+        self.warmed = None  # the main commit the tree and its caches were last built at
+        self.warm_checked = None
         self.awaiting_kit = {}
         self.status_owed = {}
         self.derived = self.root / "cache" / "DerivedData"
-        self.summary_unreadable = None
-        self.guest_wait_since = None
-        self.guest_wait_logged = False
         self.revoked_detail = None
 
     def state(self):
@@ -1720,7 +1666,8 @@ class Supervisor:
                 number = obj.get("number") if type(obj) is dict else None
                 self.log(decision="skipped", reason=reason, pr=number)
                 continue
-            admitted.append(captured)
+            if self.world.only is None or captured["pr"] in self.world.only:
+                admitted.append(captured)
         needed = 1 + len(admitted)
         wait = rate_wait(status if status != 304 else 200, headers, self.world.time(), needed)
         if wait is None or (wait and wait > 0 and _remaining(headers) < needed):
@@ -1921,29 +1868,22 @@ class Supervisor:
             self.disarmed = True
             self.log(decision="stuck")
             return "stuck"
-        feature_waiting = any(not release_head(item) for item in self.queue)
-        guests = self._guest_blocks_features(self.world.guests(), feature_waiting)
         if not self.queue:
-            return "idle"
-        if guests and not any(release_head(item) for item in self.queue):
-            self.log(decision="no-start", reason="guest")
-            return "no-start"
-        slot_busy = self.world.slot_held(1)
+            return self._warm_main()
+        slot_busy = self.world.slot_held(self.world.slot)
         if slot_busy and not any(release_head(item) for item in self.queue):
-            self.log(decision="no-start", reason="slot")
-            return "no-start"
+            return self._slot_busy("slot")
         self.credential_skipped = False
         # A release can reuse immutable evidence without acquiring build capacity,
         # including when a feature ahead of it is waiting for the occupied slot.
-        item = self._next_item(release_only=guests or slot_busy)
+        item = self._next_item(release_only=slot_busy)
         if item is None:
             return CREDENTIAL_UNAVAILABLE if self.credential_skipped else "idle"
         reused = self._reuse_release(item)
         if reused is not None:
             return reused
-        if slot_busy or self.world.slot_held(1):
-            self.log(decision="no-start", reason="slot")
-            return "no-start"
+        if slot_busy or self.world.slot_held(self.world.slot):
+            return self._slot_busy("slot")
         if not self._fetch(item):
             self._rotate(item)
             return "fetch_failed"
@@ -1951,37 +1891,58 @@ class Supervisor:
             self._rotate(item)
             return "residue"
         item["deps"] = self._dependency_key(item)
-        if (not release_head(item) and self._guest_blocks_features(self.world.guests())) or self.world.slot_held(1):
-            self.log(decision="no-start", reason="raced")
-            return "no-start"
+        if self.world.slot_held(self.world.slot):
+            return self._slot_busy("raced")
         return self._spawn(item)
 
-    def _guest_blocks_features(self, guests, feature_waiting=True):
-        """True while a running guest should hold feature heads, at most GUEST_WAIT_S.
+    def _slot_busy(self, reason):
+        """A head is waiting on the slot, so look again in seconds rather than a whole cadence."""
+        self.log(decision="no-start", reason=reason)
+        self.not_before = min(self.not_before, self.world.time() + SLOT_RETRY_S)
+        return "no-start"
 
-        One budget for all feature work: the clock starts on the first check where
-        a feature head is waiting (queued, or its build running) and a guest is
-        present. A guest-free check does not reset it, so guests that come and go
-        cannot hold feature work off past GUEST_WAIT_S. It clears only on a cycle
-        with no feature head queued and no feature build running. Once expired,
-        feature heads start and a running feature build is not yielded to a later
-        guest. An unreadable tart list counts as a guest and expires the same way.
+    def _warm_main(self):
+        """With no head waiting, build main's tip so the next PR compiles only its own change.
+
+        Runs in the PR lane's own slot and tree, and stops as soon as a new head appears
+        (`_new_head`). It posts nothing. A tip whose build fails is not tried again: the
+        main backstop is what reports a broken main.
         """
-        if not feature_waiting:
-            self.guest_wait_since = None
-            self.guest_wait_logged = False
-            return False
-        if not guests:
-            return False
         now = self.world.monotonic()
-        if self.guest_wait_since is None:
-            self.guest_wait_since = now
-        waited = now - self.guest_wait_since
-        if waited < GUEST_WAIT_S:
-            return True
-        if not self.guest_wait_logged:
-            self.guest_wait_logged = True
-            self.log(decision="guest-wait-expired", waited_seconds=round(waited, 3), guests=list(guests)[:5])
+        if self.warm_checked is not None and now - self.warm_checked < WARM_CHECK_S:
+            return "idle"
+        self.warm_checked = now
+        try:
+            tip = (self.world.ls_remote("main") or "").split()
+        except (ScopeStop, OSError, subprocess.SubprocessError):
+            return "idle"
+        if len(tip) != 2 or SHA_RE.fullmatch(tip[0]) is None or tip[0] == self.warmed:
+            return "idle"
+        item = {"pr": None, "sha": tip[0], "ref": "main", "warm": True}
+        if self.world.slot_held(self.world.slot) or not self._fetch(item) or not self._prepare_tree(item):
+            return "idle"
+        item["deps"] = self._dependency_key(item)
+        return self._spawn(item)
+
+    def _new_head(self):
+        """True when the open PRs hold a head this process has not reported. Unknown is False."""
+        store = self.state() / "list.json"
+        try:
+            response = self.world.list_page(self._list_headers())
+        except Exception as error:  # a reset or cut-short reply is a missed look, never a dead supervisor
+            self.log(decision="lookup-unavailable", during="warm", reason=str(error)[:200])
+            return False
+        if response.get("status") != 200 or type(response.get("body")) is not list:
+            return False
+        for obj in response["body"]:
+            ok, _reason, captured = admit(obj)
+            if ok and (self.world.only is None or captured["pr"] in self.world.only) \
+                    and self.reported.get(captured["pr"]) != captured["sha"]:
+                return True
+        headers = response.get("headers") or {}
+        etag = header_get(headers, "ETag")
+        if etag and link_next(header_get(headers, "Link")) is None:
+            save_list_store(store, etag, response["body"])
         return False
 
     def _reuse_release(self, item):
@@ -2039,7 +2000,11 @@ class Supervisor:
             return False
         if not ok:
             self.log(decision=reason, pr=item["pr"], sha=item["sha"])
-        return ok
+            return False
+        base = self.world.git(["merge-base", MAIN_REF, item["sha"]], self.world.worktree)
+        found = (base.stdout or "").strip() if base.returncode == 0 else ""
+        item["base"] = found if SHA_RE.fullmatch(found) else None  # without one the gate runs everything
+        return True
 
     def _ghostty_gitlink(self, item):
         shown = self.world.git(["rev-parse", "%s:ghostty" % item["sha"]], self.world.worktree)
@@ -2121,7 +2086,7 @@ class Supervisor:
         return marker.is_file() and (derived / "Build").is_dir()
 
     def _spawn(self, item):
-        """One attempt: a fresh attempt id, then at most one cache retry.
+        """One attempt: a fresh attempt id, then one more build only after a stale cache is wiped.
 
         The item leaves the queue whatever happens. A later list re-admits it
         unless a success or failure for that head was delivered.
@@ -2132,10 +2097,9 @@ class Supervisor:
         self.attempt_clock = self.world.time()
         self.stopped = None
         self.delivered = False
-        self.test_summary = None
-        self.summary_unreadable = None
+        self.verdict = None
         self.revoked_detail = None
-        self.phase_timings = []
+        self.warmed = None  # whatever this attempt builds, the tree is about to move
         self._drop(item)
         if not item.get("deps"):
             item["deps"] = self._dependency_key(item)
@@ -2147,50 +2111,40 @@ class Supervisor:
             self._note_acquired()
             if code == "rejected":
                 return "rejected"
-            if code == "quarantine-unreadable":
-                return code
             if self.stopped:
                 return "stopped"
-            timings = {"compile_seconds": None, "test_seconds": None}
-            try:
-                timings = self.world.phase_timings()
-            except Exception as error:
-                # Timing is optional telemetry. Even a malformed log/schema must not
-                # prevent the independent build and XCTest verdict below.
-                self.log(decision="xcresult-timing-unavailable", pr=item["pr"], sha=item["sha"],
-                         invocation=invocation, reason=str(error))
+            self.verdict = self.world.verdict()
             if self.world.last_exit == 0:
-                def read():
-                    try:
-                        return self.world.test_summary()
-                    except (OSError, ValueError, subprocess.SubprocessError) as error:
-                        self.log(decision="xcresult-summary-unavailable", pr=item["pr"], sha=item["sha"],
-                                 invocation=invocation, reason=str(error)[:200])
-                        raise
-                self.test_summary, self.summary_unreadable = read_summary(read, self.world.sleep)
-                if xcresult_passes(self.test_summary):
-                    self._mark_dependency_warm(item["deps"])
-                elif self.test_summary is not None:
-                    self.log(decision="xcresult-tests-failed", pr=item["pr"], sha=item["sha"],
-                             invocation=invocation)
-                self.phase_timings.append(timings)
+                self._mark_dependency_warm(item["deps"])
                 break
-            self.test_summary = None
-            self.phase_timings.append(timings)
             build_log = self.world.build_log or ""
             if STALE_MODULE in build_log:
+                if item.get("warm"):
+                    # Empty it, or the next PR meets the same stale module.
+                    self._wipe_derived(item["deps"])
+                    return self._warmed(item)
                 return self._cache_fault(item, invocation)
-            if invocation == 1:
-                start = self.acquired_at if self.acquired_at is not None else invocation_start
-                elapsed = max(0.0, self.build_end - start)
-                kind = stale_cache_signature(build_log)
-                if kind and elapsed < STALE_CACHE_S:
-                    self.log(decision="stale-cache", pr=item["pr"], sha=item["sha"], deps=item["deps"],
-                             kind=kind, seconds=round(elapsed, 3))
-                    if not self._wipe_derived(item["deps"]):
-                        return self._cache_fault(item, invocation, "cache: stale, wipe failed")
+            start = self.acquired_at if self.acquired_at is not None else invocation_start
+            elapsed = max(0.0, self.build_end - start)
+            kind = stale_cache_signature(build_log)
+            if invocation == 2 or not kind or elapsed >= STALE_CACHE_S:
+                break  # The gate has already retried what a retry can settle.
+            self.log(decision="stale-cache", pr=item["pr"], sha=item["sha"], deps=item["deps"],
+                     kind=kind, seconds=round(elapsed, 3))
+            if not self._wipe_derived(item["deps"]):
+                return self._warmed(item) if item.get("warm") else self._cache_fault(
+                    item, invocation, "cache: stale, wipe failed")
+        if item.get("warm"):
+            return self._warmed(item)
         self._finish(item, self.world.last_exit)
         return "started"
+
+    def _warmed(self, item):
+        """This tip has had its one build, whatever came of it."""
+        self.warmed = item["sha"]
+        self.log(decision="warmed", sha=item["sha"], exit=self.world.last_exit,
+                 build_seconds=round(self.build_seconds(), 3))
+        return "warmed"
 
     def _wipe_derived(self, key):
         """Empty this dependency key's DerivedData so the second invocation builds clean."""
@@ -2231,32 +2185,27 @@ class Supervisor:
             "ref": item["ref"],
             "result": str(result),
             "log": str(log_path),
+            "warm": bool(item.get("warm")),
+            "dry_run": self.world.dry_run,
         }
-        try:
-            argv = self.world.build_argv(self.world.worktree, self.derived, result)
-        except QuarantineUnreadable as error:
-            self.log(decision="quarantine-unreadable", pr=item["pr"], sha=item["sha"],
-                     invocation=invocation, reason=str(error))
-            description = "quarantine unreadable"
-            self.delivered = self._post(item["sha"], "error", description, pr=item["pr"],
-                                        invocation=invocation, reason=str(error))
-            if self.delivered:
-                self.reported[item["pr"]] = item["sha"]
-            else:
-                self.status_owed[(item["pr"], item["sha"])] = {
-                    "state": "error", "description": description,
-                }
-            return "quarantine-unreadable"
+        if item.get("warm"):
+            argv = warm_argv(self.world.worktree, self.derived, result)
+        else:
+            argv = gate_argv(self.world.worktree, self.derived, result, item.get("base") or "unknown",
+                             item["sha"], full=release_head(item))
         (self.state() / "current.json").write_text(json.dumps(current) + "\n")
-        skipped_test_ids = [argument[len("-skip-testing:"):]
-                            for argument in argv if argument.startswith("-skip-testing:")]
-        self.log(decision="xcodebuild-command", pr=item["pr"], sha=item["sha"],
-                 invocation=invocation, skipped_test_ids=skipped_test_ids)
-        command = slot_command(self.root, argv)
+        self.log(decision="warm-start" if item.get("warm") else "gate-start", pr=item["pr"], sha=item["sha"],
+                 invocation=invocation, queued_seconds=round(self.world.time() - item["queued_at"], 3)
+                 if item.get("queued_at") else None)
+        command = slot_command(self.root, argv, warm=bool(item.get("warm")), poller_slot=self.world.slot == 1)
         self.spawns.append({"command": command, "sha": item["sha"], "result": str(result), "invocation": invocation})
         append_event(self.root, {"event": "spawn", "sha": item["sha"], "invocation": invocation, "result": str(result)})
         exit_code = self.world.spawn(command, log_path)
         self.world.last_exit = exit_code
+        if exit_code == SLOT_NOT_TAKEN:
+            # Nothing ran and nothing was posted, so the next list admits this head again.
+            self.log(decision="slot-not-taken", pr=item["pr"], sha=item["sha"], invocation=invocation)
+            return "rejected"
         if exit_code in (3, 4):
             self.log(decision="child-rejected", pr=item["pr"], sha=item["sha"], invocation=invocation, exit=exit_code)
             return "rejected"
@@ -2283,15 +2232,13 @@ class Supervisor:
 
     def _finish(self, item, exit_code):
         seconds = self.build_seconds()
-        state, description = classify_result(seconds, self.test_summary, self.summary_unreadable)
-        if exit_code != 0:
-            state, description = "failure", "failed %ss" % int(seconds)
-        timings = {}
-        for key in ("compile_seconds", "test_seconds"):
-            values = [phase[key] for phase in self.phase_timings]
-            timings[key] = round(sum(values), 3) if values and all(value is not None for value in values) else None
+        state, description = classify_verdict(seconds, self.verdict, exit_code)
+        verdict = self.verdict if type(self.verdict) is dict else {}
         self.delivered = self._post(item["sha"], state, description, pr=item["pr"],
-                                    build_seconds=round(seconds, 3), deps=item.get("deps"), **timings)
+                                    build_seconds=round(seconds, 3), deps=item.get("deps"),
+                                    mode=verdict.get("mode"), compile_seconds=verdict.get("build_seconds"),
+                                    test_seconds=verdict.get("test_seconds"),
+                                    logic_classes=verdict.get("logic_classes"), flaky=verdict.get("flaky"))
         if self.delivered:
             self.reported[item["pr"]] = item["sha"]
 
@@ -2354,6 +2301,8 @@ class Supervisor:
         )
 
     def _watch_reason(self, record):
+        if record.get("warm"):
+            return "warm-yield" if self._new_head() else None
         if record.get("pr") is not None and record.get("sha") and record.get("ref"):
             ok, reason, _detail = revalidate(
                 {"pr": record["pr"], "sha": record["sha"], "ref": record["ref"]},
@@ -2371,10 +2320,7 @@ class Supervisor:
                 if reason == "revoked":
                     self.revoked_detail = _detail
                 return reason
-        if release_head(record):
-            return None
-        guests = self.world.guests()
-        return yield_reason(guests) if self._guest_blocks_features(guests) else None
+        return None
 
     def watch(self, record):
         """Every 5s while a build runs. Revalidate, then kill until the group is gone."""
@@ -2384,9 +2330,9 @@ class Supervisor:
         self.stopped = reason
         self._stop_group(record)
         sha = record.get("sha") or ""
-        if reason in ("guest", "slot"):
-            self.delivered = self._post(sha, "pending", "yielded to build-host work", pr=record.get("pr"))
-            self.log(decision="yielded", reason=reason, pr=record.get("pr"))
+        if reason == "warm-yield":
+            self.not_before = self.world.time()  # the new head starts on the next cycle, now
+            self.log(decision="warm-yielded", sha=sha)
         elif reason == "superseded":
             # A newer push cut this build short; nothing about this head failed.
             self.delivered = self._post(sha, "error", "superseded", pr=record.get("pr"))
@@ -2419,12 +2365,12 @@ def _remaining(headers):
         return 0
 
 
-def slot_command(root, build_argv):
+def slot_command(root, build_argv, warm=False, poller_slot=True):
     poller = str(Path(__file__).resolve())
     slots = str(Path(__file__).resolve().parent / "atlas_build_slots.py")
     return [
-        sys.executable, slots, SLUG, "--poller",
-        sys.executable, poller, "child", "--root", str(root),
+        sys.executable, slots, SLUG if poller_slot else SLUG + "-dry", *(["--poller"] if poller_slot else []),
+        sys.executable, poller, "child", "--root", str(root), *(["--warm"] if warm else []),
         "--exec", *build_argv,
     ]
 
@@ -2535,6 +2481,11 @@ def post_build_pending(client, current):
     return client.post_status_body(body)
 
 
+def run_warm_child(root, exec_argv):
+    """Main's own tip, no PR: nothing to revalidate and nothing to post."""
+    return child_main(root, exec_argv, lambda _root: (True, "warm", None), None)
+
+
 def run_child_cli(root, exec_argv):
     """The build child: its own client, the second revalidation, pending, exec.
 
@@ -2554,6 +2505,10 @@ def run_child_cli(root, exec_argv):
         return _revalidate_with_client(root, client)
 
     def post_pending(current):
+        if current.get("dry_run") is not False:
+            append_event(root, {"event": "dry-run-status", "sha": current["sha"], "state": "pending",
+                                "at": time.time()})
+            return True
         client = holder.get("client")
         if client is None:
             append_event(root, {"event": "pending-failed", "reason": "no-client"})
@@ -2590,16 +2545,21 @@ def service_enabled(root):
 
 
 class ProductionWorld:
-    """The real adapters: AppClient over HTTP, git, tart, the slot locks, processes.
+    """The real adapters: AppClient over HTTP, git, the slot locks, processes.
 
     Fixtures swap tools, not code paths: C11_POLLER_FAKE_HTTP replaces the
-    HTTP transport, and C11_POLLER_GIT, C11_POLLER_TART, C11_POLLER_ZIG,
-    C11_POLLER_XCODEBUILD, C11_POLLER_KIT_CACHE and C11_ATLAS_SLOTS_DIR name
+    HTTP transport, and C11_POLLER_GIT, C11_POLLER_ZIG,
+    C11_GATE_XCODEBUILD, C11_POLLER_KIT_CACHE and C11_ATLAS_SLOTS_DIR name
     the tools and directories. The plist sets none of them.
     """
 
-    def __init__(self, root, worktree):
+    def __init__(self, root, worktree, dry_run=False, only=None):
         self.root = Path(root)
+        self.dry_run = dry_run
+        self.only = only  # a dry run's PR numbers
+        # The live poller owns slot 1. A dry run queues for a fleet lane like any seat's build;
+        # slot 0 is never held, because admission itself does the waiting there.
+        self.slot = 0 if dry_run else 1
         self.worktree = str(worktree)
         self.supervisor = None
         self.client = None
@@ -2651,20 +2611,11 @@ class ProductionWorld:
         return self.client.main_statuses(sha)
 
     def head_status(self, sha):
-        return self.client.head_status(sha)
+        # A dry run times heads the live poller has already judged.
+        return None if self.dry_run else self.client.head_status(sha)
 
     def ls_remote(self, ref):
         return ls_remote_tip(ref, self.root)
-
-    def guests(self):
-        tart = os.environ.get("C11_POLLER_TART", "tart")
-        try:
-            result = subprocess.run([tart, "list"], capture_output=True, text=True, timeout=15)
-        except (OSError, subprocess.TimeoutExpired):
-            return ["tart-unavailable"]
-        if result.returncode != 0:
-            return ["tart-unavailable"]
-        return running_guests(result.stdout)
 
     def slot_held(self, number, _probe=slot_held):
         slots = os.environ.get("C11_ATLAS_SLOTS_DIR", "/tmp/c11-atlas-build-slots")
@@ -2702,28 +2653,14 @@ class ProductionWorld:
             return False
         return result.returncode == 0 and result.stdout.strip() == "0.15.2"
 
-    def build_argv(self, worktree, derived, result):
-        return xcodebuild_argv(worktree, derived, result)
-
-    def test_summary(self):
-        return xcresult_summary(self._result_path())
-
-    def phase_timings(self):
-        result = self._result_path()
-        return xcresult_phase_timings(
-            xcresult_report(result, ["log", "--type", "build"]),
-            xcresult_report(result, ["log", "--type", "action"]),
-        )
-
-    def _result_path(self):
+    def verdict(self):
+        """The gate's own verdict for this attempt, or None when it left none."""
         try:
             current = json.loads((self.root / "state" / "current.json").read_text())
-        except (OSError, ValueError) as error:
-            raise ValueError("current test result path is unavailable") from error
-        result_path = current.get("result") if type(current) is dict else None
-        if not isinstance(result_path, str) or not result_path:
-            raise ValueError("current test result path is invalid")
-        return result_path
+            verdict = json.loads((Path(current["result"]) / "verdict.json").read_text())
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return verdict if type(verdict) is dict else None
 
     @property
     def build_log(self):
@@ -2735,6 +2672,9 @@ class ProductionWorld:
             return ""
 
     def post_status(self, body):
+        if self.dry_run:
+            append_event(self.root, {"event": "dry-run-status", **body, "at": time.time()})
+            return {"status": 201, "headers": {}, "body": None}
         if self.client is None:
             return {"status": 0, "headers": {}, "body": None}
         try:
@@ -2749,14 +2689,23 @@ class ProductionWorld:
         stale = read_running(self.root)
         with self.log_path.open("wb") as log:
             proc = subprocess.Popen(command, start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + 30
+        deadline = None if self.dry_run else time.monotonic() + SLOT_WAIT_S
         record = None
-        while proc.poll() is None and time.monotonic() < deadline:
+        while proc.poll() is None and (deadline is None or time.monotonic() < deadline):
             record = read_running(self.root)
             if record is not None and record != stale:
                 break
             record = None
             time.sleep(0.05)
+        if proc.poll() is None and record is None:
+            _signal_group(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                _signal_group(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=5)
+            self.last_exit = SLOT_NOT_TAKEN
+            return self.last_exit
         if proc.poll() is None and record is not None and self.supervisor is not None:
             self.supervisor.watch_while(lambda: proc.poll() is None, record)
         if proc.poll() is None:
@@ -2894,8 +2843,12 @@ def _remove_path(path):
         pass
 
 
-def supervise_cli(root, cycles=None):
+def supervise_cli(root, cycles=None, dry_run=False, only=None):
     """The long-running service. `--cycles N` stops after N cycles, for fixtures.
+
+    `--dry-run` runs the same path from a scratch root to time it: it queues for a fleet
+    lane, posts no status (events.jsonl records each one it would have posted), and with
+    `--only-prs 1,2` looks at those PRs alone.
 
     A disarmed supervisor stays alive and idle, so launchd's KeepAlive does not
     restart it into polling. A human clears the cause and restarts the service.
@@ -2914,7 +2867,7 @@ def supervise_cli(root, cycles=None):
         cadence = float(os.environ.get("C11_POLLER_CADENCE_S", CADENCE_S))
     except ValueError:
         cadence = CADENCE_S
-    world = ProductionWorld(root, worktree)
+    world = ProductionWorld(root, worktree, dry_run=dry_run, only=only)
     supervisor = Supervisor(root, world, cadence=cadence)
     world.bind(supervisor)
     lock = supervisor.hold_supervisor_lock()
@@ -2988,13 +2941,14 @@ def main(argv):
         return 0
     if command == "child":
         if "--exec" not in argv:
-            sys.stderr.write("child requires --exec in this build; supervise supplies xcodebuild\n")
+            sys.stderr.write("child requires --exec in this build; supervise supplies the gate\n")
             return 2
-        exec_argv = argv[argv.index("--exec") + 1:]
-        return run_child_cli(root, exec_argv)
+        split = argv.index("--exec")
+        return (run_warm_child if "--warm" in argv[:split] else run_child_cli)(root, argv[split + 1:])
     if command == "supervise":
         cycles = int(argv[argv.index("--cycles") + 1]) if "--cycles" in argv else None
-        return supervise_cli(root, cycles)
+        only = {int(n) for n in argv[argv.index("--only-prs") + 1].split(",")} if "--only-prs" in argv else None
+        return supervise_cli(root, cycles, dry_run="--dry-run" in argv, only=only)
     if command == "teardown":
         return teardown_cli(root)
     sys.stderr.write("unknown command\n")

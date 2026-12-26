@@ -9,7 +9,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
@@ -31,9 +30,18 @@ CONTEXT = "c11/main-atlas"
 LABEL = "com.stage11.c11-main-backstop"
 ROOT = Path.home() / "c11-main-backstop"
 POLLER_DIR = Path.home() / "c11-poller"  # the installed poller's folder on the build host
-SLOTS = POLLER_DIR / "bin/atlas_build_slots.py"
+SLOTS = Path(__file__).with_name("atlas_build_slots.py")
+LANES = ("3", "4", "5")  # a shared fleet lane; slot 1 is the PR gate's alone
 CADENCE = 30
-TIMEOUT = 900
+TIMEOUT = 1800  # the gate takes 8 to 13 minutes under load, and it is never cut short for a PR
+LANE_WAIT = 600  # how long one attempt queues for a fleet lane before it looks at main again
+UNJUDGED_S = 2 * 3600
+BOARD_RETRY_S = 600
+RED_TAG = "main-atlas-red"
+# The host-tests lane's own board access: its attached folder, its token wrapper and its actor.
+BOARD_DIR = Path.home() / "c11-host-tests/board"
+BOARD_LATTICE = Path.home() / "c11-host-tests/bin/lattice-lane"
+BOARD_ACTOR = "agent:c11-host-tests"
 
 
 class Deferred(Exception):
@@ -87,32 +95,6 @@ def remote_tip():
     if len(parts) != 2 or parts[1] != "refs/heads/main" or not poller.SHA_RE.fullmatch(parts[0]):
         raise RuntimeError("main lookup did not return exactly one SHA")
     return parts[0]
-
-
-def pr_work_pending():
-    """Use the poller's admission policy and terminal states, never its writable state."""
-    page = 1
-    deadline = time.monotonic() + 30
-    while page <= 10:
-        if time.monotonic() >= deadline:
-            raise Deferred("PR queue inspection exceeded 30 seconds")
-        rows = api(f"pulls?state=open&per_page=100&page={page}")
-        if not isinstance(rows, list):
-            raise RuntimeError("unreadable PR queue")
-        for row in rows:
-            admitted, _, captured = poller.admit(row)
-            if not admitted:
-                continue
-            if time.monotonic() >= deadline:
-                raise Deferred("PR queue inspection exceeded 30 seconds")
-            statuses = api(f"commits/{captured['sha']}/status")["statuses"]
-            status = next((s["state"] for s in statuses if s["context"] == "c11/pr-swift"), None)
-            if status not in poller.TERMINAL_STATES:
-                return True
-        if len(rows) < 100:
-            return False
-        page += 1
-    raise RuntimeError("PR queue exceeds pagination limit")
 
 
 def guest_running():
@@ -224,6 +206,9 @@ def run_stages(root, repo, sha, attempt, stages, env, run):
         summary = unreadable = None
         if result is not None and code == 0:
             summary, unreadable = poller.read_summary(lambda: poller.xcresult_summary(result), time.sleep, tries=2)
+        elif result is not None and result.exists():
+            # Red already; the bundle only adds which tests failed.
+            summary, _ = poller.read_summary(lambda: poller.xcresult_summary(result), time.sleep, tries=1)
         if code == 75:
             raise Deferred("build lock unavailable")
         state = "failure" if code else "success"
@@ -247,20 +232,20 @@ def run_stages(root, repo, sha, attempt, stages, env, run):
 
 
 def child(root, attempt):
-    if os.environ.get("C11_ATLAS_BUILD_SLOT") != "1":
-        raise RuntimeError("backstop requires reserved slot 1")
+    if os.environ.get("C11_ATLAS_BUILD_SLOT") not in LANES:
+        raise RuntimeError("backstop requires a fleet lane")
     with (root / "state/running.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         sha = None
         started = time.monotonic()
         load = os.getloadavg()[0]
         try:
-            if guest_running() or pr_work_pending():
-                raise Deferred("guest or PR work has priority")
+            if guest_running():
+                raise Deferred("a sandbox guest has priority")
             repo, sha = prepare(root)
             # Revalidate after all slow preparation, immediately before any checkout code.
-            if pr_work_pending() or remote_tip() != sha:
-                raise Deferred("PR work queued or main advanced")
+            if remote_tip() != sha:
+                raise Deferred("main advanced")
             record(root, "build-start", sha=sha, load1=load)
             state, stages = gate(root, repo, sha, attempt)
             result = {"sha": sha, "state": state, "stages": stages}
@@ -288,40 +273,134 @@ def post(result):
             "-f", "state=" + result["state"], "-f", "description=" + status_description(result))
 
 
+def lattice(*args):
+    out = command([str(BOARD_LATTICE), *args, "--json"], cwd=BOARD_DIR, timeout=60)
+    return json.loads(out or "{}").get("data")
+
+
+def failures(result):
+    """One line per failed stage, with the tests its result bundle names."""
+    lines = []
+    for stage in result.get("stages") or []:
+        if stage.get("state") == "success":
+            continue
+        named = [item.get("testIdentifierString") or item.get("testName") or "?"
+                 for item in (stage.get("summary") or {}).get("testFailures") or []]
+        lines.append(f"- {stage['stage']}: exit {stage.get('exit')} after {stage.get('seconds')} s")
+        lines.extend("    - " + name for name in list(dict.fromkeys(named))[:40])
+    return lines
+
+
+def queue_report(root, result):
+    """Queue what the board should hear: each red tip once, and the first green after a red.
+
+    The queue is a file of its own, so a red found while the board is down is still told after
+    a later run has replaced state/last.json.
+    """
+    told = read(root / "state/board.json", {})
+    key = [result.get("sha"), result.get("state")]
+    if result.get("state") not in ("success", "failure") or told.get("key") == key:
+        return
+    if result["state"] == "failure" or told.get("red"):
+        text = "\n".join([f"{CONTEXT} {result['state']} at main {result['sha']} ({int(result['seconds'])} s).",
+                          *failures(result)])
+        push_report(root, result["sha"], result["state"] == "failure", f"{CONTEXT} red on main {result['sha'][:10]}", text)
+    write(root / "state/board.json", {"key": key, "red": result["state"] == "failure"})
+
+
+def push_report(root, sha, opens, title, text):
+    path = root / "state/board-queue.json"
+    write(path, [*read(path, []), {"sha": sha, "opens": opens, "title": title, "text": text}][-50:])
+
+
+def note_unjudged(root, tip):
+    """This lane is where most of the suite first runs, so a tip it can't get to is itself a fault."""
+    path = root / "state/unjudged.json"
+    seen = read(path, {})
+    if seen.get("tip") != tip:
+        # A newer tip does not restart the clock: it is still main that goes unjudged.
+        seen = {"tip": tip, "since": seen.get("since") or time.time(), "told": seen.get("told", False)}
+    if not seen["told"] and time.time() - seen["since"] > UNJUDGED_S:
+        hours = (time.time() - seen["since"]) / 3600
+        push_report(root, tip, True, f"{CONTEXT} has not judged main for {hours:.0f} hours",
+                    f"{CONTEXT} has not judged main for {hours:.1f} hours; its tip is {tip}. "
+                    "state/events.jsonl says what deferred it (no free fleet lane, or a sandbox guest).")
+        seen["told"] = True
+    write(path, seen)
+
+
+def deliver_reports(root):
+    """Send the oldest queued report. A board fault never changes or loses the gate's result.
+
+    A write whose answer was lost may still have landed, so the ticket is read for this tip
+    before anything is written, and a fault waits BOARD_RETRY_S before the next try.
+    """
+    path = root / "state/board-queue.json"
+    queue = read(path, [])
+    retry = read(root / "state/board-retry.json", {})
+    if not queue or time.time() < retry.get("after", 0):
+        return
+    report = queue[0]
+    try:
+        rows = lattice("list", "--tag", RED_TAG) or []
+        ticket = next((row for row in rows if row.get("status") not in ("done", "cancelled")), None)
+        action = "none"
+        if ticket:
+            shown = json.dumps(lattice("show", ticket["short_id"], "--full"))
+            if report["text"].splitlines()[0] in shown.replace("\\n", "\n"):
+                action = "already on " + ticket["short_id"]
+            else:
+                lattice("comment", ticket["short_id"], report["text"], "--actor", BOARD_ACTOR)
+                action = "comment " + ticket["short_id"]
+        elif report["opens"]:
+            made = lattice("create", report["title"], "--type", "bug", "--priority", "high", "--tag", RED_TAG,
+                           "--description", report["text"], "--actor", BOARD_ACTOR)
+            action = "create " + str((made or {}).get("short_id"))
+    except Exception as error:
+        write(root / "state/board-retry.json", {"after": time.time() + BOARD_RETRY_S})
+        record(root, "board-undelivered", sha=report["sha"], waiting=len(queue), reason=str(error)[:300])
+        return
+    write(path, queue[1:])
+    record(root, "board", sha=report["sha"], action=action)
+
+
 def cycle(root, publish=False, force=False):
-    if guest_running() or pr_work_pending():
-        record(root, "deferred", reason="guest or PR work has priority")
-        return "deferred"
     tip = remote_tip()
     last = read(root / "state/last.json", {})
-    if not force and last.get("sha") == tip and last.get("state") in ("success", "failure"):
+    judged = last.get("sha") == tip and last.get("state") in ("success", "failure")
+    if publish:
+        queue_report(root, last)
+        if judged:
+            (root / "state/unjudged.json").unlink(missing_ok=True)
+        else:
+            note_unjudged(root, tip)
+        deliver_reports(root)
+    if guest_running():
+        record(root, "deferred", reason="a sandbox guest has priority")
+        return "deferred"
+    if not force and judged:
         record(root, "unchanged", sha=tip)
         return "unchanged"
     attempt = root / "state/results" / uuid.uuid4().hex
     attempt.mkdir(parents=True)
     env = poller.build_env()
-    env["C11_BUILD_LOCK_TIMEOUT"] = "0"  # Never queue ahead of the PR poller.
-    argv = ["/usr/bin/python3", str(SLOTS), "astra-466", "--poller", "/usr/bin/python3",
+    # It queues for a lane like a seat's build: one try every 30 s would lose each free lane to them.
+    env["C11_BUILD_LOCK_TIMEOUT"] = str(LANE_WAIT)
+    argv = ["/usr/bin/python3", str(SLOTS), "astra-466", "/usr/bin/python3",
             str(Path(__file__).resolve()), "child", "--root", str(root), "--attempt", str(attempt)]
     with (attempt / "admission.log").open("w") as log:
         process = subprocess.Popen(argv, env=env, stdout=log, stderr=log, start_new_session=True)
         poller.write_running(root, {"pgid": process.pid})
         started = time.monotonic()
         interruption = None
-        priority_check = time.monotonic()
         try:
             while process.poll() is None:
-                if time.monotonic() - started > TIMEOUT:
+                if time.monotonic() - started > LANE_WAIT + TIMEOUT:
                     interruption = "hard deadline exceeded"
                     break
                 if guest_running():
                     interruption = "yielded to sandbox guest"
                     break
-                if time.monotonic() - priority_check >= CADENCE:
-                    if pr_work_pending():
-                        interruption = "yielded to PR work"
-                        break
-                    priority_check = time.monotonic()
                 time.sleep(5)
         finally:
             if poller.recover(root) != "ready":
@@ -329,7 +408,7 @@ def cycle(root, publish=False, force=False):
             process.wait(timeout=15)
     result = read(attempt / "result.json")
     if interruption or process.returncode == 75:
-        record(root, "deferred", reason=interruption or "slot 1 unavailable", attempt=str(attempt))
+        record(root, "deferred", reason=interruption or "no fleet lane is free", attempt=str(attempt))
         return "deferred"
     if result is None:
         record(root, "error", reason="child produced no result", exit=process.returncode, attempt=str(attempt))
@@ -340,6 +419,11 @@ def cycle(root, publish=False, force=False):
         post(result)
     if result["state"] in ("success", "failure"):
         write(root / "state/last.json", result)
+        # Main may already have moved on, but this lane is keeping up with it.
+        (root / "state/unjudged.json").unlink(missing_ok=True)
+        if publish:
+            queue_report(root, result)
+            deliver_reports(root)
     return result["state"]
 
 

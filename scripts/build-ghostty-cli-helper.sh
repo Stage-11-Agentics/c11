@@ -114,10 +114,33 @@ build_helper() {
   )
 }
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cmux-ghostty-helper.XXXXXX")"
-trap 'rm -rf "$TMP_DIR"' EXIT
+# C11_GHOSTTY_HELPER_CACHE names a folder of finished helpers, keyed by everything that
+# decides the bytes: the ghostty commit, this script, the zig version and the target. A lane
+# that cleans its checkout (the PR gate, the main backstop) sets it, or zig rebuilds the
+# helper from nothing on every run (68 s of each PR gate before C11-777). A ghostty tree with
+# changes of its own, or one whose commit can't be read, never uses the cache.
+CACHED_HELPER=""
+if [[ -n "${C11_GHOSTTY_HELPER_CACHE:-}" ]]; then
+  if GHOSTTY_SHA="$(git -C "$GHOSTTY_DIR" rev-parse --verify HEAD 2>/dev/null)" \
+    && GHOSTTY_CHANGES="$(git -C "$GHOSTTY_DIR" status --porcelain 2>/dev/null)" \
+    && [[ -z "$GHOSTTY_CHANGES" ]]; then
+    SCRIPT_HASH="$(/usr/bin/shasum -a 256 "$SCRIPT_DIR/build-ghostty-cli-helper.sh" | cut -c1-12)"
+    HELPER_KIND="${TARGET_TRIPLE:-native}"
+    [[ "$UNIVERSAL" != "true" ]] || HELPER_KIND="universal"
+    CACHED_HELPER="$C11_GHOSTTY_HELPER_CACHE/$GHOSTTY_SHA-$SCRIPT_HASH-zig$(zig version)-$HELPER_KIND"
+  fi
+fi
 
 mkdir -p "$(dirname "$OUTPUT_PATH")"
+
+if [[ -n "$CACHED_HELPER" && -x "$CACHED_HELPER" ]]; then
+  install -m 755 "$CACHED_HELPER" "$OUTPUT_PATH"
+  echo "Ghostty CLI helper: reused $(basename "$CACHED_HELPER")"
+  exit 0
+fi
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cmux-ghostty-helper.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 if [[ "$UNIVERSAL" == "true" ]]; then
   ARM64_PREFIX="$TMP_DIR/arm64"
@@ -135,3 +158,16 @@ else
 fi
 
 chmod +x "$OUTPUT_PATH"
+
+# Publish by rename, so a build that is cut short never leaves half a helper. A cache that
+# can't be written costs the next build its time, never this one its result.
+if [[ -n "$CACHED_HELPER" ]]; then
+  STAGED_HELPER="$CACHED_HELPER.tmp.$$"
+  if mkdir -p "$C11_GHOSTTY_HELPER_CACHE" \
+    && install -m 755 "$OUTPUT_PATH" "$STAGED_HELPER" \
+    && mv -f "$STAGED_HELPER" "$CACHED_HELPER"; then
+    echo "Ghostty CLI helper: cached $(basename "$CACHED_HELPER")"
+  else
+    echo "warning: could not cache the Ghostty CLI helper in $C11_GHOSTTY_HELPER_CACHE" >&2
+  fi
+fi

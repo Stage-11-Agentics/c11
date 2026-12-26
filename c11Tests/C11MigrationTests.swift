@@ -9,10 +9,10 @@ import XCTest
 
 /// C11H-266: the first-launch migration on a scratch home. Real files and links,
 /// the executor's own steps and journal; only the settings store is in memory.
-final class C11MigrationTests: XCTestCase {
-    private var home: URL!
-    private var store: [String: [String: Any]] = [:]
-    private let clock = Date(timeIntervalSince1970: 1_800_000_000)
+class C11MigrationTestCase: XCTestCase {
+    fileprivate var home: URL!
+    fileprivate var store: [String: [String: Any]] = [:]
+    fileprivate let clock = Date(timeIntervalSince1970: 1_800_000_000)
 
     override func setUpWithError() throws {
         // Short: hc refuses socket paths over 103 bytes.
@@ -26,19 +26,19 @@ final class C11MigrationTests: XCTestCase {
         try? FileManager.default.removeItem(at: home)
     }
 
-    private var layout: C11MigrationLayout { C11MigrationLayout(home: home) }
+    fileprivate var layout: C11MigrationLayout { C11MigrationLayout(home: home) }
 
-    private func write(_ rel: String, _ text: String) throws {
+    fileprivate func write(_ rel: String, _ text: String) throws {
         let url = home.appendingPathComponent(rel)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func read(_ rel: String) -> String? {
+    fileprivate func read(_ rel: String) -> String? {
         try? String(contentsOf: home.appendingPathComponent(rel), encoding: .utf8)
     }
 
-    private func executor(fault: ((String) throws -> Void)? = nil) -> C11MigrationExecutor {
+    fileprivate func executor(fault: ((String) throws -> Void)? = nil) -> C11MigrationExecutor {
         let defaults = C11MigrationDefaults(read: { [unowned self] in self.store[$0] },
                                             replace: { [unowned self] in self.store[$0] = $1 })
         return C11MigrationExecutor(layout: layout,
@@ -47,24 +47,24 @@ final class C11MigrationTests: XCTestCase {
     }
 
     /// Convergence is on in these tests unless a test turns it off (C11H-283 owns it).
-    private var converge = true
+    fileprivate var converge = true
 
-    private func plan(alive: Bool, legacyRunning: Bool = false, owner: String = "com.stage11.c11") throws -> C11MigrationDecision {
+    fileprivate func plan(alive: Bool, legacyRunning: Bool = false, owner: String = "com.stage11.c11") throws -> C11MigrationDecision {
         C11MigrationPlanner.decide(record: try C11MigrationState.load(home: home),
                                    inventory: C11MigrationInventory.read(layout, oneXDefaults: store["com.stage11.c11"], worldAlive: alive),
                                    legacyRunning: legacyRunning, allowed: true, owner: owner, convergeEnabled: converge)
     }
 
-    private func launch(alive: Bool, fault: ((String) throws -> Void)? = nil) throws {
+    fileprivate func launch(alive: Bool, fault: ((String) throws -> Void)? = nil) throws {
         try executor(fault: fault).run(plan(alive: alive))
     }
 
-    private let legacySnapshotPath = "Library/Application Support/c11h/session-com.stage11.c11h.json"  // c11-2.0:legacy
-    private let ownSnapshot = "Library/Application Support/c11/session-com.stage11.c11.json"
-    private let installID = "6D5E2A50-7F12-4B9C-9B7E-0A1B2C3D4E5F"
-    private let migrationPanelID = "00000000-0000-0000-0000-000000000101"
+    fileprivate let legacySnapshotPath = "Library/Application Support/c11h/session-com.stage11.c11h.json"  // c11-2.0:legacy
+    fileprivate let ownSnapshot = "Library/Application Support/c11/session-com.stage11.c11.json"
+    fileprivate let installID = "6D5E2A50-7F12-4B9C-9B7E-0A1B2C3D4E5F"
+    fileprivate let migrationPanelID = "00000000-0000-0000-0000-000000000101"
 
-    private func seedLegacy() throws {
+    fileprivate func seedLegacy() throws {
         try write(legacySnapshotPath, #"{"version":1,"panels":[{"id":"00000000-0000-0000-0000-000000000101","terminal":{"hcSession":"c11h-s3"}},{"id":"00000000-0000-0000-0000-000000000102","terminal":{"hcSession" : "c11h"}},{"id":"00000000-0000-0000-0000-000000000103","terminal":{"hcSession":"c11h-staging-x"}}]}"#)  // c11-2.0:legacy
         try write("Library/Application Support/c11h/workspaces/W1/mailboxes/_outbox/a.msg", "mail")  // c11-2.0:legacy
         try write("Library/Application Support/c11h/HC/c11h-s3/intent.json", "{}")  // c11-2.0:legacy
@@ -79,12 +79,476 @@ final class C11MigrationTests: XCTestCase {
                                      "SUEnableAutomaticChecks": false, "posthog.lastActiveDayUTC": "d", "theme.active.light": "t"]
     }
 
-    private func seedOneX() throws {
+    fileprivate func seedOneX() throws {
         try write(ownSnapshot, #"{"version":1,"oneX":true}"#)
         try write(".c11/runtime/shutdown.com.stage11.c11.clean", "1x")
         store["com.stage11.c11"] = ["SULastCheckTime": "now", "theme.active.dark": "1x"]
     }
 
+    // MARK: A crash anywhere equals a clean run
+
+    /// Walk each requested tree explicitly. A symlink is a leaf; Foundation's
+    /// enumerator already treats it that way, so skipDescendants() on the link
+    /// can skip an unrelated real subtree and hide preserved files from checks.
+    fileprivate func fileManifest(roots: [String], normalizeProvenance: Bool = false) throws -> [String: String] {
+        var out: [String: String] = [:]
+        func visit(_ relative: String) throws {
+            if relative == "Library/Logs" || relative.hasPrefix("Library/Logs/") { return }
+            let url = layout.url(relative)
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else {
+                if errno == ENOENT { return }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            switch info.st_mode & S_IFMT {
+            case S_IFLNK:
+                out[relative] = "-> " + (try FileManager.default.destinationOfSymbolicLink(atPath: url.path))
+            case S_IFDIR:
+                for child in try FileManager.default.contentsOfDirectory(atPath: url.path).sorted() {
+                    try visit(relative.isEmpty ? child : relative + "/" + child)
+                }
+            case S_IFREG:
+                var data = try Data(contentsOf: url)
+                if normalizeProvenance,
+                   [C11MigrationState.fileName, ".c11-migration-stage.json"].contains(url.lastPathComponent),
+                   var record = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    // Only cross-fixture clean-run comparisons normalize stamps:
+                    // source paths/mtimes differ across homes. Preservation checks
+                    // below hash exact bytes, including any provenance fields.
+                    record["sourceStamp"] = nil
+                    data = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+                }
+                out[relative] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            default:
+                out[relative] = "special:\(info.st_mode)"
+            }
+        }
+        for root in roots { try visit(root) }
+        return out
+    }
+
+    /// Every file, link and setting under the scratch home, with contents hashed.
+    fileprivate func manifest() throws -> [String: String] {
+        var out = try fileManifest(roots: [""], normalizeProvenance: true)
+        for (domain, values) in store {
+            out["defaults:" + domain] = values.keys.sorted().map { "\($0)=\(values[$0]!)" }.joined(separator: ";")
+        }
+        return out
+    }
+
+    fileprivate enum Scenario: CaseIterable { case adoptBoth, directConverge, convergeFromAdoption }
+
+    fileprivate func seed(_ scenario: Scenario) throws {
+        try seedLegacy()
+        switch scenario {
+        case .adoptBoth, .directConverge: try seedOneX()
+        case .convergeFromAdoption: try launch(alive: true)
+        }
+    }
+
+    /// Launches until the scenario settles; an injected fault ends one launch.
+    fileprivate func finish(_ scenario: Scenario, fault: ((String) throws -> Void)? = nil) throws {
+        let alive = scenario == .adoptBoth
+        for _ in 0..<3 {
+            do { try launch(alive: alive, fault: fault) } catch C11MigrationExecutor.Failure.injected { continue }
+            let next = try plan(alive: alive)
+            if next == .alreadyDone || next == .stayAdopted { return }
+        }
+        XCTFail("\(scenario) did not settle")
+    }
+
+    // MARK: C11H-283 observed-layout reconciliation
+
+    /// An ordinary source installation may never have saved a snapshot or
+    /// blueprint. Exercise the real stores through the adopted destination
+    /// paths, then ensure convergence carries those newly saved files.
+    fileprivate func checkAdoptedWritesWithMissingOptionalFolders(rollback: Bool, repairCommitted: Bool = false) throws {
+        try seedLegacy()
+        try FileManager.default.removeItem(at: layout.url(".config/c11h"))  // c11-2.0:legacy
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.url(".c11h-snapshots").path))  // c11-2.0:legacy
+        if rollback {
+            try interrupt(at: "c_switch", alive: false)
+        }
+        try launch(alive: true)
+        if repairCommitted {
+            // A record written by the former reconciler can already contain
+            // exact but dangling links. The committed-layout check must repair it.
+            for source in [".c11h-snapshots", ".config/c11h"] {  // c11-2.0:legacy
+                let url = layout.url(source)
+                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            }
+            XCTAssertThrowsError(try executor().verifyCommittedLayout())
+            try launch(alive: true)
+        }
+        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .adopted)
+        let plan = WorkspaceApplyPlan(version: 1, workspace: WorkspaceSpec(title: "Adopted write fixture"),
+            layout: .pane(.init(surfaceIds: ["a"])), surfaces: [PanelSpec(id: "a", kind: .terminal)])
+        let snapshots = WorkspaceSnapshotStore(currentDirectory: layout.url(".c11-snapshots"),
+            legacyDirectory: layout.url(".c11-snapshots"))
+        let snapshotURL = try snapshots.writeToDefaultDirectory(WorkspaceSnapshotFile(snapshotId: "x",
+            createdAt: clock, c11Version: "fixture", origin: .manual, plan: plan))
+        let blueprintURL = layout.url(".config/c11/blueprints/x.json")
+        let blueprints = WorkspaceBlueprintStore(directoryOverride: blueprintURL.deletingLastPathComponent())
+        try blueprints.write(WorkspaceBlueprintFile(name: "Adopted fixture", plan: plan), to: blueprintURL)
+        let snapshotBytes = try Data(contentsOf: snapshotURL)
+        let blueprintBytes = try Data(contentsOf: blueprintURL)
+        XCTAssertEqual(try Data(contentsOf: layout.url(".c11h-snapshots/x.json")), snapshotBytes)  // c11-2.0:legacy
+        XCTAssertEqual(try Data(contentsOf: layout.url(".config/c11h/blueprints/x.json")), blueprintBytes)  // c11-2.0:legacy
+        try launch(alive: false)
+        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
+        XCTAssertEqual(try Data(contentsOf: snapshotURL), snapshotBytes)
+        XCTAssertEqual(try Data(contentsOf: blueprintURL), blueprintBytes)
+        try executor().verifyCommittedLayout()
+    }
+
+    fileprivate let legacyMail = "Library/Application Support/c11h/workspaces/W1/mailboxes/_outbox/a.msg"  // c11-2.0:legacy
+    fileprivate let migratedMail = "Library/Application Support/c11/workspaces/W1/mailboxes/_outbox/a.msg"
+
+    /// Reset only this test's disposable home. Never addresses an app or live process.
+    fileprivate func resetForReconciliation(adopted: Bool = true, keepOneX: Bool = true) throws {
+        try tearDownWithError()
+        try setUpWithError()
+        if keepOneX { try seedOneX() }
+        try seedLegacy()
+        if adopted { try launch(alive: true) }
+    }
+
+    fileprivate struct PreservedManifest: Equatable {
+        let source: [String: String]
+        let keptOneX: [String: String]
+    }
+
+    /// Collect the legacy roots and every kept 1.x tree independently, so aliases
+    /// or staging layout cannot change which originals are inspected.
+    fileprivate func preservedManifest() throws -> PreservedManifest {
+        let sourceRoots = layout.switchedFolders.map(\.source) + layout.bundleDataItems.map(\.source)
+        var source = try fileManifest(roots: sourceRoots).filter { path, _ in
+            // Adoption may add these destination-named aliases beside originals.
+            // Exclude only the exact alias paths, never matching nested user files.
+            if path == layout.switchedFolders[0].source + "/" + layout.destSnapshotName
+                || path == layout.switchedFolders[0].source + "/" + layout.destPanelAllocations { return false }
+            let runtime = layout.sourceHomeDirectory + "/runtime/"
+            let aliases = ["shutdown.", "relaunch."].flatMap { kind in
+                [".clean", ".dirty", ".json"].map { runtime + kind + layout.destBundleIdentifier + $0 }
+            }
+            return !aliases.contains(path)
+        }
+        if let values = store[layout.sourceBundleIdentifier] {
+            source["defaults:" + layout.sourceBundleIdentifier] = values.keys.sorted()
+                .map { "\($0)=\(values[$0]!)" }.joined(separator: ";")
+        }
+        let keptRoots = try FileManager.default.contentsOfDirectory(atPath: layout.appSupport.path)
+            .filter { $0.hasPrefix(layout.destSupportName + C11Migration.keptPrefix) }
+            .map { "Library/Application Support/" + $0 }
+        return PreservedManifest(source: source, keptOneX: try fileManifest(roots: keptRoots))
+    }
+
+    fileprivate func interrupt(at point: String, alive: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
+        var reached = false
+        XCTAssertThrowsError(try launch(alive: alive) { step in
+            guard step == point else { return }
+            reached = true
+            throw CocoaError(.fileWriteOutOfSpace)
+        }, point, file: file, line: line)
+        XCTAssertTrue(reached, "fault was not reached: \(point)", file: file, line: line)
+    }
+
+    fileprivate func assertReconciled(adopted: Bool, mail: String, context: String,
+                                  file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, adopted ? .adopted : .converged,
+                       context, file: file, line: line)
+        for folder in layout.switchedFolders {
+            let final = layout.url(folder.path)
+            if adopted {
+                XCTAssertEqual(C11MigrationLayout.linkTarget(final), folder.target,
+                               "\(context): \(folder.path)", file: file, line: line)
+            } else {
+                XCTAssertTrue(C11MigrationLayout.isRealDirectory(final),
+                              "\(context): \(folder.path)", file: file, line: line)
+                XCTAssertNil(C11MigrationLayout.linkTarget(final), context, file: file, line: line)
+            }
+        }
+        XCTAssertEqual(read(migratedMail), mail, context, file: file, line: line)
+    }
+
+    /// A rollback chosen on an earlier launch finishes before new liveness can
+    /// choose another direction. A later dead-world launch may then converge.
+    fileprivate func finishReconciliation(alive: Bool) throws {
+        for _ in 0..<3 {
+            try launch(alive: alive)
+            let phase = try C11MigrationState.load(home: home)?.phase
+            if phase == (alive ? .adopted : .converged) { return }
+        }
+        XCTFail("reconciliation did not reach its target")
+    }
+
+    fileprivate func checkForwardFaults(pathIndex: Int) throws {
+        for operation in ["park", "install"] {
+            for edge in ["before", "after"] {
+                let point = "forward.\(pathIndex).\(operation).\(edge)"
+                for alive in [false, true] {
+                    for changed in [false, true] {
+                        try resetForReconciliation()
+                        try interrupt(at: point, alive: false)
+                        if changed { try write(legacyMail, "source changed after \(point)") }
+                        let source = try preservedManifest()
+                        let expected = try XCTUnwrap(read(legacyMail))
+                        let context = "\(point), alive=\(alive), changed=\(changed)"
+                        try finishReconciliation(alive: alive)
+                        try assertReconciled(adopted: alive, mail: expected, context: context)
+                        XCTAssertEqual(try preservedManifest(), source, context)
+                        let settled = try manifest()
+                        try launch(alive: alive)
+                        XCTAssertEqual(try manifest(), settled, "\(context): repeated launch is inert")
+                    }
+                }
+            }
+        }
+    }
+
+    fileprivate func checkEmptyStageCreation(pathIndex: Int) throws {
+        let point = "stage.\(pathIndex).created"
+        for alive in [false, true] {
+            for changed in [false, true] {
+                try resetForReconciliation()
+                try interrupt(at: point, alive: false)
+                let stage = URL(fileURLWithPath: layout.url(layout.switchedFolders[pathIndex].path).path + C11Migration.stagingSuffix)
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stage.path), [], point)
+                if changed { try write(legacyMail, "changed at empty stage") }
+                let source = try preservedManifest()
+                let expected = try XCTUnwrap(read(legacyMail))
+                let context = "\(point), alive=\(alive), changed=\(changed)"
+                try finishReconciliation(alive: alive)
+                try assertReconciled(adopted: alive, mail: expected, context: context)
+                XCTAssertEqual(try preservedManifest(), source, context)
+            }
+        }
+    }
+
+    fileprivate func checkInterruptedStageDiscard(pathIndex: Int) throws {
+        for edge in ["entry.before", "entry.after", "marker.after"] {
+            let point = "discard.\(pathIndex).\(edge)"
+            for alive in [false, true] {
+                for changed in [false, true] {
+                    try resetForReconciliation()
+                    // Ensure the snapshots candidate also has payload to delete.
+                    try write(".c11h-snapshots/saved.json", "snapshot payload")  // c11-2.0:legacy
+                    try interrupt(at: "c_switch", alive: false)
+                    try interrupt(at: point, alive: true)
+                    let stage = URL(fileURLWithPath: layout.url(layout.switchedFolders[pathIndex].path).path + C11Migration.stagingSuffix)
+                    if edge == "marker.after" {
+                        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stage.path), [], point)
+                    } else {
+                        XCTAssertTrue(FileManager.default.fileExists(atPath: stage.appendingPathComponent(".c11-migration-stage.json").path),
+                                      "payload deletion retains ownership until the final entry is gone")
+                    }
+                    if changed { try write(legacyMail, "changed during discard") }
+                    let source = try preservedManifest()
+                    let expected = try XCTUnwrap(read(legacyMail))
+                    let context = "\(point), alive=\(alive), changed=\(changed)"
+                    try launch(alive: alive)
+                    try assertReconciled(adopted: true, mail: expected, context: context)
+                    XCTAssertEqual(try preservedManifest(), source, context)
+                    try finishReconciliation(alive: alive)
+                    try assertReconciled(adopted: alive, mail: expected, context: context)
+                    XCTAssertEqual(try preservedManifest(), source, context)
+                }
+            }
+        }
+    }
+
+    fileprivate func checkEveryOneXMoveInterruption(alive: Bool) throws {
+        for occurrence in 1...layout.oneXItems.count {
+            try resetForReconciliation(adopted: false)
+            for path in layout.oneXItems {
+                // Seed every movable family, including the standalone cookies file.
+                try write(path + (path.hasSuffix(".binarycookies") ? "" : "/one-x-fixture"), "old: " + path)
+            }
+            let originalOneX = try fileManifest(roots: layout.oneXItems)
+            let originalDefaults = try XCTUnwrap(store[layout.oneXBundleIdentifier]) as NSDictionary
+            let originalSource = try preservedManifest().source
+            var reached = 0
+            XCTAssertThrowsError(try launch(alive: false) { step in
+                guard step == "keep_1x_mid" else { return }
+                reached += 1
+                if reached == occurrence { throw CocoaError(.fileWriteOutOfSpace) }
+            })
+            XCTAssertEqual(reached, occurrence)
+            let keptName = try XCTUnwrap(try C11MigrationState.load(home: home)?.keptDirectory)
+            try finishReconciliation(alive: alive)
+            let context = "keep_1x_mid occurrence=\(occurrence), alive=\(alive)"
+            try assertReconciled(adopted: alive, mail: "mail", context: context)
+            XCTAssertEqual(try preservedManifest().source, originalSource, context)
+            XCTAssertEqual(try C11MigrationState.load(home: home)?.keptDirectory, keptName, context)
+            let kept = "Library/Application Support/" + keptName
+            let prefix = kept + "/home/"
+            let preservedOneX = try fileManifest(roots: [kept + "/home"])
+            let originalPaths = Dictionary(uniqueKeysWithValues: preservedOneX.map {
+                (String($0.key.dropFirst(prefix.count)), $0.value)
+            })
+            XCTAssertEqual(originalPaths, originalOneX, "\(context): every 1.x byte is kept once")
+            let exported = try XCTUnwrap(NSDictionary(contentsOf: layout.url(kept + "/defaults-" + layout.oneXBundleIdentifier + ".plist")))
+            XCTAssertEqual(exported, originalDefaults, context)
+            XCTAssertNotNil(read(kept + "/KEPT.md"), context)
+            let settled = try preservedManifest()
+            try launch(alive: alive)
+            XCTAssertEqual(try preservedManifest(), settled, context)
+        }
+    }
+
+    fileprivate func checkRollbackFaults(pathIndex: Int) throws {
+        for operation in ["park", "install"] {
+            for edge in ["before", "after"] {
+                let point = "rollback.\(pathIndex).\(operation).\(edge)"
+                for alive in [false, true] {
+                    for changed in [false, true] {
+                        try resetForReconciliation()
+                        try interrupt(at: "c_switch", alive: false)
+                        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converging)
+                        try interrupt(at: point, alive: true)
+                        if changed { try write(legacyMail, "source changed after \(point)") }
+                        let source = try preservedManifest()
+                        let expected = try XCTUnwrap(read(legacyMail))
+                        let context = "\(point), alive=\(alive), changed=\(changed)"
+                        // In particular, dead-on-retry cannot skip the interrupted
+                        // rollback and falsely publish its partially linked tree.
+                        try launch(alive: alive)
+                        try assertReconciled(adopted: true, mail: expected, context: context)
+                        XCTAssertEqual(try preservedManifest(), source, context)
+                        try finishReconciliation(alive: alive)
+                        try assertReconciled(adopted: alive, mail: expected, context: context)
+                        let settled = try manifest()
+                        try launch(alive: alive)
+                        XCTAssertEqual(try manifest(), settled, "\(context): repeated launch is inert")
+                    }
+                }
+            }
+        }
+    }
+
+    fileprivate func checkSnapshotAndShutdownSetStayTogether(legacyLatest: Bool) throws {
+        for point in ["c_stage", "c_switch"] {
+            for dirty in [false, true] {
+                try resetForReconciliation()
+                let runtime = layout.url(".c11h/runtime")  // c11-2.0:legacy
+                let selected = legacyLatest ? layout.sourceBundleIdentifier : layout.destBundleIdentifier
+                let other = legacyLatest ? layout.destBundleIdentifier : layout.sourceBundleIdentifier
+                let selectedSnapshot = "Library/Application Support/c11h/session-\(selected).json"  // c11-2.0:legacy
+                let otherSnapshot = "Library/Application Support/c11h/session-\(other).json"  // c11-2.0:legacy
+                let expected = #"{"version":1,"panels":[],"fixture":"selected shutdown world"}"#
+                try write(selectedSnapshot, expected)
+                try write(otherSnapshot, #"{"version":1,"panels":[],"fixture":"other world"}"#)
+                for (bundle, offset) in [(other, -20.0), (selected, -10.0)] {
+                    XCTAssertTrue(ShutdownSentinel.promoteToClean(bundleId: bundle, at: clock.addingTimeInterval(offset), directory: runtime))
+                    try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(offset)],
+                        ofItemAtPath: try XCTUnwrap(ShutdownSentinel.cleanURL(bundleId: bundle, directory: runtime)).path)
+                }
+                try write(".c11h/runtime/relaunch.\(selected).json", "selected relaunch")  // c11-2.0:legacy
+                try write(".c11h/runtime/relaunch.\(other).json", "other relaunch")  // c11-2.0:legacy
+                try interrupt(at: point, alive: false)
+                let latest = clock.addingTimeInterval(10)
+                if dirty {
+                    XCTAssertTrue(ShutdownSentinel.writeDirty(bundleId: selected, at: latest, directory: runtime))
+                } else {
+                    XCTAssertTrue(ShutdownSentinel.writeDirty(bundleId: other, at: clock, directory: runtime))
+                    try FileManager.default.setAttributes([.modificationDate: clock],
+                        ofItemAtPath: try XCTUnwrap(ShutdownSentinel.dirtyURL(bundleId: other, directory: runtime)).path)
+                    XCTAssertTrue(ShutdownSentinel.promoteToClean(bundleId: selected, at: latest, directory: runtime))
+                }
+                let latestMarker = dirty
+                    ? ShutdownSentinel.dirtyURL(bundleId: selected, directory: runtime)
+                    : ShutdownSentinel.cleanURL(bundleId: selected, directory: runtime)
+                try FileManager.default.setAttributes([.modificationDate: latest], ofItemAtPath: try XCTUnwrap(latestMarker).path)
+                // A competing snapshot's mtime cannot pair its world with this
+                // app's shutdown semantics. The selected sentinel owns both.
+                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(30)], ofItemAtPath: layout.url(otherSnapshot).path)
+                let source = try preservedManifest()
+                try finishReconciliation(alive: false)
+                let destinationRuntime = layout.url(".c11/runtime")
+                let prior = ShutdownSentinel.readPriorShutdown(bundleId: layout.destBundleIdentifier, directory: destinationRuntime)
+                XCTAssertEqual(prior, dirty ? .dirty(launchedAt: latest) : .clean(at: latest), point)
+                XCTAssertEqual(ShutdownSentinel.resolveRecoveryMode(explicitNoResume: false, priorShutdown: prior), dirty ? .dirty : .clean)
+                XCTAssertEqual(read(ownSnapshot), expected, "snapshot and shutdown set must describe the same app")
+                XCTAssertEqual(read(".c11/runtime/relaunch.\(layout.destBundleIdentifier).json"), "selected relaunch")
+                let absent = dirty
+                    ? ShutdownSentinel.cleanURL(bundleId: layout.destBundleIdentifier, directory: destinationRuntime)
+                    : ShutdownSentinel.dirtyURL(bundleId: layout.destBundleIdentifier, directory: destinationRuntime)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(absent).path), "the other app's opposite marker is never mixed in")
+                XCTAssertEqual(try preservedManifest(), source)
+            }
+        }
+    }
+
+    fileprivate enum ObservedCase: CaseIterable {
+        case linkAndStage, missingWithAside, missingWithStage, realWithAside, realWithoutAside
+        case linkWithoutStage, missingWithoutStage
+    }
+
+    fileprivate func arrangeObservedCase(_ observed: ObservedCase, pathIndex: Int) throws {
+        let folder = layout.switchedFolders[pathIndex]
+        let final = layout.url(folder.path)
+        let stage = URL(fileURLWithPath: final.path + C11Migration.stagingSuffix)
+        let aside = URL(fileURLWithPath: final.path + C11Migration.asideSuffix)
+        let fm = FileManager.default
+        switch observed {
+        case .linkAndStage: break
+        case .missingWithAside:
+            try fm.moveItem(at: final, to: aside)
+        case .missingWithStage:
+            try fm.removeItem(at: final)
+        case .realWithAside:
+            try fm.moveItem(at: final, to: aside)
+            try fm.moveItem(at: stage, to: final)
+        case .realWithoutAside:
+            try fm.removeItem(at: final)
+            try fm.moveItem(at: stage, to: final)
+        case .linkWithoutStage:
+            try fm.removeItem(at: stage)
+        case .missingWithoutStage:
+            try fm.removeItem(at: final)
+            try fm.removeItem(at: stage)
+        }
+    }
+
+    fileprivate func checkObservedLayoutMatrix(pathIndex: Int) throws {
+        for observed in ObservedCase.allCases {
+            for alive in [false, true] {
+                try resetForReconciliation()
+                try interrupt(at: "c_stage", alive: false)
+                try arrangeObservedCase(observed, pathIndex: pathIndex)
+                // The old executor trusts these flags even when the disk says
+                // otherwise. Keep the lying journal as an explicit regression input.
+                var state = try XCTUnwrap(try C11MigrationState.load(home: home))
+                state.steps["c_stage"] = .done
+                state.steps["c_switch"] = .done
+                try state.write(home: home)
+                let source = try preservedManifest()
+                try finishReconciliation(alive: alive)
+                try assertReconciled(adopted: alive, mail: "mail",
+                                     context: "\(observed), path=\(pathIndex), alive=\(alive)")
+                XCTAssertEqual(try preservedManifest(), source)
+            }
+        }
+    }
+
+    // MARK: hc
+
+    fileprivate func helperFixture(_ bundle: URL, bytes: String) throws -> String {
+        let helper = HCCoreBinary.helperURL(bundle: bundle)
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(bytes.utf8).write(to: helper)
+        let sha = SHA256.hash(data: Data(bytes.utf8)).map { String(format: "%02x", $0) }.joined()
+        let manifest = HCCoreBinary.Manifest(version: "0.1.16", protocolGeneration: 1,
+                                             sourceSHA256: String(repeating: "a", count: 64), executableSHA256: sha)
+        let url = HCCoreBinary.manifestURL(bundle: bundle)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(manifest).write(to: url)
+        return sha
+    }
+}
+
+/// The planner, the plain adopt and converge paths, names and keys, and liveness.
+final class C11MigrationTests: C11MigrationTestCase {
     // MARK: Planner
 
     func testPlannerCoversEveryRecordState() throws {
@@ -213,882 +677,6 @@ final class C11MigrationTests: XCTestCase {
         XCTAssertEqual(try reader.readPage(after: 0).map(\.draft.eventID), [draft.eventID])
     }
 
-    func testDirectConvergeCarriesNamesKeysAndCredentials() throws {
-        try seedLegacy()
-        try launch(alive: false)
-        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
-        let own = try XCTUnwrap(read(ownSnapshot))
-        XCTAssertEqual(own.components(separatedBy: "hcSession").count - 1, 1, "only the tagged session's panel keeps one")
-        XCTAssertTrue(own.contains(#""hcSession":"c11h-staging-x""#), "a tagged session is not 2.0's to settle")  // c11-2.0:legacy
-        XCTAssertTrue(try XCTUnwrap(read(legacySnapshotPath)).contains(#""c11h-s3""#))  // c11-2.0:legacy
-        XCTAssertEqual(read("Library/Application Support/c11/jev-key"), "jev")
-        XCTAssertEqual(read("Library/Application Support/c11/socket-control-password"), "pw")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Application Support/c11/HC/c11h-s3").path))  // c11-2.0:legacy
-        XCTAssertEqual(read(".c11/runtime/shutdown.com.stage11.c11.clean"), "c11h quit")  // c11-2.0:legacy
-        XCTAssertEqual(store["com.stage11.c11"]?["c11.appInstallID"] as? String, installID)
-        XCTAssertEqual(store["com.stage11.c11"]?[C11MigrationExecutor.originKey] as? String, "c11h")  // c11-2.0:legacy
-        XCTAssertEqual(try plan(alive: false), .alreadyDone)
-    }
-
-    // MARK: A crash anywhere equals a clean run
-
-    /// Walk each requested tree explicitly. A symlink is a leaf; Foundation's
-    /// enumerator already treats it that way, so skipDescendants() on the link
-    /// can skip an unrelated real subtree and hide preserved files from checks.
-    private func fileManifest(roots: [String], normalizeProvenance: Bool = false) throws -> [String: String] {
-        var out: [String: String] = [:]
-        func visit(_ relative: String) throws {
-            if relative == "Library/Logs" || relative.hasPrefix("Library/Logs/") { return }
-            let url = layout.url(relative)
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else {
-                if errno == ENOENT { return }
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
-            switch info.st_mode & S_IFMT {
-            case S_IFLNK:
-                out[relative] = "-> " + (try FileManager.default.destinationOfSymbolicLink(atPath: url.path))
-            case S_IFDIR:
-                for child in try FileManager.default.contentsOfDirectory(atPath: url.path).sorted() {
-                    try visit(relative.isEmpty ? child : relative + "/" + child)
-                }
-            case S_IFREG:
-                var data = try Data(contentsOf: url)
-                if normalizeProvenance,
-                   [C11MigrationState.fileName, ".c11-migration-stage.json"].contains(url.lastPathComponent),
-                   var record = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    // Only cross-fixture clean-run comparisons normalize stamps:
-                    // source paths/mtimes differ across homes. Preservation checks
-                    // below hash exact bytes, including any provenance fields.
-                    record["sourceStamp"] = nil
-                    data = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
-                }
-                out[relative] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            default:
-                out[relative] = "special:\(info.st_mode)"
-            }
-        }
-        for root in roots { try visit(root) }
-        return out
-    }
-
-    /// Every file, link and setting under the scratch home, with contents hashed.
-    private func manifest() throws -> [String: String] {
-        var out = try fileManifest(roots: [""], normalizeProvenance: true)
-        for (domain, values) in store {
-            out["defaults:" + domain] = values.keys.sorted().map { "\($0)=\(values[$0]!)" }.joined(separator: ";")
-        }
-        return out
-    }
-
-    private enum Scenario: CaseIterable { case adoptBoth, directConverge, convergeFromAdoption }
-
-    private func seed(_ scenario: Scenario) throws {
-        try seedLegacy()
-        switch scenario {
-        case .adoptBoth, .directConverge: try seedOneX()
-        case .convergeFromAdoption: try launch(alive: true)
-        }
-    }
-
-    /// Launches until the scenario settles; an injected fault ends one launch.
-    private func finish(_ scenario: Scenario, fault: ((String) throws -> Void)? = nil) throws {
-        let alive = scenario == .adoptBoth
-        for _ in 0..<3 {
-            do { try launch(alive: alive, fault: fault) } catch C11MigrationExecutor.Failure.injected { continue }
-            let next = try plan(alive: alive)
-            if next == .alreadyDone || next == .stayAdopted { return }
-        }
-        XCTFail("\(scenario) did not settle")
-    }
-
-    func testACrashAtEveryStepResumesToTheCleanResult() throws {
-        let points: [Scenario: [String]] = [
-            .adoptBoth: ["keep_1x", "keep_1x_mid", "defaults", "adopt_files", "adopt_links"],
-            .directConverge: ["keep_1x", "keep_1x_mid", "c_stage", "c_defaults", "c_switch_mid", "c_switch"],
-            .convergeFromAdoption: ["c_stage", "c_defaults", "c_switch_mid", "c_switch"],
-        ]
-        for scenario in Scenario.allCases {
-            try tearDownWithError(); try setUpWithError()
-            try seed(scenario)
-            try finish(scenario)
-            let clean = try manifest()
-            for point in points[scenario]! {
-                try tearDownWithError(); try setUpWithError()
-                try seed(scenario)
-                var fired = false
-                try finish(scenario) { step in
-                    guard step == point, !fired else { return }
-                    fired = true
-                    throw C11MigrationExecutor.Failure.injected(step)
-                }
-                XCTAssertTrue(fired, "\(scenario): fault point \(point) was never reached")
-                let after = try manifest()
-                let differing = Set(after.keys).symmetricDifference(clean.keys).sorted()
-                    + clean.keys.filter { after[$0] != nil && after[$0] != clean[$0] }.sorted()
-                XCTAssertTrue(differing.isEmpty, "\(scenario): a crash at \(point) must resume to the clean result; differs at \(differing.prefix(6))")
-                let kept = try FileManager.default.contentsOfDirectory(atPath: layout.appSupport.path)
-                    .filter { $0.contains(C11Migration.keptPrefix) }.count
-                XCTAssertEqual(kept, scenario == .convergeFromAdoption ? 0 : 1, "\(scenario) at \(point): one kept folder")
-            }
-        }
-    }
-
-    // MARK: C11H-283 observed-layout reconciliation
-
-    /// An ordinary source installation may never have saved a snapshot or
-    /// blueprint. Exercise the real stores through the adopted destination
-    /// paths, then ensure convergence carries those newly saved files.
-    private func checkAdoptedWritesWithMissingOptionalFolders(rollback: Bool, repairCommitted: Bool = false) throws {
-        try seedLegacy()
-        try FileManager.default.removeItem(at: layout.url(".config/c11h"))  // c11-2.0:legacy
-        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.url(".c11h-snapshots").path))  // c11-2.0:legacy
-        if rollback {
-            try interrupt(at: "c_switch", alive: false)
-        }
-        try launch(alive: true)
-        if repairCommitted {
-            // A record written by the former reconciler can already contain
-            // exact but dangling links. The committed-layout check must repair it.
-            for source in [".c11h-snapshots", ".config/c11h"] {  // c11-2.0:legacy
-                let url = layout.url(source)
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-            }
-            XCTAssertThrowsError(try executor().verifyCommittedLayout())
-            try launch(alive: true)
-        }
-        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .adopted)
-        let plan = WorkspaceApplyPlan(version: 1, workspace: WorkspaceSpec(title: "Adopted write fixture"),
-            layout: .pane(.init(surfaceIds: ["a"])), surfaces: [PanelSpec(id: "a", kind: .terminal)])
-        let snapshots = WorkspaceSnapshotStore(currentDirectory: layout.url(".c11-snapshots"),
-            legacyDirectory: layout.url(".c11-snapshots"))
-        let snapshotURL = try snapshots.writeToDefaultDirectory(WorkspaceSnapshotFile(snapshotId: "x",
-            createdAt: clock, c11Version: "fixture", origin: .manual, plan: plan))
-        let blueprintURL = layout.url(".config/c11/blueprints/x.json")
-        let blueprints = WorkspaceBlueprintStore(directoryOverride: blueprintURL.deletingLastPathComponent())
-        try blueprints.write(WorkspaceBlueprintFile(name: "Adopted fixture", plan: plan), to: blueprintURL)
-        let snapshotBytes = try Data(contentsOf: snapshotURL)
-        let blueprintBytes = try Data(contentsOf: blueprintURL)
-        XCTAssertEqual(try Data(contentsOf: layout.url(".c11h-snapshots/x.json")), snapshotBytes)  // c11-2.0:legacy
-        XCTAssertEqual(try Data(contentsOf: layout.url(".config/c11h/blueprints/x.json")), blueprintBytes)  // c11-2.0:legacy
-        try launch(alive: false)
-        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
-        XCTAssertEqual(try Data(contentsOf: snapshotURL), snapshotBytes)
-        XCTAssertEqual(try Data(contentsOf: blueprintURL), blueprintBytes)
-        try executor().verifyCommittedLayout()
-    }
-
-    func testAdoptedSnapshotAndBlueprintWritesSurviveConvergence() throws {
-        try checkAdoptedWritesWithMissingOptionalFolders(rollback: false)
-    }
-
-    func testRollbackPublishesWritableSnapshotAndBlueprintPaths() throws {
-        try checkAdoptedWritesWithMissingOptionalFolders(rollback: true)
-    }
-
-    func testPreviouslyCommittedDanglingAdoptionIsRepairedBeforeWrites() throws {
-        try checkAdoptedWritesWithMissingOptionalFolders(rollback: false, repairCommitted: true)
-    }
-
-    func testDirectConvergenceStampsMaterializedOptionalSources() throws {
-        try seedLegacy()
-        try FileManager.default.removeItem(at: layout.url(".config/c11h"))  // c11-2.0:legacy
-        try launch(alive: false)
-        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
-        for source in [".c11h-snapshots", ".config/c11h"] {  // c11-2.0:legacy
-            XCTAssertTrue(C11MigrationLayout.isRealDirectory(layout.url(source)), source)
-        }
-        XCTAssertEqual(try C11MigrationState.load(home: home)?.sourceStamp, try executor().sourceStamp())
-        try executor().verifyCommittedLayout()
-    }
-
-    private let legacyMail = "Library/Application Support/c11h/workspaces/W1/mailboxes/_outbox/a.msg"  // c11-2.0:legacy
-    private let migratedMail = "Library/Application Support/c11/workspaces/W1/mailboxes/_outbox/a.msg"
-
-    /// Reset only this test's disposable home. Never addresses an app or live process.
-    private func resetForReconciliation(adopted: Bool = true, keepOneX: Bool = true) throws {
-        try tearDownWithError()
-        try setUpWithError()
-        if keepOneX { try seedOneX() }
-        try seedLegacy()
-        if adopted { try launch(alive: true) }
-    }
-
-    private struct PreservedManifest: Equatable {
-        let source: [String: String]
-        let keptOneX: [String: String]
-    }
-
-    /// Collect the legacy roots and every kept 1.x tree independently, so aliases
-    /// or staging layout cannot change which originals are inspected.
-    private func preservedManifest() throws -> PreservedManifest {
-        let sourceRoots = layout.switchedFolders.map(\.source) + layout.bundleDataItems.map(\.source)
-        var source = try fileManifest(roots: sourceRoots).filter { path, _ in
-            // Adoption may add these destination-named aliases beside originals.
-            // Exclude only the exact alias paths, never matching nested user files.
-            if path == layout.switchedFolders[0].source + "/" + layout.destSnapshotName
-                || path == layout.switchedFolders[0].source + "/" + layout.destPanelAllocations { return false }
-            let runtime = layout.sourceHomeDirectory + "/runtime/"
-            let aliases = ["shutdown.", "relaunch."].flatMap { kind in
-                [".clean", ".dirty", ".json"].map { runtime + kind + layout.destBundleIdentifier + $0 }
-            }
-            return !aliases.contains(path)
-        }
-        if let values = store[layout.sourceBundleIdentifier] {
-            source["defaults:" + layout.sourceBundleIdentifier] = values.keys.sorted()
-                .map { "\($0)=\(values[$0]!)" }.joined(separator: ";")
-        }
-        let keptRoots = try FileManager.default.contentsOfDirectory(atPath: layout.appSupport.path)
-            .filter { $0.hasPrefix(layout.destSupportName + C11Migration.keptPrefix) }
-            .map { "Library/Application Support/" + $0 }
-        return PreservedManifest(source: source, keptOneX: try fileManifest(roots: keptRoots))
-    }
-
-    private func interrupt(at point: String, alive: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
-        var reached = false
-        XCTAssertThrowsError(try launch(alive: alive) { step in
-            guard step == point else { return }
-            reached = true
-            throw CocoaError(.fileWriteOutOfSpace)
-        }, point, file: file, line: line)
-        XCTAssertTrue(reached, "fault was not reached: \(point)", file: file, line: line)
-    }
-
-    private func assertReconciled(adopted: Bool, mail: String, context: String,
-                                  file: StaticString = #filePath, line: UInt = #line) throws {
-        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, adopted ? .adopted : .converged,
-                       context, file: file, line: line)
-        for folder in layout.switchedFolders {
-            let final = layout.url(folder.path)
-            if adopted {
-                XCTAssertEqual(C11MigrationLayout.linkTarget(final), folder.target,
-                               "\(context): \(folder.path)", file: file, line: line)
-            } else {
-                XCTAssertTrue(C11MigrationLayout.isRealDirectory(final),
-                              "\(context): \(folder.path)", file: file, line: line)
-                XCTAssertNil(C11MigrationLayout.linkTarget(final), context, file: file, line: line)
-            }
-        }
-        XCTAssertEqual(read(migratedMail), mail, context, file: file, line: line)
-    }
-
-    /// A rollback chosen on an earlier launch finishes before new liveness can
-    /// choose another direction. A later dead-world launch may then converge.
-    private func finishReconciliation(alive: Bool) throws {
-        for _ in 0..<3 {
-            try launch(alive: alive)
-            let phase = try C11MigrationState.load(home: home)?.phase
-            if phase == (alive ? .adopted : .converged) { return }
-        }
-        XCTFail("reconciliation did not reach its target")
-    }
-
-    private func checkForwardFaults(pathIndex: Int) throws {
-        for operation in ["park", "install"] {
-            for edge in ["before", "after"] {
-                let point = "forward.\(pathIndex).\(operation).\(edge)"
-                for alive in [false, true] {
-                    for changed in [false, true] {
-                        try resetForReconciliation()
-                        try interrupt(at: point, alive: false)
-                        if changed { try write(legacyMail, "source changed after \(point)") }
-                        let source = try preservedManifest()
-                        let expected = try XCTUnwrap(read(legacyMail))
-                        let context = "\(point), alive=\(alive), changed=\(changed)"
-                        try finishReconciliation(alive: alive)
-                        try assertReconciled(adopted: alive, mail: expected, context: context)
-                        XCTAssertEqual(try preservedManifest(), source, context)
-                        let settled = try manifest()
-                        try launch(alive: alive)
-                        XCTAssertEqual(try manifest(), settled, "\(context): repeated launch is inert")
-                    }
-                }
-            }
-        }
-    }
-
-    // Split by path so each narrowed invocation stays small and a failure names
-    // the directory whose crash boundary failed.
-    func testForwardFaultMatrixSupport() throws { try checkForwardFaults(pathIndex: 0) }
-    func testForwardFaultMatrixHome() throws { try checkForwardFaults(pathIndex: 1) }
-    func testForwardFaultMatrixSnapshots() throws { try checkForwardFaults(pathIndex: 2) }
-    func testForwardFaultMatrixConfig() throws { try checkForwardFaults(pathIndex: 3) }
-
-    private func checkEmptyStageCreation(pathIndex: Int) throws {
-        let point = "stage.\(pathIndex).created"
-        for alive in [false, true] {
-            for changed in [false, true] {
-                try resetForReconciliation()
-                try interrupt(at: point, alive: false)
-                let stage = URL(fileURLWithPath: layout.url(layout.switchedFolders[pathIndex].path).path + C11Migration.stagingSuffix)
-                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stage.path), [], point)
-                if changed { try write(legacyMail, "changed at empty stage") }
-                let source = try preservedManifest()
-                let expected = try XCTUnwrap(read(legacyMail))
-                let context = "\(point), alive=\(alive), changed=\(changed)"
-                try finishReconciliation(alive: alive)
-                try assertReconciled(adopted: alive, mail: expected, context: context)
-                XCTAssertEqual(try preservedManifest(), source, context)
-            }
-        }
-    }
-
-    func testEmptyStageCreationGapSupport() throws { try checkEmptyStageCreation(pathIndex: 0) }
-    func testEmptyStageCreationGapHome() throws { try checkEmptyStageCreation(pathIndex: 1) }
-    func testEmptyStageCreationGapSnapshots() throws { try checkEmptyStageCreation(pathIndex: 2) }
-    func testEmptyStageCreationGapConfig() throws { try checkEmptyStageCreation(pathIndex: 3) }
-
-    private func checkInterruptedStageDiscard(pathIndex: Int) throws {
-        for edge in ["entry.before", "entry.after", "marker.after"] {
-            let point = "discard.\(pathIndex).\(edge)"
-            for alive in [false, true] {
-                for changed in [false, true] {
-                    try resetForReconciliation()
-                    // Ensure the snapshots candidate also has payload to delete.
-                    try write(".c11h-snapshots/saved.json", "snapshot payload")  // c11-2.0:legacy
-                    try interrupt(at: "c_switch", alive: false)
-                    try interrupt(at: point, alive: true)
-                    let stage = URL(fileURLWithPath: layout.url(layout.switchedFolders[pathIndex].path).path + C11Migration.stagingSuffix)
-                    if edge == "marker.after" {
-                        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stage.path), [], point)
-                    } else {
-                        XCTAssertTrue(FileManager.default.fileExists(atPath: stage.appendingPathComponent(".c11-migration-stage.json").path),
-                                      "payload deletion retains ownership until the final entry is gone")
-                    }
-                    if changed { try write(legacyMail, "changed during discard") }
-                    let source = try preservedManifest()
-                    let expected = try XCTUnwrap(read(legacyMail))
-                    let context = "\(point), alive=\(alive), changed=\(changed)"
-                    try launch(alive: alive)
-                    try assertReconciled(adopted: true, mail: expected, context: context)
-                    XCTAssertEqual(try preservedManifest(), source, context)
-                    try finishReconciliation(alive: alive)
-                    try assertReconciled(adopted: alive, mail: expected, context: context)
-                    XCTAssertEqual(try preservedManifest(), source, context)
-                }
-            }
-        }
-    }
-
-    func testInterruptedStageDiscardSupport() throws { try checkInterruptedStageDiscard(pathIndex: 0) }
-    func testInterruptedStageDiscardHome() throws { try checkInterruptedStageDiscard(pathIndex: 1) }
-    func testInterruptedStageDiscardSnapshots() throws { try checkInterruptedStageDiscard(pathIndex: 2) }
-    func testInterruptedStageDiscardConfig() throws { try checkInterruptedStageDiscard(pathIndex: 3) }
-
-    func testLegacyNilStampCanResumeAfterDiscardingItsStageMarker() throws {
-        for pathIndex in layout.switchedFolders.indices {
-            for alive in [false, true] {
-                try resetForReconciliation()
-                try interrupt(at: "c_stage", alive: false)
-                for folder in layout.switchedFolders {
-                    let stage = URL(fileURLWithPath: layout.url(folder.path).path + C11Migration.stagingSuffix)
-                    try FileManager.default.removeItem(at: stage.appendingPathComponent(".c11-migration-stage.json"))
-                }
-                var state = try XCTUnwrap(try C11MigrationState.load(home: home))
-                state.target = nil
-                state.sourceStamp = nil
-                state.steps["c_stage"] = .running
-                try state.write(home: home)
-                let point = "discard.\(pathIndex).marker.after"
-                try interrupt(at: point, alive: true)
-                XCTAssertNil(try C11MigrationState.load(home: home)?.sourceStamp)
-                let source = try preservedManifest()
-                try launch(alive: alive)
-                try assertReconciled(adopted: true, mail: "mail", context: point)
-                try finishReconciliation(alive: alive)
-                try assertReconciled(adopted: alive, mail: "mail", context: point)
-                XCTAssertEqual(try preservedManifest(), source, point)
-            }
-        }
-    }
-
-    private func checkEveryOneXMoveInterruption(alive: Bool) throws {
-        for occurrence in 1...layout.oneXItems.count {
-            try resetForReconciliation(adopted: false)
-            for path in layout.oneXItems {
-                // Seed every movable family, including the standalone cookies file.
-                try write(path + (path.hasSuffix(".binarycookies") ? "" : "/one-x-fixture"), "old: " + path)
-            }
-            let originalOneX = try fileManifest(roots: layout.oneXItems)
-            let originalDefaults = try XCTUnwrap(store[layout.oneXBundleIdentifier]) as NSDictionary
-            let originalSource = try preservedManifest().source
-            var reached = 0
-            XCTAssertThrowsError(try launch(alive: false) { step in
-                guard step == "keep_1x_mid" else { return }
-                reached += 1
-                if reached == occurrence { throw CocoaError(.fileWriteOutOfSpace) }
-            })
-            XCTAssertEqual(reached, occurrence)
-            let keptName = try XCTUnwrap(try C11MigrationState.load(home: home)?.keptDirectory)
-            try finishReconciliation(alive: alive)
-            let context = "keep_1x_mid occurrence=\(occurrence), alive=\(alive)"
-            try assertReconciled(adopted: alive, mail: "mail", context: context)
-            XCTAssertEqual(try preservedManifest().source, originalSource, context)
-            XCTAssertEqual(try C11MigrationState.load(home: home)?.keptDirectory, keptName, context)
-            let kept = "Library/Application Support/" + keptName
-            let prefix = kept + "/home/"
-            let preservedOneX = try fileManifest(roots: [kept + "/home"])
-            let originalPaths = Dictionary(uniqueKeysWithValues: preservedOneX.map {
-                (String($0.key.dropFirst(prefix.count)), $0.value)
-            })
-            XCTAssertEqual(originalPaths, originalOneX, "\(context): every 1.x byte is kept once")
-            let exported = try XCTUnwrap(NSDictionary(contentsOf: layout.url(kept + "/defaults-" + layout.oneXBundleIdentifier + ".plist")))
-            XCTAssertEqual(exported, originalDefaults, context)
-            XCTAssertNotNil(read(kept + "/KEPT.md"), context)
-            let settled = try preservedManifest()
-            try launch(alive: alive)
-            XCTAssertEqual(try preservedManifest(), settled, context)
-        }
-    }
-
-    func testEveryOneXMoveInterruptionCanResumeDead() throws { try checkEveryOneXMoveInterruption(alive: false) }
-    func testEveryOneXMoveInterruptionCanReturnToAliveAdoption() throws { try checkEveryOneXMoveInterruption(alive: true) }
-
-    private func checkRollbackFaults(pathIndex: Int) throws {
-        for operation in ["park", "install"] {
-            for edge in ["before", "after"] {
-                let point = "rollback.\(pathIndex).\(operation).\(edge)"
-                for alive in [false, true] {
-                    for changed in [false, true] {
-                        try resetForReconciliation()
-                        try interrupt(at: "c_switch", alive: false)
-                        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converging)
-                        try interrupt(at: point, alive: true)
-                        if changed { try write(legacyMail, "source changed after \(point)") }
-                        let source = try preservedManifest()
-                        let expected = try XCTUnwrap(read(legacyMail))
-                        let context = "\(point), alive=\(alive), changed=\(changed)"
-                        // In particular, dead-on-retry cannot skip the interrupted
-                        // rollback and falsely publish its partially linked tree.
-                        try launch(alive: alive)
-                        try assertReconciled(adopted: true, mail: expected, context: context)
-                        XCTAssertEqual(try preservedManifest(), source, context)
-                        try finishReconciliation(alive: alive)
-                        try assertReconciled(adopted: alive, mail: expected, context: context)
-                        let settled = try manifest()
-                        try launch(alive: alive)
-                        XCTAssertEqual(try manifest(), settled, "\(context): repeated launch is inert")
-                    }
-                }
-            }
-        }
-    }
-
-    func testRollbackFaultMatrixSupport() throws { try checkRollbackFaults(pathIndex: 0) }
-    func testRollbackFaultMatrixHome() throws { try checkRollbackFaults(pathIndex: 1) }
-    func testRollbackFaultMatrixSnapshots() throws { try checkRollbackFaults(pathIndex: 2) }
-    func testRollbackFaultMatrixConfig() throws { try checkRollbackFaults(pathIndex: 3) }
-
-    /// Verification 2's exact failure: all four real directories were installed,
-    /// but the phase did not commit before the operator changed the legacy world.
-    func testEveryForwardStageRevalidatesChangedSourceIncludingAfterSwitch() throws {
-        for point in ["c_stage", "c_switch_mid", "c_switch"] {
-            for adopted in [false, true] {
-                try resetForReconciliation(adopted: adopted)
-                try interrupt(at: point, alive: false)
-                try write(legacyMail, "new mail after \(point)")
-                let source = try preservedManifest()
-                try finishReconciliation(alive: false)
-                try assertReconciled(adopted: false, mail: "new mail after \(point)",
-                                     context: "\(point), fromAdoption=\(adopted)")
-                XCTAssertEqual(try preservedManifest(), source)
-            }
-        }
-    }
-
-    func testChangedInputsAcrossEveryStagedSourceFamily() throws {
-        let carried: [(source: String, destination: String, before: String, after: String)] = [
-            ("Library/Application Support/c11h/session-com.stage11.c11.json", ownSnapshot,  // c11-2.0:legacy
-             #"{"version":1,"panels":[],"fixture":"before"}"#, #"{"version":1,"panels":[],"fixture":"after"}"#),
-            ("Library/Application Support/c11h/panel-allocations-com.stage11.c11.json",  // c11-2.0:legacy
-             "Library/Application Support/c11/panel-allocations-com.stage11.c11.json", "before", "after"),
-            (legacyMail, migratedMail, "before", "after"),
-            ("Library/Application Support/c11h/jev-key", "Library/Application Support/c11/jev-key", "before", "after"),  // c11-2.0:legacy
-            ("Library/Application Support/c11h/socket-control-password", "Library/Application Support/c11/socket-control-password", "before", "after"),  // c11-2.0:legacy
-            (".c11h/claude-hook-sessions.json", ".c11/claude-hook-sessions.json", "before", "after"),  // c11-2.0:legacy
-            (".c11h/runtime/shutdown.com.stage11.c11.clean", ".c11/runtime/shutdown.com.stage11.c11.clean", "before", "after"),  // c11-2.0:legacy
-            (".c11h-snapshots/saved.json", ".c11-snapshots/saved.json", "before", "after"),  // c11-2.0:legacy
-            (".config/c11h/agents/a.md", ".config/c11/agents/a.md", "before", "after"),  // c11-2.0:legacy
-            ("Library/Application Support/c11h/session-history/saved.json", "Library/Application Support/c11/session-history/saved.json", "before", "after"),  // c11-2.0:legacy
-        ]
-        for item in carried {
-            for point in ["c_stage", "c_switch"] {
-                try resetForReconciliation()
-                try write(item.source, item.before)
-                try interrupt(at: point, alive: false)
-                try write(item.source, item.after)
-                let source = try preservedManifest()
-                try finishReconciliation(alive: false)
-                XCTAssertEqual(read(item.destination), item.after, "\(point): \(item.source)")
-                XCTAssertEqual(try preservedManifest(), source)
-            }
-        }
-    }
-
-    func testRetryChoosesSnapshotWithShutdownWorldAndNewestAllocations() throws {
-        let sourceSnapshot = legacySnapshotPath
-        let adoptedSnapshot = "Library/Application Support/c11h/" + layout.destSnapshotName  // c11-2.0:legacy
-        let sourceAllocations = "Library/Application Support/c11h/" + layout.sourcePanelAllocations  // c11-2.0:legacy
-        let adoptedAllocations = "Library/Application Support/c11h/" + layout.destPanelAllocations  // c11-2.0:legacy
-        let destinationAllocations = "Library/Application Support/c11/" + layout.destPanelAllocations
-        func stampedWrite(_ path: String, _ text: String, _ offset: TimeInterval) throws {
-            try write(path, text)
-            try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(offset)],
-                                                   ofItemAtPath: layout.url(path).path)
-        }
-        for point in ["c_stage", "c_switch"] {
-            for legacySnapshotWins in [false, true] {
-                for legacyAllocationsWin in [false, true] {
-                    try resetForReconciliation()
-                    try stampedWrite(sourceSnapshot, #"{"version":1,"panels":[],"fixture":"legacy-before"}"#, -20)
-                    try stampedWrite(adoptedSnapshot, #"{"version":1,"panels":[],"fixture":"own-before"}"#, -10)
-                    try stampedWrite(".c11h/runtime/shutdown.com.stage11.c11h.clean", "legacy quit", -20)  // c11-2.0:legacy
-                    try stampedWrite(".c11h/runtime/shutdown.com.stage11.c11.clean", "own quit", -10)  // c11-2.0:legacy
-                    try stampedWrite(sourceAllocations, "legacy allocations before", -20)
-                    try stampedWrite(adoptedAllocations, "own allocations before", -10)
-                    try interrupt(at: point, alive: false)
-                    // Real timestamps, spaced apart deliberately: no assumption that
-                    // two rapid writes get different filesystem clock ticks.
-                    let chosenSnapshot = legacySnapshotWins ? sourceSnapshot : adoptedSnapshot
-                    let chosenAllocations = legacyAllocationsWin ? sourceAllocations : adoptedAllocations
-                    let expectedSnapshot = #"{"version":1,"panels":[],"fixture":"chosen-after"}"#
-                    try stampedWrite(chosenSnapshot, expectedSnapshot, 10)
-                    let latestBundle = legacySnapshotWins ? layout.sourceBundleIdentifier : layout.destBundleIdentifier
-                    try stampedWrite(".c11h/runtime/shutdown.\(latestBundle).clean", "newest quit", 10)  // c11-2.0:legacy
-                    try stampedWrite(chosenAllocations, "chosen allocations after", 20)
-                    let source = try preservedManifest()
-                    try finishReconciliation(alive: false)
-                    let context = "\(point), legacy snapshot=\(legacySnapshotWins), legacy allocations=\(legacyAllocationsWin)"
-                    XCTAssertEqual(read(ownSnapshot), expectedSnapshot, context)
-                    XCTAssertEqual(read(destinationAllocations), "chosen allocations after", context)
-                    XCTAssertEqual(try preservedManifest(), source)
-                }
-            }
-        }
-    }
-
-    func testRetryChoosesNewerRuntimeMarkersFromEitherApp() throws {
-        for point in ["c_stage", "c_switch"] {
-            for legacyWins in [false, true] {
-                try resetForReconciliation()
-                let legacy = ".c11h/runtime/shutdown.com.stage11.c11h.clean"  // c11-2.0:legacy
-                let adopted = ".c11h/runtime/shutdown.com.stage11.c11.clean"  // c11-2.0:legacy
-                try write(legacy, "legacy before")
-                try write(adopted, "own before")
-                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(-20)],
-                                                       ofItemAtPath: layout.url(legacy).path)
-                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(-10)],
-                                                       ofItemAtPath: layout.url(adopted).path)
-                try interrupt(at: point, alive: false)
-                let selected = legacyWins ? legacy : adopted
-                try write(selected, "newest quit")
-                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(10)],
-                                                       ofItemAtPath: layout.url(selected).path)
-                let source = try preservedManifest()
-                try finishReconciliation(alive: false)
-                XCTAssertEqual(read(".c11/runtime/shutdown.com.stage11.c11.clean"), "newest quit", point)
-                XCTAssertEqual(try preservedManifest(), source)
-            }
-        }
-    }
-
-    private func checkSnapshotAndShutdownSetStayTogether(legacyLatest: Bool) throws {
-        for point in ["c_stage", "c_switch"] {
-            for dirty in [false, true] {
-                try resetForReconciliation()
-                let runtime = layout.url(".c11h/runtime")  // c11-2.0:legacy
-                let selected = legacyLatest ? layout.sourceBundleIdentifier : layout.destBundleIdentifier
-                let other = legacyLatest ? layout.destBundleIdentifier : layout.sourceBundleIdentifier
-                let selectedSnapshot = "Library/Application Support/c11h/session-\(selected).json"  // c11-2.0:legacy
-                let otherSnapshot = "Library/Application Support/c11h/session-\(other).json"  // c11-2.0:legacy
-                let expected = #"{"version":1,"panels":[],"fixture":"selected shutdown world"}"#
-                try write(selectedSnapshot, expected)
-                try write(otherSnapshot, #"{"version":1,"panels":[],"fixture":"other world"}"#)
-                for (bundle, offset) in [(other, -20.0), (selected, -10.0)] {
-                    XCTAssertTrue(ShutdownSentinel.promoteToClean(bundleId: bundle, at: clock.addingTimeInterval(offset), directory: runtime))
-                    try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(offset)],
-                        ofItemAtPath: try XCTUnwrap(ShutdownSentinel.cleanURL(bundleId: bundle, directory: runtime)).path)
-                }
-                try write(".c11h/runtime/relaunch.\(selected).json", "selected relaunch")  // c11-2.0:legacy
-                try write(".c11h/runtime/relaunch.\(other).json", "other relaunch")  // c11-2.0:legacy
-                try interrupt(at: point, alive: false)
-                let latest = clock.addingTimeInterval(10)
-                if dirty {
-                    XCTAssertTrue(ShutdownSentinel.writeDirty(bundleId: selected, at: latest, directory: runtime))
-                } else {
-                    XCTAssertTrue(ShutdownSentinel.writeDirty(bundleId: other, at: clock, directory: runtime))
-                    try FileManager.default.setAttributes([.modificationDate: clock],
-                        ofItemAtPath: try XCTUnwrap(ShutdownSentinel.dirtyURL(bundleId: other, directory: runtime)).path)
-                    XCTAssertTrue(ShutdownSentinel.promoteToClean(bundleId: selected, at: latest, directory: runtime))
-                }
-                let latestMarker = dirty
-                    ? ShutdownSentinel.dirtyURL(bundleId: selected, directory: runtime)
-                    : ShutdownSentinel.cleanURL(bundleId: selected, directory: runtime)
-                try FileManager.default.setAttributes([.modificationDate: latest], ofItemAtPath: try XCTUnwrap(latestMarker).path)
-                // A competing snapshot's mtime cannot pair its world with this
-                // app's shutdown semantics. The selected sentinel owns both.
-                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(30)], ofItemAtPath: layout.url(otherSnapshot).path)
-                let source = try preservedManifest()
-                try finishReconciliation(alive: false)
-                let destinationRuntime = layout.url(".c11/runtime")
-                let prior = ShutdownSentinel.readPriorShutdown(bundleId: layout.destBundleIdentifier, directory: destinationRuntime)
-                XCTAssertEqual(prior, dirty ? .dirty(launchedAt: latest) : .clean(at: latest), point)
-                XCTAssertEqual(ShutdownSentinel.resolveRecoveryMode(explicitNoResume: false, priorShutdown: prior), dirty ? .dirty : .clean)
-                XCTAssertEqual(read(ownSnapshot), expected, "snapshot and shutdown set must describe the same app")
-                XCTAssertEqual(read(".c11/runtime/relaunch.\(layout.destBundleIdentifier).json"), "selected relaunch")
-                let absent = dirty
-                    ? ShutdownSentinel.cleanURL(bundleId: layout.destBundleIdentifier, directory: destinationRuntime)
-                    : ShutdownSentinel.dirtyURL(bundleId: layout.destBundleIdentifier, directory: destinationRuntime)
-                XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(absent).path), "the other app's opposite marker is never mixed in")
-                XCTAssertEqual(try preservedManifest(), source)
-            }
-        }
-    }
-
-    func testOwnShutdownSetNeverMixesWithLegacyMarkers() throws {
-        try checkSnapshotAndShutdownSetStayTogether(legacyLatest: false)
-    }
-
-    func testLegacyShutdownSetNeverMixesWithOwnMarkers() throws {
-        try checkSnapshotAndShutdownSetStayTogether(legacyLatest: true)
-    }
-
-    func testSourceAdditionsAndDeletionsInvalidateTheSwitchedCopy() throws {
-        for folderIndex in layout.switchedFolders.indices {
-            try resetForReconciliation()
-            let folder = layout.switchedFolders[folderIndex]
-            // Support's carried entries are explicit; the other three trees carry
-            // their own documented files. Keep the fixture inside that contract.
-            let suffix = ["workspaces/W1/delete.msg", "claude-hook-sessions.json", "delete.json", "agents/delete.md"][folderIndex]
-            let source = folder.source + "/" + suffix
-            let destination = folder.path + "/" + suffix
-            try write(source, "removed after switch")
-            try interrupt(at: "c_switch", alive: false)
-            try FileManager.default.removeItem(at: layout.url(source))
-            let kept = try preservedManifest()
-            try finishReconciliation(alive: false)
-            XCTAssertNil(read(destination), "deleted source must not survive: \(source)")
-            XCTAssertEqual(try preservedManifest(), kept)
-        }
-        // A source tree absent while staging can appear after the complete switch.
-        try resetForReconciliation()
-        try interrupt(at: "c_switch", alive: false)
-        try write(".c11h-snapshots/new.json", "created after switch")  // c11-2.0:legacy
-        try finishReconciliation(alive: false)
-        XCTAssertEqual(read(".c11-snapshots/new.json"), "created after switch")
-    }
-
-    func testDirectRetryRefreshesDefaultsAndBrowserData() throws {
-        try resetForReconciliation(adopted: false)
-        try interrupt(at: "c_switch", alive: false)
-        store["com.stage11.c11h"]?["theme.active.light"] = "legacy changed after switch"  // c11-2.0:legacy
-        try write("Library/WebKit/com.stage11.c11h/WebsiteDataStore/x/blob", "new cookies")  // c11-2.0:legacy
-        let source = try preservedManifest()
-        try finishReconciliation(alive: false)
-        XCTAssertEqual(store["com.stage11.c11"]?["theme.active.light"] as? String, "legacy changed after switch")
-        XCTAssertEqual(read("Library/WebKit/com.stage11.c11/WebsiteDataStore/x/blob"), "new cookies")
-        XCTAssertEqual(try preservedManifest(), source)
-    }
-
-    private enum ObservedCase: CaseIterable {
-        case linkAndStage, missingWithAside, missingWithStage, realWithAside, realWithoutAside
-        case linkWithoutStage, missingWithoutStage
-    }
-
-    private func arrangeObservedCase(_ observed: ObservedCase, pathIndex: Int) throws {
-        let folder = layout.switchedFolders[pathIndex]
-        let final = layout.url(folder.path)
-        let stage = URL(fileURLWithPath: final.path + C11Migration.stagingSuffix)
-        let aside = URL(fileURLWithPath: final.path + C11Migration.asideSuffix)
-        let fm = FileManager.default
-        switch observed {
-        case .linkAndStage: break
-        case .missingWithAside:
-            try fm.moveItem(at: final, to: aside)
-        case .missingWithStage:
-            try fm.removeItem(at: final)
-        case .realWithAside:
-            try fm.moveItem(at: final, to: aside)
-            try fm.moveItem(at: stage, to: final)
-        case .realWithoutAside:
-            try fm.removeItem(at: final)
-            try fm.moveItem(at: stage, to: final)
-        case .linkWithoutStage:
-            try fm.removeItem(at: stage)
-        case .missingWithoutStage:
-            try fm.removeItem(at: final)
-            try fm.removeItem(at: stage)
-        }
-    }
-
-    private func checkObservedLayoutMatrix(pathIndex: Int) throws {
-        for observed in ObservedCase.allCases {
-            for alive in [false, true] {
-                try resetForReconciliation()
-                try interrupt(at: "c_stage", alive: false)
-                try arrangeObservedCase(observed, pathIndex: pathIndex)
-                // The old executor trusts these flags even when the disk says
-                // otherwise. Keep the lying journal as an explicit regression input.
-                var state = try XCTUnwrap(try C11MigrationState.load(home: home))
-                state.steps["c_stage"] = .done
-                state.steps["c_switch"] = .done
-                try state.write(home: home)
-                let source = try preservedManifest()
-                try finishReconciliation(alive: alive)
-                try assertReconciled(adopted: alive, mail: "mail",
-                                     context: "\(observed), path=\(pathIndex), alive=\(alive)")
-                XCTAssertEqual(try preservedManifest(), source)
-            }
-        }
-    }
-
-    func testObservedLayoutMatrixSupport() throws { try checkObservedLayoutMatrix(pathIndex: 0) }
-    func testObservedLayoutMatrixHome() throws { try checkObservedLayoutMatrix(pathIndex: 1) }
-    func testObservedLayoutMatrixSnapshots() throws { try checkObservedLayoutMatrix(pathIndex: 2) }
-    func testObservedLayoutMatrixConfig() throws { try checkObservedLayoutMatrix(pathIndex: 3) }
-
-    func testUnownedFinalObjectsArePreservedForEitherTarget() throws {
-        for pathIndex in layout.switchedFolders.indices {
-            for alive in [false, true] {
-                for kind in ["file", "directory", "wrong-link"] {
-                    try resetForReconciliation()
-                    try interrupt(at: "c_stage", alive: false)
-                    let final = layout.url(layout.switchedFolders[pathIndex].path)
-                    try FileManager.default.removeItem(at: final)
-                    switch kind {
-                    case "file": try Data("unowned file".utf8).write(to: final)
-                    case "directory":
-                        try FileManager.default.createDirectory(at: final, withIntermediateDirectories: true)
-                        try Data("unowned contents".utf8).write(to: final.appendingPathComponent("operator-data"))
-                    default:
-                        try FileManager.default.createSymbolicLink(atPath: final.path, withDestinationPath: "unowned-target")
-                    }
-                    let source = try preservedManifest()
-                    let before = try manifest()
-                    XCTAssertThrowsError(try launch(alive: alive), "\(pathIndex), \(kind), alive=\(alive)")
-                    let after = try manifest()
-                    let prefix = layout.switchedFolders[pathIndex].path
-                    XCTAssertEqual(after.filter { $0.key == prefix || $0.key.hasPrefix(prefix + "/") },
-                                   before.filter { $0.key == prefix || $0.key.hasPrefix(prefix + "/") })
-                    XCTAssertEqual(try preservedManifest(), source)
-                    XCTAssertNotEqual(try C11MigrationState.load(home: home)?.phase, .converged)
-                }
-            }
-        }
-    }
-
-    func testLegacyDoneJournalRecoversPostSwitchAndHalfRollbackFromDisk() throws {
-        for halfRollback in [false, true] {
-            for alive in [false, true] {
-                for changed in [false, true] {
-                    try resetForReconciliation()
-                    try interrupt(at: "c_switch", alive: false)
-                    if halfRollback {
-                        for index in [0, 1] {
-                            let final = layout.url(layout.switchedFolders[index].path)
-                            let stage = URL(fileURLWithPath: final.path + C11Migration.stagingSuffix)
-                            let aside = URL(fileURLWithPath: final.path + C11Migration.asideSuffix)
-                            try FileManager.default.moveItem(at: final, to: stage)
-                            if index == 0 { try FileManager.default.moveItem(at: aside, to: final) }
-                            else { try FileManager.default.removeItem(at: aside) }
-                        }
-                    }
-                    // Construct the actual old representation: no intent target or
-                    // carried directory provenance, but an allegedly done switch.
-                    for folder in layout.switchedFolders {
-                        for candidate in [layout.url(folder.path), URL(fileURLWithPath: layout.url(folder.path).path + C11Migration.stagingSuffix)] {
-                            guard C11MigrationLayout.isRealDirectory(candidate) else { continue }
-                            try FileManager.default.removeItem(at: candidate.appendingPathComponent(".c11-migration-stage.json"))
-                        }
-                    }
-                    var state = try XCTUnwrap(try C11MigrationState.load(home: home))
-                    state.target = nil
-                    state.steps["c_stage"] = .done
-                    state.steps["c_switch"] = .done
-                    try state.write(home: home)
-                    if changed { try write(legacyMail, "changed after old executor stopped") }
-                    let source = try preservedManifest()
-                    let expected = try XCTUnwrap(read(legacyMail))
-                    try finishReconciliation(alive: alive)
-                    try assertReconciled(adopted: alive, mail: expected,
-                                         context: "legacy halfRollback=\(halfRollback), alive=\(alive), changed=\(changed)")
-                    XCTAssertEqual(try preservedManifest(), source)
-                }
-            }
-        }
-    }
-
-    func testInterruptedIntentAndCleanupReconcileBeforePublishing() throws {
-        // The before/after move cases above cover individual paths. These cover
-        // the intent that precedes them, global cleanup and phase publication.
-        let points = ["stage.intent", "c_stage", "c_defaults", "c_switch", "converged.commit.before"]
-            + (0..<4).flatMap { ["cleanup.\($0).before", "cleanup.\($0).after"] }
-        for point in points {
-            for alive in [false, true] {
-                try resetForReconciliation()
-                try interrupt(at: point, alive: false)
-                try write(legacyMail, "updated after \(point)")
-                let source = try preservedManifest()
-                try finishReconciliation(alive: alive)
-                try assertReconciled(adopted: alive, mail: "updated after \(point)", context: point)
-                XCTAssertEqual(try preservedManifest(), source)
-            }
-        }
-        for point in ["rollback.intent", "adopted.commit.before", "adopted.commit.after"] {
-            for alive in [false, true] {
-                try resetForReconciliation()
-                try interrupt(at: "c_switch", alive: false)
-                try interrupt(at: point, alive: true)
-                try write(legacyMail, "updated during rollback")
-                let source = try preservedManifest()
-                try finishReconciliation(alive: alive)
-                try assertReconciled(adopted: alive, mail: "updated during rollback", context: point)
-                XCTAssertEqual(try preservedManifest(), source)
-            }
-        }
-    }
-
-    func testCommittedConvergenceKeepsItsOwnNewerWorld() throws {
-        try resetForReconciliation()
-        try launch(alive: false)
-        try write(migratedMail, "c11 authoritative mail")
-        try write(legacyMail, "legacy changed after commit")
-        let before = try manifest()
-        for alive in [false, true] {
-            try launch(alive: alive)
-            try assertReconciled(adopted: false, mail: "c11 authoritative mail", context: "already committed")
-            XCTAssertEqual(try manifest(), before)
-        }
-    }
-
-    func testPostCommitInterruptionNeverReimportsTheLegacyWorld() throws {
-        for adopted in [false, true] {
-            try resetForReconciliation(adopted: adopted)
-            try interrupt(at: "converged.commit.after", alive: false)
-            XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
-            try write(legacyMail, "legacy changed after the commit")
-            try launch(alive: true)
-            try assertReconciled(adopted: false, mail: "mail", context: "post-commit interruption")
-            XCTAssertEqual(store["com.stage11.c11"]?[C11MigrationExecutor.originKey] as? String, "both",
-                           "the commit boundary must not lose the first-run origin")
-        }
-    }
-
-    func testCommittedPhaseNeverAcceptsAMissingDirectory() throws {
-        for pathIndex in layout.switchedFolders.indices {
-            try resetForReconciliation()
-            try launch(alive: false)
-            let final = layout.url(layout.switchedFolders[pathIndex].path)
-            // Retain the contents elsewhere: an external move must not be mistaken
-            // for a complete migration merely because the record says converged.
-            let retained = URL(fileURLWithPath: final.path + ".test-retained")
-            try FileManager.default.moveItem(at: final, to: retained)
-            XCTAssertThrowsError(try launch(alive: false), "missing \(pathIndex) must fail closed")
-            XCTAssertFalse(FileManager.default.fileExists(atPath: final.path))
-            XCTAssertTrue(C11MigrationLayout.isRealDirectory(retained))
-        }
-    }
-
     // MARK: Names and keys
 
     func testNamesAndKeysFollowTheDestination() {
@@ -1107,21 +695,6 @@ final class C11MigrationTests: XCTestCase {
         XCTAssertEqual(C11MigrationExecutor.rehomeSessionName("c11h-s3", from: "c11h", to: tagged), "c11-c20-mig-s3")  // c11-2.0:legacy
         XCTAssertEqual(C11MigrationExecutor.rehomeSessions(#"{"hcSession":"c11h-s3"}"#, from: "c11h", to: tagged).0,  // c11-2.0:legacy
                        #"{"hcSession":"c11-c20-mig-s3"}"#)
-    }
-
-    // MARK: hc
-
-    private func helperFixture(_ bundle: URL, bytes: String) throws -> String {
-        let helper = HCCoreBinary.helperURL(bundle: bundle)
-        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(bytes.utf8).write(to: helper)
-        let sha = SHA256.hash(data: Data(bytes.utf8)).map { String(format: "%02x", $0) }.joined()
-        let manifest = HCCoreBinary.Manifest(version: "0.1.16", protocolGeneration: 1,
-                                             sourceSHA256: String(repeating: "a", count: 64), executableSHA256: sha)
-        let url = HCCoreBinary.manifestURL(bundle: bundle)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(manifest).write(to: url)
-        return sha
     }
 
     func testAdoptedNamespaceNamesLegacySessionsAndAcceptsRetainedHelpers() throws {
@@ -1577,5 +1150,441 @@ final class C11MigrationTests: XCTestCase {
         try launch(alive: false)
         XCTAssertEqual(try manifest(), before, "a stop changes nothing")
         XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converging)
+    }
+}
+
+/// A crash at every step. Four classes rather than one, because a parallel run never splits a class.
+final class C11MigrationFaultTests: C11MigrationTestCase {
+    func testACrashAtEveryStepResumesToTheCleanResult() throws {
+        let points: [Scenario: [String]] = [
+            .adoptBoth: ["keep_1x", "keep_1x_mid", "defaults", "adopt_files", "adopt_links"],
+            .directConverge: ["keep_1x", "keep_1x_mid", "c_stage", "c_defaults", "c_switch_mid", "c_switch"],
+            .convergeFromAdoption: ["c_stage", "c_defaults", "c_switch_mid", "c_switch"],
+        ]
+        for scenario in Scenario.allCases {
+            try tearDownWithError(); try setUpWithError()
+            try seed(scenario)
+            try finish(scenario)
+            let clean = try manifest()
+            for point in points[scenario]! {
+                try tearDownWithError(); try setUpWithError()
+                try seed(scenario)
+                var fired = false
+                try finish(scenario) { step in
+                    guard step == point, !fired else { return }
+                    fired = true
+                    throw C11MigrationExecutor.Failure.injected(step)
+                }
+                XCTAssertTrue(fired, "\(scenario): fault point \(point) was never reached")
+                let after = try manifest()
+                let differing = Set(after.keys).symmetricDifference(clean.keys).sorted()
+                    + clean.keys.filter { after[$0] != nil && after[$0] != clean[$0] }.sorted()
+                XCTAssertTrue(differing.isEmpty, "\(scenario): a crash at \(point) must resume to the clean result; differs at \(differing.prefix(6))")
+                let kept = try FileManager.default.contentsOfDirectory(atPath: layout.appSupport.path)
+                    .filter { $0.contains(C11Migration.keptPrefix) }.count
+                XCTAssertEqual(kept, scenario == .convergeFromAdoption ? 0 : 1, "\(scenario) at \(point): one kept folder")
+            }
+        }
+    }
+
+    // Split by path so each narrowed invocation stays small and a failure names
+    // the directory whose crash boundary failed.
+    func testForwardFaultMatrixSupport() throws { try checkForwardFaults(pathIndex: 0) }
+
+    func testForwardFaultMatrixHome() throws { try checkForwardFaults(pathIndex: 1) }
+    func testForwardFaultMatrixSnapshots() throws { try checkForwardFaults(pathIndex: 2) }
+    func testForwardFaultMatrixConfig() throws { try checkForwardFaults(pathIndex: 3) }
+    func testEmptyStageCreationGapSupport() throws { try checkEmptyStageCreation(pathIndex: 0) }
+    func testEmptyStageCreationGapHome() throws { try checkEmptyStageCreation(pathIndex: 1) }
+    func testEmptyStageCreationGapSnapshots() throws { try checkEmptyStageCreation(pathIndex: 2) }
+    func testEmptyStageCreationGapConfig() throws { try checkEmptyStageCreation(pathIndex: 3) }
+    func testRollbackFaultMatrixSupport() throws { try checkRollbackFaults(pathIndex: 0) }
+    func testRollbackFaultMatrixHome() throws { try checkRollbackFaults(pathIndex: 1) }
+    func testRollbackFaultMatrixSnapshots() throws { try checkRollbackFaults(pathIndex: 2) }
+    func testRollbackFaultMatrixConfig() throws { try checkRollbackFaults(pathIndex: 3) }
+}
+
+/// Interruptions and observed layouts, reconciled from disk.
+final class C11MigrationInterruptionTests: C11MigrationTestCase {
+    func testInterruptedStageDiscardSupport() throws { try checkInterruptedStageDiscard(pathIndex: 0) }
+    func testInterruptedStageDiscardHome() throws { try checkInterruptedStageDiscard(pathIndex: 1) }
+    func testInterruptedStageDiscardSnapshots() throws { try checkInterruptedStageDiscard(pathIndex: 2) }
+    func testInterruptedStageDiscardConfig() throws { try checkInterruptedStageDiscard(pathIndex: 3) }
+    func testEveryOneXMoveInterruptionCanResumeDead() throws { try checkEveryOneXMoveInterruption(alive: false) }
+    func testEveryOneXMoveInterruptionCanReturnToAliveAdoption() throws { try checkEveryOneXMoveInterruption(alive: true) }
+    func testObservedLayoutMatrixSupport() throws { try checkObservedLayoutMatrix(pathIndex: 0) }
+    func testObservedLayoutMatrixHome() throws { try checkObservedLayoutMatrix(pathIndex: 1) }
+    func testObservedLayoutMatrixSnapshots() throws { try checkObservedLayoutMatrix(pathIndex: 2) }
+    func testObservedLayoutMatrixConfig() throws { try checkObservedLayoutMatrix(pathIndex: 3) }
+
+    func testUnownedFinalObjectsArePreservedForEitherTarget() throws {
+        for pathIndex in layout.switchedFolders.indices {
+            for alive in [false, true] {
+                for kind in ["file", "directory", "wrong-link"] {
+                    try resetForReconciliation()
+                    try interrupt(at: "c_stage", alive: false)
+                    let final = layout.url(layout.switchedFolders[pathIndex].path)
+                    try FileManager.default.removeItem(at: final)
+                    switch kind {
+                    case "file": try Data("unowned file".utf8).write(to: final)
+                    case "directory":
+                        try FileManager.default.createDirectory(at: final, withIntermediateDirectories: true)
+                        try Data("unowned contents".utf8).write(to: final.appendingPathComponent("operator-data"))
+                    default:
+                        try FileManager.default.createSymbolicLink(atPath: final.path, withDestinationPath: "unowned-target")
+                    }
+                    let source = try preservedManifest()
+                    let before = try manifest()
+                    XCTAssertThrowsError(try launch(alive: alive), "\(pathIndex), \(kind), alive=\(alive)")
+                    let after = try manifest()
+                    let prefix = layout.switchedFolders[pathIndex].path
+                    XCTAssertEqual(after.filter { $0.key == prefix || $0.key.hasPrefix(prefix + "/") },
+                                   before.filter { $0.key == prefix || $0.key.hasPrefix(prefix + "/") })
+                    XCTAssertEqual(try preservedManifest(), source)
+                    XCTAssertNotEqual(try C11MigrationState.load(home: home)?.phase, .converged)
+                }
+            }
+        }
+    }
+
+    func testLegacyDoneJournalRecoversPostSwitchAndHalfRollbackFromDisk() throws {
+        for halfRollback in [false, true] {
+            for alive in [false, true] {
+                for changed in [false, true] {
+                    try resetForReconciliation()
+                    try interrupt(at: "c_switch", alive: false)
+                    if halfRollback {
+                        for index in [0, 1] {
+                            let final = layout.url(layout.switchedFolders[index].path)
+                            let stage = URL(fileURLWithPath: final.path + C11Migration.stagingSuffix)
+                            let aside = URL(fileURLWithPath: final.path + C11Migration.asideSuffix)
+                            try FileManager.default.moveItem(at: final, to: stage)
+                            if index == 0 { try FileManager.default.moveItem(at: aside, to: final) }
+                            else { try FileManager.default.removeItem(at: aside) }
+                        }
+                    }
+                    // Construct the actual old representation: no intent target or
+                    // carried directory provenance, but an allegedly done switch.
+                    for folder in layout.switchedFolders {
+                        for candidate in [layout.url(folder.path), URL(fileURLWithPath: layout.url(folder.path).path + C11Migration.stagingSuffix)] {
+                            guard C11MigrationLayout.isRealDirectory(candidate) else { continue }
+                            try FileManager.default.removeItem(at: candidate.appendingPathComponent(".c11-migration-stage.json"))
+                        }
+                    }
+                    var state = try XCTUnwrap(try C11MigrationState.load(home: home))
+                    state.target = nil
+                    state.steps["c_stage"] = .done
+                    state.steps["c_switch"] = .done
+                    try state.write(home: home)
+                    if changed { try write(legacyMail, "changed after old executor stopped") }
+                    let source = try preservedManifest()
+                    let expected = try XCTUnwrap(read(legacyMail))
+                    try finishReconciliation(alive: alive)
+                    try assertReconciled(adopted: alive, mail: expected,
+                                         context: "legacy halfRollback=\(halfRollback), alive=\(alive), changed=\(changed)")
+                    XCTAssertEqual(try preservedManifest(), source)
+                }
+            }
+        }
+    }
+
+    func testInterruptedIntentAndCleanupReconcileBeforePublishing() throws {
+        // The before/after move cases above cover individual paths. These cover
+        // the intent that precedes them, global cleanup and phase publication.
+        let points = ["stage.intent", "c_stage", "c_defaults", "c_switch", "converged.commit.before"]
+            + (0..<4).flatMap { ["cleanup.\($0).before", "cleanup.\($0).after"] }
+        for point in points {
+            for alive in [false, true] {
+                try resetForReconciliation()
+                try interrupt(at: point, alive: false)
+                try write(legacyMail, "updated after \(point)")
+                let source = try preservedManifest()
+                try finishReconciliation(alive: alive)
+                try assertReconciled(adopted: alive, mail: "updated after \(point)", context: point)
+                XCTAssertEqual(try preservedManifest(), source)
+            }
+        }
+        for point in ["rollback.intent", "adopted.commit.before", "adopted.commit.after"] {
+            for alive in [false, true] {
+                try resetForReconciliation()
+                try interrupt(at: "c_switch", alive: false)
+                try interrupt(at: point, alive: true)
+                try write(legacyMail, "updated during rollback")
+                let source = try preservedManifest()
+                try finishReconciliation(alive: alive)
+                try assertReconciled(adopted: alive, mail: "updated during rollback", context: point)
+                XCTAssertEqual(try preservedManifest(), source)
+            }
+        }
+    }
+
+    func testCommittedConvergenceKeepsItsOwnNewerWorld() throws {
+        try resetForReconciliation()
+        try launch(alive: false)
+        try write(migratedMail, "c11 authoritative mail")
+        try write(legacyMail, "legacy changed after commit")
+        let before = try manifest()
+        for alive in [false, true] {
+            try launch(alive: alive)
+            try assertReconciled(adopted: false, mail: "c11 authoritative mail", context: "already committed")
+            XCTAssertEqual(try manifest(), before)
+        }
+    }
+
+    func testPostCommitInterruptionNeverReimportsTheLegacyWorld() throws {
+        for adopted in [false, true] {
+            try resetForReconciliation(adopted: adopted)
+            try interrupt(at: "converged.commit.after", alive: false)
+            XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
+            try write(legacyMail, "legacy changed after the commit")
+            try launch(alive: true)
+            try assertReconciled(adopted: false, mail: "mail", context: "post-commit interruption")
+            XCTAssertEqual(store["com.stage11.c11"]?[C11MigrationExecutor.originKey] as? String, "both",
+                           "the commit boundary must not lose the first-run origin")
+        }
+    }
+
+    func testCommittedPhaseNeverAcceptsAMissingDirectory() throws {
+        for pathIndex in layout.switchedFolders.indices {
+            try resetForReconciliation()
+            try launch(alive: false)
+            let final = layout.url(layout.switchedFolders[pathIndex].path)
+            // Retain the contents elsewhere: an external move must not be mistaken
+            // for a complete migration merely because the record says converged.
+            let retained = URL(fileURLWithPath: final.path + ".test-retained")
+            try FileManager.default.moveItem(at: final, to: retained)
+            XCTAssertThrowsError(try launch(alive: false), "missing \(pathIndex) must fail closed")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: final.path))
+            XCTAssertTrue(C11MigrationLayout.isRealDirectory(retained))
+        }
+    }
+}
+
+/// Retries after the sources changed, and which world a retry chooses.
+final class C11MigrationRetryTests: C11MigrationTestCase {
+    func testDirectConvergeCarriesNamesKeysAndCredentials() throws {
+        try seedLegacy()
+        try launch(alive: false)
+        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
+        let own = try XCTUnwrap(read(ownSnapshot))
+        XCTAssertEqual(own.components(separatedBy: "hcSession").count - 1, 1, "only the tagged session's panel keeps one")
+        XCTAssertTrue(own.contains(#""hcSession":"c11h-staging-x""#), "a tagged session is not 2.0's to settle")  // c11-2.0:legacy
+        XCTAssertTrue(try XCTUnwrap(read(legacySnapshotPath)).contains(#""c11h-s3""#))  // c11-2.0:legacy
+        XCTAssertEqual(read("Library/Application Support/c11/jev-key"), "jev")
+        XCTAssertEqual(read("Library/Application Support/c11/socket-control-password"), "pw")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Application Support/c11/HC/c11h-s3").path))  // c11-2.0:legacy
+        XCTAssertEqual(read(".c11/runtime/shutdown.com.stage11.c11.clean"), "c11h quit")  // c11-2.0:legacy
+        XCTAssertEqual(store["com.stage11.c11"]?["c11.appInstallID"] as? String, installID)
+        XCTAssertEqual(store["com.stage11.c11"]?[C11MigrationExecutor.originKey] as? String, "c11h")  // c11-2.0:legacy
+        XCTAssertEqual(try plan(alive: false), .alreadyDone)
+    }
+
+    func testAdoptedSnapshotAndBlueprintWritesSurviveConvergence() throws {
+        try checkAdoptedWritesWithMissingOptionalFolders(rollback: false)
+    }
+
+    func testRollbackPublishesWritableSnapshotAndBlueprintPaths() throws {
+        try checkAdoptedWritesWithMissingOptionalFolders(rollback: true)
+    }
+
+    func testPreviouslyCommittedDanglingAdoptionIsRepairedBeforeWrites() throws {
+        try checkAdoptedWritesWithMissingOptionalFolders(rollback: false, repairCommitted: true)
+    }
+
+    func testDirectConvergenceStampsMaterializedOptionalSources() throws {
+        try seedLegacy()
+        try FileManager.default.removeItem(at: layout.url(".config/c11h"))  // c11-2.0:legacy
+        try launch(alive: false)
+        XCTAssertEqual(try C11MigrationState.load(home: home)?.phase, .converged)
+        for source in [".c11h-snapshots", ".config/c11h"] {  // c11-2.0:legacy
+            XCTAssertTrue(C11MigrationLayout.isRealDirectory(layout.url(source)), source)
+        }
+        XCTAssertEqual(try C11MigrationState.load(home: home)?.sourceStamp, try executor().sourceStamp())
+        try executor().verifyCommittedLayout()
+    }
+
+    func testLegacyNilStampCanResumeAfterDiscardingItsStageMarker() throws {
+        for pathIndex in layout.switchedFolders.indices {
+            for alive in [false, true] {
+                try resetForReconciliation()
+                try interrupt(at: "c_stage", alive: false)
+                for folder in layout.switchedFolders {
+                    let stage = URL(fileURLWithPath: layout.url(folder.path).path + C11Migration.stagingSuffix)
+                    try FileManager.default.removeItem(at: stage.appendingPathComponent(".c11-migration-stage.json"))
+                }
+                var state = try XCTUnwrap(try C11MigrationState.load(home: home))
+                state.target = nil
+                state.sourceStamp = nil
+                state.steps["c_stage"] = .running
+                try state.write(home: home)
+                let point = "discard.\(pathIndex).marker.after"
+                try interrupt(at: point, alive: true)
+                XCTAssertNil(try C11MigrationState.load(home: home)?.sourceStamp)
+                let source = try preservedManifest()
+                try launch(alive: alive)
+                try assertReconciled(adopted: true, mail: "mail", context: point)
+                try finishReconciliation(alive: alive)
+                try assertReconciled(adopted: alive, mail: "mail", context: point)
+                XCTAssertEqual(try preservedManifest(), source, point)
+            }
+        }
+    }
+
+    /// Verification 2's exact failure: all four real directories were installed,
+    /// but the phase did not commit before the operator changed the legacy world.
+    func testEveryForwardStageRevalidatesChangedSourceIncludingAfterSwitch() throws {
+        for point in ["c_stage", "c_switch_mid", "c_switch"] {
+            for adopted in [false, true] {
+                try resetForReconciliation(adopted: adopted)
+                try interrupt(at: point, alive: false)
+                try write(legacyMail, "new mail after \(point)")
+                let source = try preservedManifest()
+                try finishReconciliation(alive: false)
+                try assertReconciled(adopted: false, mail: "new mail after \(point)",
+                                     context: "\(point), fromAdoption=\(adopted)")
+                XCTAssertEqual(try preservedManifest(), source)
+            }
+        }
+    }
+
+    func testChangedInputsAcrossEveryStagedSourceFamily() throws {
+        let carried: [(source: String, destination: String, before: String, after: String)] = [
+            ("Library/Application Support/c11h/session-com.stage11.c11.json", ownSnapshot,  // c11-2.0:legacy
+             #"{"version":1,"panels":[],"fixture":"before"}"#, #"{"version":1,"panels":[],"fixture":"after"}"#),
+            ("Library/Application Support/c11h/panel-allocations-com.stage11.c11.json",  // c11-2.0:legacy
+             "Library/Application Support/c11/panel-allocations-com.stage11.c11.json", "before", "after"),
+            (legacyMail, migratedMail, "before", "after"),
+            ("Library/Application Support/c11h/jev-key", "Library/Application Support/c11/jev-key", "before", "after"),  // c11-2.0:legacy
+            ("Library/Application Support/c11h/socket-control-password", "Library/Application Support/c11/socket-control-password", "before", "after"),  // c11-2.0:legacy
+            (".c11h/claude-hook-sessions.json", ".c11/claude-hook-sessions.json", "before", "after"),  // c11-2.0:legacy
+            (".c11h/runtime/shutdown.com.stage11.c11.clean", ".c11/runtime/shutdown.com.stage11.c11.clean", "before", "after"),  // c11-2.0:legacy
+            (".c11h-snapshots/saved.json", ".c11-snapshots/saved.json", "before", "after"),  // c11-2.0:legacy
+            (".config/c11h/agents/a.md", ".config/c11/agents/a.md", "before", "after"),  // c11-2.0:legacy
+            ("Library/Application Support/c11h/session-history/saved.json", "Library/Application Support/c11/session-history/saved.json", "before", "after"),  // c11-2.0:legacy
+        ]
+        for item in carried {
+            for point in ["c_stage", "c_switch"] {
+                try resetForReconciliation()
+                try write(item.source, item.before)
+                try interrupt(at: point, alive: false)
+                try write(item.source, item.after)
+                let source = try preservedManifest()
+                try finishReconciliation(alive: false)
+                XCTAssertEqual(read(item.destination), item.after, "\(point): \(item.source)")
+                XCTAssertEqual(try preservedManifest(), source)
+            }
+        }
+    }
+
+    func testRetryChoosesSnapshotWithShutdownWorldAndNewestAllocations() throws {
+        let sourceSnapshot = legacySnapshotPath
+        let adoptedSnapshot = "Library/Application Support/c11h/" + layout.destSnapshotName  // c11-2.0:legacy
+        let sourceAllocations = "Library/Application Support/c11h/" + layout.sourcePanelAllocations  // c11-2.0:legacy
+        let adoptedAllocations = "Library/Application Support/c11h/" + layout.destPanelAllocations  // c11-2.0:legacy
+        let destinationAllocations = "Library/Application Support/c11/" + layout.destPanelAllocations
+        func stampedWrite(_ path: String, _ text: String, _ offset: TimeInterval) throws {
+            try write(path, text)
+            try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(offset)],
+                                                   ofItemAtPath: layout.url(path).path)
+        }
+        for point in ["c_stage", "c_switch"] {
+            for legacySnapshotWins in [false, true] {
+                for legacyAllocationsWin in [false, true] {
+                    try resetForReconciliation()
+                    try stampedWrite(sourceSnapshot, #"{"version":1,"panels":[],"fixture":"legacy-before"}"#, -20)
+                    try stampedWrite(adoptedSnapshot, #"{"version":1,"panels":[],"fixture":"own-before"}"#, -10)
+                    try stampedWrite(".c11h/runtime/shutdown.com.stage11.c11h.clean", "legacy quit", -20)  // c11-2.0:legacy
+                    try stampedWrite(".c11h/runtime/shutdown.com.stage11.c11.clean", "own quit", -10)  // c11-2.0:legacy
+                    try stampedWrite(sourceAllocations, "legacy allocations before", -20)
+                    try stampedWrite(adoptedAllocations, "own allocations before", -10)
+                    try interrupt(at: point, alive: false)
+                    // Real timestamps, spaced apart deliberately: no assumption that
+                    // two rapid writes get different filesystem clock ticks.
+                    let chosenSnapshot = legacySnapshotWins ? sourceSnapshot : adoptedSnapshot
+                    let chosenAllocations = legacyAllocationsWin ? sourceAllocations : adoptedAllocations
+                    let expectedSnapshot = #"{"version":1,"panels":[],"fixture":"chosen-after"}"#
+                    try stampedWrite(chosenSnapshot, expectedSnapshot, 10)
+                    let latestBundle = legacySnapshotWins ? layout.sourceBundleIdentifier : layout.destBundleIdentifier
+                    try stampedWrite(".c11h/runtime/shutdown.\(latestBundle).clean", "newest quit", 10)  // c11-2.0:legacy
+                    try stampedWrite(chosenAllocations, "chosen allocations after", 20)
+                    let source = try preservedManifest()
+                    try finishReconciliation(alive: false)
+                    let context = "\(point), legacy snapshot=\(legacySnapshotWins), legacy allocations=\(legacyAllocationsWin)"
+                    XCTAssertEqual(read(ownSnapshot), expectedSnapshot, context)
+                    XCTAssertEqual(read(destinationAllocations), "chosen allocations after", context)
+                    XCTAssertEqual(try preservedManifest(), source)
+                }
+            }
+        }
+    }
+
+    func testRetryChoosesNewerRuntimeMarkersFromEitherApp() throws {
+        for point in ["c_stage", "c_switch"] {
+            for legacyWins in [false, true] {
+                try resetForReconciliation()
+                let legacy = ".c11h/runtime/shutdown.com.stage11.c11h.clean"  // c11-2.0:legacy
+                let adopted = ".c11h/runtime/shutdown.com.stage11.c11.clean"  // c11-2.0:legacy
+                try write(legacy, "legacy before")
+                try write(adopted, "own before")
+                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(-20)],
+                                                       ofItemAtPath: layout.url(legacy).path)
+                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(-10)],
+                                                       ofItemAtPath: layout.url(adopted).path)
+                try interrupt(at: point, alive: false)
+                let selected = legacyWins ? legacy : adopted
+                try write(selected, "newest quit")
+                try FileManager.default.setAttributes([.modificationDate: clock.addingTimeInterval(10)],
+                                                       ofItemAtPath: layout.url(selected).path)
+                let source = try preservedManifest()
+                try finishReconciliation(alive: false)
+                XCTAssertEqual(read(".c11/runtime/shutdown.com.stage11.c11.clean"), "newest quit", point)
+                XCTAssertEqual(try preservedManifest(), source)
+            }
+        }
+    }
+
+    func testOwnShutdownSetNeverMixesWithLegacyMarkers() throws {
+        try checkSnapshotAndShutdownSetStayTogether(legacyLatest: false)
+    }
+
+    func testLegacyShutdownSetNeverMixesWithOwnMarkers() throws {
+        try checkSnapshotAndShutdownSetStayTogether(legacyLatest: true)
+    }
+
+    func testSourceAdditionsAndDeletionsInvalidateTheSwitchedCopy() throws {
+        for folderIndex in layout.switchedFolders.indices {
+            try resetForReconciliation()
+            let folder = layout.switchedFolders[folderIndex]
+            // Support's carried entries are explicit; the other three trees carry
+            // their own documented files. Keep the fixture inside that contract.
+            let suffix = ["workspaces/W1/delete.msg", "claude-hook-sessions.json", "delete.json", "agents/delete.md"][folderIndex]
+            let source = folder.source + "/" + suffix
+            let destination = folder.path + "/" + suffix
+            try write(source, "removed after switch")
+            try interrupt(at: "c_switch", alive: false)
+            try FileManager.default.removeItem(at: layout.url(source))
+            let kept = try preservedManifest()
+            try finishReconciliation(alive: false)
+            XCTAssertNil(read(destination), "deleted source must not survive: \(source)")
+            XCTAssertEqual(try preservedManifest(), kept)
+        }
+        // A source tree absent while staging can appear after the complete switch.
+        try resetForReconciliation()
+        try interrupt(at: "c_switch", alive: false)
+        try write(".c11h-snapshots/new.json", "created after switch")  // c11-2.0:legacy
+        try finishReconciliation(alive: false)
+        XCTAssertEqual(read(".c11-snapshots/new.json"), "created after switch")
+    }
+
+    func testDirectRetryRefreshesDefaultsAndBrowserData() throws {
+        try resetForReconciliation(adopted: false)
+        try interrupt(at: "c_switch", alive: false)
+        store["com.stage11.c11h"]?["theme.active.light"] = "legacy changed after switch"  // c11-2.0:legacy
+        try write("Library/WebKit/com.stage11.c11h/WebsiteDataStore/x/blob", "new cookies")  // c11-2.0:legacy
+        let source = try preservedManifest()
+        try finishReconciliation(alive: false)
+        XCTAssertEqual(store["com.stage11.c11"]?["theme.active.light"] as? String, "legacy changed after switch")
+        XCTAssertEqual(read("Library/WebKit/com.stage11.c11/WebsiteDataStore/x/blob"), "new cookies")
+        XCTAssertEqual(try preservedManifest(), source)
     }
 }

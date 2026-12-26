@@ -8,11 +8,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).with_name("c11-main-backstop.py")
+SCRIPT = Path(__file__).resolve().with_name("c11-main-backstop.py")
 spec = importlib.util.spec_from_file_location("backstop", SCRIPT)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -87,33 +86,25 @@ class Acceptance(unittest.TestCase):
                 m.prepare(self.root)
         self.assertFalse(any("refs/pull" in str(a) for a in calls))
 
-    def test_fork_never_queues_and_missing_status_yields(self):
-        repo = {"id": m.poller.REPO_ID, "full_name": m.poller.REPO_NAME}
-        row = {"number": 1, "state": "open", "base": {"repo": repo},
-               "head": {"repo": repo, "sha": SHA, "ref": "feature"}}
-        with patch.object(m, "api", side_effect=[[row], {"statuses": []}]):
-            self.assertTrue(m.pr_work_pending())
-        row["head"]["repo"] = {"id": 1, "full_name": "someone/fork"}
-        with patch.object(m, "api", return_value=[row]) as api:
-            self.assertFalse(m.pr_work_pending())
-            self.assertEqual(api.call_count, 1)
+    def test_only_pinned_repositories_are_fetched(self):
         with self.assertRaises(m.poller.OriginRefused):
             m.git(None, "fetch", "https://example.invalid/fork.git", SHA)
 
     def test_child_revalidates_after_preparation(self):
-        for changed_main in (False, True):
-            attempt = self.root / ("changed" if changed_main else "priority")
-            attempt.mkdir()
-            checks = [False, False] if changed_main else [False, True]
-            with patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "1"}), \
-                 patch.object(m, "guest_running", return_value=False), \
-                 patch.object(m, "pr_work_pending", side_effect=checks), \
-                 patch.object(m, "prepare", return_value=(self.root, SHA)), \
-                 patch.object(m, "remote_tip", return_value="b" * 40 if changed_main else SHA), \
-                 patch.object(m, "gate", return_value=("success", [])) as gate:
-                m.child(self.root, attempt)
-            self.assertEqual(m.read(attempt / "result.json")["state"], "deferred")
-            gate.assert_not_called()
+        attempt = self.root / "changed"
+        attempt.mkdir()
+        with patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "3"}), \
+             patch.object(m, "guest_running", return_value=False), \
+             patch.object(m, "prepare", return_value=(self.root, SHA)), \
+             patch.object(m, "remote_tip", return_value="b" * 40), \
+             patch.object(m, "gate", return_value=("success", [])) as gate:
+            m.child(self.root, attempt)
+        self.assertEqual(m.read(attempt / "result.json")["state"], "deferred")
+        gate.assert_not_called()
+
+    def test_the_pr_gates_slot_is_never_used(self):
+        with patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "1"}), self.assertRaisesRegex(RuntimeError, "fleet lane"):
+            m.child(self.root, self.root)
 
     def gate_fixture(self, exit_code=0, count=3):
         repo = self.root / "repo"
@@ -142,7 +133,7 @@ p.mkdir()
             repo, fake = self.gate_fixture(code, count)
             attempt = self.root / label
             attempt.mkdir()
-            with patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "1", "C11_BUILD_LOCK_DIR": str(self.root / "lock")}), \
+            with patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "3", "C11_BUILD_LOCK_DIR": str(self.root / "lock")}), \
                  patch.object(m, "git", return_value=SHA), patch.object(m.poller, "XCODEBUILD", str(fake)), \
                  patch.object(m.poller, "xcresult_summary", side_effect=lambda p: m.read(p / "summary.json")):
                 state, stages = m.gate(self.root, repo, SHA, attempt)
@@ -157,7 +148,7 @@ p.mkdir()
                     self.assertEqual(argv[argv.index("-jobs") + 1], "12", stage)
 
     def gate_env(self):
-        return patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "1", "C11_BUILD_LOCK_DIR": str(self.root / "lock")})
+        return patch.dict(os.environ, {"C11_ATLAS_BUILD_SLOT": "3", "C11_BUILD_LOCK_DIR": str(self.root / "lock")})
 
     def test_quick_link_or_codesign_failure_rebuilds_once_from_a_clean_cache(self):
         for label, failures, log, expected, builds in (
@@ -255,7 +246,6 @@ if os.environ.get('C11_TEST_SCHEME') == 'c11-logic':
 s=importlib.util.spec_from_file_location('b', SCRIPT)
 m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
 m.guest_running=lambda: False
-m.pr_work_pending=lambda: False
 m.prepare=lambda root: (root, 'a'*40)
 m.remote_tip=lambda: 'a'*40
 def gate(root, repo, sha, attempt):
@@ -269,7 +259,8 @@ sys.exit(m.main())
         real_popen = subprocess.Popen
         def popen(argv, **kwargs):
             argv = list(argv)
-            if len(argv) > 2 and argv[1] == str(m.SLOTS) and str(SCRIPT) in argv:
+            if len(argv) > 2 and argv[1] == str(m.SLOTS):
+                # Raises when the script is named another way: the real gate must never start from a test.
                 argv[argv.index(str(SCRIPT))] = str(driver)
             return real_popen(argv, **kwargs)
         stack = contextlib.ExitStack()
@@ -282,52 +273,105 @@ sys.exit(m.main())
         return slots
 
     def test_slot_contention_and_dry_run_no_posts(self):
+        import fcntl
         slots = self.cycle_fixture()
         slots.mkdir()
-        import fcntl
-        with (slots / "slot-1.lock").open("a+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            with patch.object(m, "pr_work_pending", return_value=False), patch.object(m, "post") as post:
-                self.assertEqual(m.cycle(self.root), "deferred")
-                self.assertFalse((self.root / "started").exists())
+        # The PR gate holding slot 1 is nothing to wait for; a full fleet is.
+        with contextlib.ExitStack() as stack:
+            gate = stack.enter_context((slots / "slot-1.lock").open("a+"))
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            with patch.object(m, "post") as post, patch.object(m, "LANE_WAIT", 3):
+                self.assertEqual(m.cycle(self.root), "success")
                 post.assert_not_called()
-        with patch.object(m, "pr_work_pending", return_value=False), patch.object(m, "post") as post:
-            self.assertEqual(m.cycle(self.root), "success")
-            post.assert_not_called()
-        self.assertTrue((self.root / "started").exists())
+        (self.root / "started").unlink()
+        with contextlib.ExitStack() as stack:
+            for lane in m.LANES:
+                fcntl.flock(stack.enter_context((slots / ("slot-%s.lock" % lane)).open("a+")), fcntl.LOCK_EX)
+            with patch.object(m, "LANE_WAIT", 0):
+                self.assertEqual(m.cycle(self.root, force=True), "deferred")
+            self.assertFalse((self.root / "started").exists())
 
-    def test_running_backstop_yields_to_pr_demand(self):
+    def board(self, *results, rows=(), fail=(), shown="", clock=None):
+        """Report each result in turn, then keep delivering; returns every lattice call made."""
+        calls = []
+
+        def lattice(*args):
+            calls.append(args)
+            if len(calls) in fail:
+                raise RuntimeError("board unreachable")
+            return {"list": list(rows), "show": {"events": shown}}.get(args[0], {"short_id": "C11-9"})
+
+        now = [1_000_000.0]
+        with patch.object(m, "lattice", side_effect=lattice), patch.object(m.time, "time", side_effect=lambda: now[0]):
+            for result in results:
+                m.queue_report(self.root, result)
+                m.deliver_reports(self.root)
+            for step in clock or ():
+                now[0] += step
+                m.deliver_reports(self.root)
+        return calls
+
+    def red(self, sha=SHA):
+        return {"sha": sha, "state": "failure", "seconds": 300, "stages": [
+            {"stage": "app", "state": "success", "exit": 0, "seconds": 60},
+            {"stage": "logic", "state": "failure", "exit": 65, "seconds": 90,
+             "summary": {"testFailures": [{"testIdentifierString": "AlphaTests/testOne()"}]}}]}
+
+    def green(self, sha):
+        return {"sha": sha, "state": "success", "seconds": 300, "stages": []}
+
+    OPEN = ({"short_id": "C11-1", "status": "done"}, {"short_id": "C11-9", "status": "backlog"})
+
+    def test_a_red_main_opens_one_ticket_naming_the_failing_test(self):
+        calls = self.board(self.red(), self.red())
+        self.assertEqual([call[0] for call in calls], ["list", "create"])  # the same tip is told once
+        self.assertIn(m.RED_TAG, calls[1])
+        text = calls[1][calls[1].index("--description") + 1]
+        self.assertIn("AlphaTests/testOne()", text)
+        self.assertNotIn("- app", text)
+
+    def test_later_reds_and_the_first_green_go_to_the_open_ticket(self):
+        calls = self.board(self.red(), self.red("b" * 40), self.green("c" * 40), self.green("d" * 40), rows=self.OPEN)
+        self.assertEqual([call[:2] for call in calls if call[0] not in ("list", "show")], [("comment", "C11-9")] * 3)
+
+    def test_a_red_found_while_the_board_is_down_is_told_after_a_green(self):
+        calls = self.board(self.red(), self.green("b" * 40), fail=(1,), clock=[m.BOARD_RETRY_S + 1, 1])
+        self.assertEqual([call[0] for call in calls], ["list", "list", "create", "list"])
+        self.assertIn(SHA, calls[2][calls[2].index("--description") + 1])
+
+    def test_a_write_whose_answer_was_lost_is_not_written_again(self):
+        first = "%s failure at main %s (300 s)." % (m.CONTEXT, SHA)
+        calls = self.board(self.red(), rows=self.OPEN, fail=(3,), clock=[30] * 15)
+        self.assertEqual([call[0] for call in calls], ["list", "show", "comment"])  # it waits before a retry
+        calls = self.board(rows=self.OPEN, shown=first, clock=[m.BOARD_RETRY_S + 1, 30, 30])
+        self.assertEqual([call[0] for call in calls], ["list", "show"])
+
+    def test_a_main_nobody_judged_for_hours_is_told_once(self):
+        with patch.object(m.time, "time", return_value=0.0 + 1):
+            m.note_unjudged(self.root, SHA)
+        for tip, now in (("b" * 40, m.UNJUDGED_S), ("c" * 40, m.UNJUDGED_S + 5), ("c" * 40, m.UNJUDGED_S + 50)):
+            with patch.object(m.time, "time", return_value=float(now)):
+                m.note_unjudged(self.root, tip)
+        queued = m.read(self.root / "state/board-queue.json")
+        self.assertEqual(len(queued), 1)
+        self.assertIn("has not judged main for 2 hours", queued[0]["title"])
+
+    def test_a_run_that_judged_a_tip_resets_the_clock_though_main_moved_on(self):
         self.cycle_fixture()
-        (self.root / "duration").write_text("20")
-        waiting = []
-        requested = []
-        marker = self.root / "poller-started"
-        def demand():
-            if not (self.root / "started").exists():
-                return False
-            if not waiting:
-                requested.append(time.time())
-                waiting.append(subprocess.Popen([
-                    "/usr/bin/python3", str(m.SLOTS), "fixture-pr", "--poller",
-                    "/usr/bin/python3", "-c",
-                    "import pathlib,time; pathlib.Path(%r).write_text(str(time.time()))" % str(marker),
-                ], env=self.fixture_env, stdout=subprocess.DEVNULL))
-            return True
-        try:
-            with patch.object(m, "CADENCE", 0), patch.object(m, "pr_work_pending", side_effect=demand):
-                self.assertEqual(m.cycle(self.root), "deferred")
-            self.assertEqual(len(waiting), 1)
-            waiting[0].wait(timeout=5)
-            elapsed = float(marker.read_text()) - requested[0]
-            print("PR demand to admitted poller: %.3fs" % elapsed)
-            self.assertGreaterEqual(elapsed, 0)
-            self.assertLess(elapsed, 15)
-            self.assertFalse((self.root / "state/running.json").exists())
-        finally:
-            for process in waiting:
-                if process.poll() is None:
-                    process.terminate()
-                process.wait(timeout=5)
+        clock = self.root / "state/unjudged.json"
+        for tip in ("b" * 40, "c" * 40, "d" * 40):  # main is newer at every look, and every run judges
+            with patch.object(m, "post"), patch.object(m, "lattice"), patch.object(m, "remote_tip", return_value=tip):
+                self.assertEqual(m.cycle(self.root, publish=True), "success")
+            self.assertFalse(clock.exists())
+        self.assertIsNone(m.read(self.root / "state/board-queue.json"))
+
+    def test_a_dry_run_never_reaches_the_board(self):
+        self.cycle_fixture()
+        m.write(self.root / "state/last.json", self.red())
+        with patch.object(m, "lattice") as lattice:
+            m.cycle(self.root)
+        lattice.assert_not_called()
+        self.assertIsNone(m.read(self.root / "state/board-queue.json"))
 
     def test_status_context_and_elapsed_are_not_failure(self):
         with patch.object(m, "api") as api:

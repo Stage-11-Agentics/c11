@@ -110,11 +110,12 @@ class Admission(Base):
 
     def test_a_gap_between_two_steps_of_a_release_is_not_a_go(self):
         self.hold("neighbour")
-        build = self.build(C11_RESERVE_POLL_SECONDS="0.5")
+        build = self.build(C11_RESERVE_POLL_SECONDS="1")
         self.until(lambda: len(self.calls("status")) >= 1, "the build waits")
         (self.stub / "hold.json").unlink()
         seen = len(self.calls("status"))
         self.until(lambda: len(self.calls("status")) > seen, "one clear look")
+        time.sleep(0.5)  # half way to its next look
         self.hold("neighbour")
         self.until(lambda: len(self.calls("status")) > seen + 2, "two more looks")
         self.assertIsNone(build.poll(), "it took the gap between two steps")
@@ -323,14 +324,15 @@ class ReleaseHold(Base):
                 self.assertEqual(run.stdout.count("reservation skipped, going ahead"), 1, run.stdout)
                 self.state.unlink()
 
-    def test_a_step_let_go_before_its_start_arrived_does_not_hold(self):
+    def test_a_start_or_a_renewal_that_arrives_after_the_stop_does_not_hold(self):
         self.start()
         step = json.loads(self.state.read_text())["id"]
         self.tool("stop")
-        late = subprocess.run([sys.executable, str(HOLD), "host", "take", "--id", step, "--tool", str(STUB)],
-                              env=self.env, stdout=subprocess.PIPE, text=True, timeout=20)
-        self.assertIn("let go already", late.stdout)
-        self.assertIsNone(self.holder())
+        for op, said in (("take", "let go already"), ("renew", "this step holds nothing")):
+            late = subprocess.run([sys.executable, str(HOLD), "host", op, "--id", step, "--tool", str(STUB)],
+                                  env=self.env, stdout=subprocess.PIPE, text=True, timeout=20)
+            self.assertIn(said, late.stdout)
+            self.assertIsNone(self.holder())
 
 
 if __name__ == "__main__":

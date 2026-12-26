@@ -1760,17 +1760,13 @@ struct HerderCoresPopover: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                // Stacked where a language's two labels don't fit side by side.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { addButtons }
-                    VStack(alignment: .leading, spacing: 6) { addButtons }
+                Button(String(localized: "titlebar.herderCores.addButton", defaultValue: "Add Machine…")) {
+                    onClose()
+                    SettingsWindowController.shared.show(navigationTarget: .machines)
                 }
+                .controlSize(.small)
                 .padding(.top, 2)
-                Text(String(localized: "herderTopography.copyPrompt.hint",
-                            defaultValue: "Paste it into Claude Code, Codex or any agent in a c11 terminal. The agent checks the machine and links nothing without your yes."))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("titlebar.herderCores.add")
             }
         }
         .padding(16)
@@ -1779,24 +1775,6 @@ struct HerderCoresPopover: View {
             counts = Self.terminalCounts()
             hcStatus.refresh()
         }
-    }
-
-    /// The two ways to add a machine: here, or by handing the prompt to an agent.
-    @ViewBuilder
-    private var addButtons: some View {
-        Button(String(localized: "titlebar.herderCores.addButton", defaultValue: "Add Machine…")) {
-            onClose()
-            SettingsWindowController.shared.show(navigationTarget: .machines)
-        }
-        .controlSize(.small)
-        .accessibilityIdentifier("titlebar.herderCores.add")
-        Button {
-            HerderTopographyPromptCopier.shared.copy()
-        } label: {
-            HerderTopographyCopyPromptLabel()
-        }
-        .controlSize(.small)
-        .accessibilityIdentifier("titlebar.herderCores.copyPrompt")
     }
 
     static var steps: [String] {

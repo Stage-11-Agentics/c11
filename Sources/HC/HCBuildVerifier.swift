@@ -3,17 +3,37 @@ import Darwin
 import Foundation
 import OSLog
 
+/// The file a running program was started from: its volume and file number.
+struct HCRunningFile: Equatable, Sendable {
+    let device: UInt32
+    let inode: UInt64
+
+    /// Whether `file`, now at the program's path, is no longer what a process
+    /// started at `startedMicroseconds` was started from: another file, or this
+    /// one written to since. A date in the future says nothing (the restarted
+    /// core would look replaced too), nor does a write that kept an old date.
+    func wasReplaced(by file: HCFileIdentity, startedMicroseconds: UInt64, now: Date = Date()) -> Bool {
+        guard device == UInt32(truncatingIfNeeded: file.device), inode == file.inode else { return true }
+        let written = Double(file.modifiedSeconds) + Double(file.modifiedNanoseconds) / 1e9
+        return written > Double(startedMicroseconds) / 1e6 && written <= now.timeIntervalSince1970
+    }
+}
+
 /// All file hashing and kernel inspection runs on this actor, never a native
 /// callback or main. A changed file identity invalidates the cached digest.
 actor HCBuildVerifier {
     private static let logger = Logger(subsystem: "com.stage11.c11", category: "hc.identity")
     private var hashes: [String: (HCFileIdentity, String)] = [:]
     private let executablePath: @Sendable (Int32) -> String?
+    private let runningFile: @Sendable (Int32, String) -> HCRunningFile?
 
-    /// `executablePath` is the kernel's answer (`proc_pidpath`); tests give a
-    /// path so they never have to run ad hoc code to stand in for a core.
-    init(executablePath: @escaping @Sendable (Int32) -> String? = { HCBuildVerifier.kernelExecutablePath($0) }) {
+    /// `executablePath` is the kernel's answer (`proc_pidpath`) and `runningFile`
+    /// the file it has mapped for that path; tests give both so they never have
+    /// to run ad hoc code to stand in for a core.
+    init(executablePath: @escaping @Sendable (Int32) -> String? = { HCBuildVerifier.kernelExecutablePath($0) },
+         runningFile: @escaping @Sendable (Int32, String) -> HCRunningFile? = { HCBuildVerifier.kernelRunningFile($0, path: $1) }) {
         self.executablePath = executablePath
+        self.runningFile = runningFile
     }
 
     static func kernelExecutablePath(_ pid: Int32) -> String? {
@@ -23,6 +43,31 @@ actor HCBuildVerifier {
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
         return String(cString: path)
+        #endif
+    }
+
+    /// The file process `pid` runs as `path`, from its mapped program. After the
+    /// file at `path` is replaced this is still the old one, while
+    /// `proc_pidpath` goes on naming the path. Nil when the kernel does not say.
+    static func kernelRunningFile(_ pid: Int32, path: String) -> HCRunningFile? {
+        #if !os(macOS)
+        return nil
+        #else
+        var address: UInt64 = 0
+        // The program's own segments come first; the bound only stops a scan
+        // of a process that maps no file under this path.
+        for _ in 0..<64 {
+            var region = proc_regionwithpathinfo()
+            let size = Int32(MemoryLayout<proc_regionwithpathinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, address, &region, size) == size else { return nil }
+            let file = region.prp_vip.vip_vi.vi_stat
+            let mapped = withUnsafeBytes(of: region.prp_vip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            if file.vst_ino != 0, mapped == path { return HCRunningFile(device: file.vst_dev, inode: file.vst_ino) }
+            let next = region.prp_prinfo.pri_address &+ region.prp_prinfo.pri_size
+            guard next > address else { return nil }
+            address = next
+        }
+        return nil
         #endif
     }
 
@@ -60,7 +105,17 @@ actor HCBuildVerifier {
             let executable = URL(fileURLWithPath: path)
             do {
                 let (file, hash) = try fingerprint(executable)
-                served = (executable, file, hash)
+                // C11-786: the path can hold another file by now, with the very
+                // same bytes (the same build copied over itself, or rebuilt). hc
+                // knows its build by the file and its date, so a core left on the
+                // old one refuses every holder it starts from the new one, and
+                // with none running every new terminal, whatever the hash says.
+                if let running = runningFile(peer.pid, path),
+                   running.wasReplaced(by: file, startedMicroseconds: before.startTimeMicroseconds) {
+                    Self.logger.notice("hc_serving_executable_replaced pid=\(peer.pid)")
+                } else {
+                    served = (executable, file, hash)
+                }
             } catch HCUnavailableReason.coreUnreachable {}
         }
         guard try Self.processIdentity(peer.pid) == before else { throw HCUnavailableReason.connectionLost }

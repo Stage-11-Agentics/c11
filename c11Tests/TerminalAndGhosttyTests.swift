@@ -3981,7 +3981,8 @@ final class TerminalSurfaceColdLifecycleTests: XCTestCase {
             if let text = try? String(contentsOf: output, encoding: .utf8), text.contains("|") { written = text; break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        let observed = try XCTUnwrap(written, "the terminal's command never wrote its environment")
+        let observed = try XCTUnwrap(written, "the terminal's command never wrote its environment; hc: "
+            + (surface.hcSession.map { String(describing: $0.lifecycle) } ?? "no session"))
             .split(separator: "|", maxSplits: 1)
         XCTAssertEqual(observed.first.map(String.init), "owned-buffer-value")
         let observedDirectory = try XCTUnwrap(observed.count == 2 ? String(observed[1]) : nil)

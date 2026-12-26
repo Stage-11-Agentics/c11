@@ -586,6 +586,70 @@ final class HCBundledCoreTests: XCTestCase {
         } catch { XCTAssertEqual(error as? HCUnavailableReason, .coreUnreachable) }
     }
 
+    /// C11-786: the same build installed over itself. The path still names a file
+    /// with the pinned bytes, but the core runs the file that was there before,
+    /// so hc refuses every holder started from the new one. That core is a
+    /// foreign build (for the planned restart); one still on the file at its
+    /// path, or whose file the kernel does not name, stays pinned.
+    func testACoreWhoseExecutableWasReplacedByTheSameBytesIsForeign() async throws {
+        let (c, peer, serving, _, accepted) = try servingFixture()
+        var tuple = c
+        tuple.acceptedServing = [HCServingBinary(executableURL: c.executableURL, pin: c.pin), accepted]
+        func file() throws -> HCRunningFile {
+            var info = stat()
+            guard lstat(serving.path, &info) == 0 else { throw POSIXError(.ENOENT) }
+            return HCRunningFile(device: UInt32(bitPattern: info.st_dev), inode: UInt64(info.st_ino))
+        }
+        func verdict(running: HCRunningFile?) async throws -> HCVerifiedPeer {
+            try await HCBuildVerifier(executablePath: { _ in serving.path }, runningFile: { _, _ in running })
+                .verify(peer, configuration: tuple)
+        }
+        let started = try file()
+        // This process stands in for the core, so the helper has to predate it.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: serving.path)
+        var verified = try await verdict(running: started)
+        XCTAssertTrue(verified.isPinnedBuild, "still on the file at its path")
+
+        // A new file beside the old one, then renamed over it, as an installer does.
+        let replacement = serving.deletingLastPathComponent().appendingPathComponent("replacement")
+        try FileManager.default.copyItem(at: serving, to: replacement)
+        XCTAssertEqual(rename(replacement.path, serving.path), 0)
+        XCTAssertNotEqual(try file(), started, "Precondition: another file, same bytes")
+        verified = try await verdict(running: started)
+        XCTAssertFalse(verified.isPinnedBuild, "the core runs a file that is no longer at its path")
+        XCTAssertEqual(verified.identity.coreID, "core")
+        verified = try await verdict(running: try file())
+        XCTAssertTrue(verified.isPinnedBuild, "the core started after the restart")
+        verified = try await verdict(running: nil)
+        XCTAssertTrue(verified.isPinnedBuild, "no answer is not a replacement")
+
+        // Copied over in place: the same file, with a new date.
+        try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: serving.path)
+        verified = try await verdict(running: try file())
+        XCTAssertFalse(verified.isPinnedBuild, "written to after the core started")
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(86_400)], ofItemAtPath: serving.path)
+        verified = try await verdict(running: try file())
+        XCTAssertTrue(verified.isPinnedBuild, "a future date would fail the restarted core too")
+    }
+
+    /// The kernel's own answer for a real process, on a program the sealed system
+    /// volume keeps in place. Not this test's own: Xcode can replace `xctest`
+    /// while it runs, which this check then rightly reports.
+    func testTheKernelNamesTheFileAProcessRuns() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit() }
+        let pid = process.processIdentifier
+        XCTAssertEqual(HCBuildVerifier.kernelExecutablePath(pid), "/bin/sleep")
+        var info = stat()
+        XCTAssertEqual(stat("/bin/sleep", &info), 0)
+        XCTAssertEqual(HCBuildVerifier.kernelRunningFile(pid, path: "/bin/sleep"),
+                       HCRunningFile(device: UInt32(bitPattern: info.st_dev), inode: UInt64(info.st_ino)))
+        XCTAssertNil(HCBuildVerifier.kernelRunningFile(pid, path: "/not/mapped/here"))
+    }
+
     func testACoreAlreadyServingFromTheExternalPinIsAdoptedAsPinnedDuringTheTransition() async throws {
         let fixture = try servingFixture()
         var c = fixture.0

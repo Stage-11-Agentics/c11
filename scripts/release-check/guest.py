@@ -10,10 +10,11 @@ Legs:
            through c11's own Check for Updates and Install and Relaunch, then the smoke
              from=X.Y.Z version=X.Y.Z build=N commit=<sha> helper=<sha256> label=<name>
              feed=standin|public   standin serves kit/new (the staged release) for github.com
-             world=marker|onex     marker: a process in a 2.x terminal must live through the update
+             world=<kind>          marker: a process in a 2.x terminal must live through the update
                                    onex: a 1.x world of workspaces must come through the migration
+                                   adopted: the migration e2e's c11h world, already on <from> and
+                                   running, must live through the update (run= names the e2e's run)
              app=<path>            the installed app (default /Applications/c11.app)
-             installed=1           <from> is installed and running already (the adopted-Mac leg)
 
 Files come from the kit folder this script is in; everything it writes goes to out=<folder>.
 Refuses to run anywhere but a sandbox guest. Exit 0 only when every check passed.
@@ -362,10 +363,11 @@ def update():
 
 
 def leg_update():
-    onex, public = ARGS["world"] == "onex", ARGS["feed"] == "public"
+    world, public = ARGS["world"], ARGS["feed"] == "public"
+    onex, adopted = world == "onex", world == "adopted"
     if not public:
         publish(ARGS["from"], "old")
-    if ARGS.get("installed") != "1":
+    if not adopted:
         step("install the public " + ARGS["from"])
         install()
     rows = ready(hc=not onex)
@@ -375,10 +377,16 @@ def leg_update():
 
     marker = holder = None
     if onex:
-        type_into(terminals(rows)[0], f"python3 {shlex.quote(KIT + '/onex_world.py')} make {shlex.quote(ARGS['out'])}")
-        wait("the 1.x world", lambda: os.path.exists(out("world-made.json")), 120, 0.5)
-        check("a 1.x world was made", True, open(out("world-made.json")).read()[:200])
+        run_typed(terminals(rows)[0], "onex_world.py", "make", "world-made.json", 90)
+        made = json.load(open(out("world-made.json")))
+        need("a 1.x world was made", len(made["workspaces"]) == 4 and made["panels"] >= 9, json.dumps(made))
+        close_sheets()
     else:
+        if adopted:
+            p = sh("/usr/bin/python3", KIT + "/adopted.py", "before", json.dumps(ARGS), timeout=90)
+            need("the adopted world was read before the update", p.returncode == 0, (p.stdout + p.stderr).strip()[-300:])
+            show_workspace("Workspace 1")
+            rows = dump()
         type_into(terminals(rows)[0], MARKER)
         marker = wait("the marker process", lambda: next(((p, pp) for p, pp, c in processes() if c == MARKER), None), 15)
         holder = core("hold")
@@ -399,8 +407,13 @@ def leg_update():
         check("the hc holder lived through the update, same pid", core("hold") == holder, f"{holder} then {core('hold')}")
     step("reattached")
 
-    if onex:
-        visit_all()
+    if onex or adopted:
+        visit_all(json.load(open(out("world-made.json")))["workspaces"])
+        script = "onex_world.py" if onex else "adopted.py"
+        run_typed(terminals()[-1], script, "after", "world-after.json", 240)
+        for c in json.load(open(out("world-after.json"))):
+            check(c["check"], c["ok"], c["seen"])
+        step("the old world was compared")
     run_smoke()
     bars("at the end")
     shot("4-end")
@@ -416,32 +429,46 @@ def leg_update():
     check("Sparkle checked the EdDSA signature", any("EdDSA signature is correct" in l for l in signed), signed[-1:] or "no line")
 
 
-def visit_all():
-    """Every workspace on screen once: a migrated one lays out, and shows any bar, only then."""
-    names = json.load(open(out("world-made.json")))["workspaces"]
-    for name in names + names[:1]:
-        def row():
-            return next((r for r in dump() if r.get("role") == "AXUnknown" and str(r.get("identifier", "")).startswith("sidebar.workspace")
-                         and text(r).lower().find(name.lower()) >= 0), None)
+def show_workspace(name):
+    """Select a workspace by its sidebar row and see the window take its title."""
+    def titled():
+        return any(r.get("role") == "AXWindow" and r.get("title") == name for r in dump())
+
+    def row():
+        found = [r for r in dump() if name.lower() in text(r).lower() and (r.get("frame") or [999])[0] < 352
+                 and 20 < r["frame"][2] <= 210 and r["frame"][1] > 100 and r["frame"][3] > 8]
+        return min(found, key=lambda r: r["frame"][2] * r["frame"][3], default=None)
+    if not titled():
         click(wait(f"the sidebar row of {name}", row, 15))
-        wait(f"{name} in the title bar", lambda: any(r.get("identifier") == "titlebarTitle" and name in text(r) for r in dump())
-             or any(r.get("role") == "AXWindow" and name in str(r.get("title")) for r in dump()), 10)
+        wait(f"{name} as the window's title", titled, 10)
+
+
+def visit_all(names):
+    """Every workspace on screen once: a restored one lays out, and shows any bar, only then."""
+    for name in [n for n in names if n != "Workspace 1"] + ["Workspace 1"]:
+        show_workspace(name)
+        wait(f"a terminal in {name}", terminals, 15)
         bars("workspace " + name)
         shot("3-" + re.sub(r"\W+", "-", name.lower()))
 
 
-def run_smoke():
-    """smoke.py, typed into a terminal that lived through the update, so it runs as an agent there does."""
-    result = out("smoke.json")
-    before = terminals()
-    frame = before[-1]  # the first one holds the marker process
-    launcher = "/tmp/smoke"
+def run_typed(frame, script, verb, result, limit):
+    """Type one of the kit's scripts into a terminal, so it runs as that terminal's own child and the
+    CLI is admitted as it is for an agent there; wait for the file it writes last."""
+    launcher = "/tmp/" + script.split(".")[0].replace("_", "-") + "-" + verb
     with open(launcher, "w") as f:
-        f.write(f"#!/bin/bash\nexec /usr/bin/python3 {shlex.quote(KIT + '/smoke.py')} {shlex.quote(json.dumps({k: str(v) for k, v in ARGS.items()}))}\n")
+        f.write(f"#!/bin/bash\nexec /usr/bin/python3 {shlex.quote(KIT + '/' + script)} {verb} {shlex.quote(json.dumps(ARGS))}\n")
     os.chmod(launcher, 0o755)
     type_into(frame, launcher)
-    wait("the smoke's result", lambda: os.path.exists(result), 75, 0.4)
-    for c in json.load(open(result)):
+    wait(f"{script} {verb}'s result", lambda: os.path.exists(out(result)), limit, 0.4)
+
+
+def run_smoke():
+    """smoke.py, typed into a terminal that lived through the update, so it runs as an agent there does."""
+    before = terminals()
+    # The first one holds the marker process.
+    run_typed(before[-1], "smoke.py", "run", "smoke.json", 75)
+    for c in json.load(open(out("smoke.json"))):
         check("smoke: " + c["check"], c["ok"], c["seen"])
     step("smoke done")
     # The smoke left one terminal the new version opened; it must take typed input.

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""smoke.py <json of guest.py's arguments>: what an agent does all day, once each, in the updated c11.
+"""smoke.py run <json of guest.py's arguments>: what an agent does all day, once each, in the updated c11.
 
 Typed into a c11 terminal, so the CLI is admitted as that terminal's own child, in the socket mode an
 install has. Writes smoke.json (a list of {check, ok, seen}) to the leg's results folder. Leaves one new
@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-ARGS = json.loads(sys.argv[1])
+ARGS = json.loads(sys.argv[2])
 C = ARGS["app"] + "/Contents/Resources/bin/c11"
 ME = os.environ.get("C11_PANEL_ID", "")
 RESULTS = []

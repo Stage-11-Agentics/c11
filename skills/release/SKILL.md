@@ -7,6 +7,20 @@ description: "Prepare and ship a c11 release end-to-end: choose the next version
 
 Run this workflow to prepare and publish a c11 release.
 
+**Budget: cut to published in 20 minutes or less, tag to published in 15 or less.** The cut is the
+moment the release branch is made; published is the moment the GitHub release goes public.
+
+| Step | Minutes |
+|---|---:|
+| Build, sign, notarize (`release-local.sh --stage`) | 12 |
+| Release check in guests, minimum matrix | 4 |
+| Tag gate, tag, publish (`release-local.sh --reuse-build`) | 3 |
+
+Three things keep it there: everything that does not need the cut is done before it (changelog,
+threat model, own-changes kit, Linux CLI), the stage run and the PR checks run side by side, and the
+release check is started with `--wait-stage` so it begins the moment the staged app exists. Over
+budget is a defect: say which step in the release's row in `docs/release-speed.md`.
+
 ## Pre-flight
 
 Surface these five facts in one batch before touching anything else:
@@ -203,7 +217,41 @@ This is a checklist trigger, not a CI gate.
 - `gh pr checks --watch`
 - Fix failing checks, push, and wait for green.
 - A conflicting PR gets no `pull_request` CI. If the release PR conflicts with `main` before tagging, merge `origin/main` into the branch, push, and repeat 6.5 through 8 on the new head.
-- **Update proof before the tag (when the release changes how an update lands).** `scripts/release-local.sh --stage vX.Y.Z` on the signing host, at the tested head, runs the real run's signing, notarization and c11mux-signed appcast and stops before publishing, keeping the app, DMG, appcast and `stage.json` in `build-release-local/vX.Y.Z/stage/`. A dry run's appcast is signed with a throwaway key, which shipped apps reject. A guest that serves the staged appcast and DMG at the feed's URLs can then take the update through Sparkle's own Install and Relaunch. The real run afterwards (`--reuse-build`) signs the same build again and publishes that.
+- **Update proof before the tag.** `scripts/release-local.sh --stage vX.Y.Z` on the signing host, at the tested head, runs the real run's signing, notarization and c11mux-signed appcast and stops before publishing, keeping the app, DMG, appcast and `stage.json` in `build-release-local/vX.Y.Z/stage/`. A dry run's appcast is signed with a throwaway key, which shipped apps reject. The release check below then takes that update in a guest through Sparkle's own Install and Relaunch. The real run afterwards (`--reuse-build`) signs the same build again and publishes that.
+
+### Release check
+
+`scripts/release-check.py` proves the staged app in disposable guests, scripted from clone to
+teardown. Nothing in it tags, publishes, signs or builds.
+
+```bash
+scripts/release-check.py select                      # which legs the diff since the last tag needs, and why
+scripts/release-check.py run --tag vX.Y.Z --stage '<release folder>/build-release-local/vX.Y.Z/stage' \
+  --wait-stage 20 --out <evidence folder> --own <kit> [--own-agents claude,dsh]
+scripts/release-check.py feed --tag vX.Y.Z --out <evidence folder>    # after publishing
+```
+
+- **The minimum, every release:** `update` (the previous public release takes the staged one through
+  c11's own Check for Updates and Install and Relaunch, against a stand-in for the feed; a running
+  process, its shell and the hc holder keep their pids; no refused-input bar; then a smoke of the
+  everyday commands) and `own` (the release's own changes).
+- **The full matrix,** when the diff touches a path in `scripts/release-check/full-matrix-paths.txt`
+  (migration, session store, journal, startup): the same update from the release before that, from
+  the last 1.x with a world in it, and on a Mac that came from c11h, plus the 1x migration e2e and
+  What's New. Add a path to that file when a new file can lose what an older version left on disk.
+- **The kit** is the release seat's: an executable called `<kit> <run id> <results folder>` on your
+  machine once a guest has the signed app up, driving it through `scripts/sandbox-exec.sh`, exit 0
+  for a pass. Write it before the cut, from the changelog. A release with nothing to show says so
+  with `--no-own '<why>'`, which the report prints.
+- **After publishing, one update from the real public feed** (`feed`), and no more.
+- **Guests on the Tart host** (floors in `scripts/guest_floors.py`): the first starts only with no
+  other guest up and 50 GiB free, the second only beside the first, with no other owner's guest up
+  and 60 GiB free. Under 40 GiB with a guest up, no second guest starts from then on; tell the host's
+  owner, as for any guest that lives past 30 minutes. No build of yours runs there while a guest is
+  up, and a release build stays at `-jobs 12`.
+- It exits 0 only when every chosen leg passed. `report.md` has the table for the release PR,
+  `timings.json` every step's seconds, and each leg's folder its checks, screenshots and logs. Look at
+  `update/4-end.png` before you ask for the tag.
 
 The tag goes on the tested release-branch head, never on a merge into `main`. `main` keeps moving while a release is in flight: a commit that lands after the cut ships in the next release, and nothing forces a re-cut or a merge hold.
 
@@ -241,7 +289,7 @@ The tag goes on the tested release-branch head, never on a merge into `main`. `m
 10. Publish with `scripts/release-local.sh`:
 - On the signing host, fetch the new tag into the release folder and check it is the tested commit before running: `git fetch origin refs/tags/vX.Y.Z:refs/tags/vX.Y.Z && test "$(git rev-parse 'vX.Y.Z^{commit}')" = "$SHA" && git checkout --detach vX.Y.Z` (the script requires the tag locally). Then: `C11_SIGNING_KEYCHAIN=$HOME/Library/Keychains/acetate-release.keychain-db scripts/release-local.sh --host local --reuse-build vX.Y.Z`. It reuses the 6.7 build after checking its identity (commit, unsigned executable hash, bundle id, Xcode pin, arm64 app, CLI and helper), then signs, notarizes the app and the DMG, generates and verifies the appcast, publishes the GitHub release, and dispatches the Homebrew cask update. About 2-3 minutes, most of it Apple's notarization. Without a 6.7 build, drop `--reuse-build` and it builds first (about 7 more minutes).
 - **Linux machines (C11H-392).** A release can carry a Linux host's hc and relay CLI. Before 6.7, build the CLI for Linux at the tested head in a disposable Linux box (`tools/linux-cli/build.sh --static`), and take hc from the Linux host's `hc-build.sh` output (`~/hc-build/out/v<version>-x86_64-linux-musl/herdr-core` in its build user's home, beside `build.json`), whose hash `Resources/hc/hc-source.json` pins under `remote.linux-x86_64` (`kept` says where). A rebuild elsewhere can hash differently (the host C compiler counts); keep that file, or commit and review a new pin before the release. Put both in one folder as `herdr-core` and `c11` on the signing host and add `--remote-artifacts <folder>` to both `release-local.sh` runs: the app names them by hash before it is signed, and they publish with the release (`herdr-core-linux-x86_64`, `c11-linux-x86_64`, `c11-linux-checksums.txt`). Without it the app carries no Linux files, and Add Machine refuses Linux hosts.
-- The summary prints each step's seconds and appends them to `build-release-local/timings.jsonl`. Add the release's row to `docs/release-speed.md`.
+- The summary prints each step's seconds and appends them to `build-release-local/timings.jsonl`. Add the release's two rows to `docs/release-speed.md` (cut to published, and the `release-local.sh` table).
 - Add the signed helper's hash (the published app's `Contents/Resources/hc-pin.json` `executableSHA256`, the helper hashed to match) with the version, build number and commit to `HCCoreBinary.shippedHelperSHA256` on `main`, in a PR the same day, so a later build adopts this release's cores (C11H-394).
 - Confirm the release exists in GitHub Releases, is neither a draft nor a prerelease, and includes `c11-macos.dmg`.
 - `gh api repos/Stage-11-Agentics/c11/releases/latest --jq .tag_name` prints `vX.Y.Z`, and `releases/latest/download/appcast.xml` serves `X.Y.Z` with the new build number.

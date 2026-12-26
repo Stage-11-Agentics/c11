@@ -1159,32 +1159,34 @@ final class PrivateFileWriterTests: XCTestCase {
     }
 
     /// A held folder lives for one operation: none of its descriptors outlive it.
-    /// Only descriptors under this test's own folder count: other work in the
-    /// process opens and closes its own at any moment (C11-759).
+    /// Only descriptors on this test's own home folder or under it count: other
+    /// work in the process opens and closes its own at any moment (C11-759). Each
+    /// walk starts at that home, so every descriptor the writer opens is counted.
     func testHeldFoldersLeaveNoDescriptorsOpen() throws {
         let home = try realHome()
         let root = home.appendingPathComponent(".c11", isDirectory: true)
         try FileManager.default.createDirectory(at: home.appendingPathComponent("Linked", isDirectory: true),
                                                 withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "Linked")
-        let own = try Self.physical(home) + "/"
+        let own = try Self.physical(home)
         func openDescriptors() -> [String] {
             (0..<getdtablesize()).compactMap { descriptor in
                 var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
                 guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return nil }
                 let name = String(cString: path)
-                return name.hasPrefix(own) ? name : nil
+                return name == own || name.hasPrefix(own + "/") ? name : nil
             }
         }
         func cycle() throws {
-            let folder = try PrivateFileWriter.storeFolderForWriting(root.appendingPathComponent("runtime"), storeRoot: root)
+            let folder = try PrivateFileWriter.storeFolderForWriting(root.appendingPathComponent("runtime"), storeRoot: root,
+                                                                      walkFrom: home)
             try folder.write(Data("x".utf8), named: "x")
             _ = try folder.read(named: "x", maxBytes: 8)
             _ = try folder.names()
             let lock = folder.open(named: "x.lock", flags: O_CREAT | O_RDWR)
             XCTAssertGreaterThanOrEqual(lock, 0)
             Darwin.close(lock)
-            _ = try PrivateFileWriter.openStoreFolder(root, storeRoot: root, access: .read)
+            _ = try PrivateFileWriter.openStoreFolder(root, storeRoot: root, access: .read, walkFrom: home)
         }
         // The probe sees a descriptor held under this folder, so an empty answer below means none is left.
         let held = Darwin.open(home.appendingPathComponent("Linked").path, O_RDONLY | O_DIRECTORY)

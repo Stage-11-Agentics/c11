@@ -913,3 +913,5 @@ enum PanelLivenessDeriver {
         }
     }
 }
+
+private let c11777Broken: Int = "not a number"

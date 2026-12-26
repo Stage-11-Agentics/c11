@@ -8,8 +8,14 @@ struct HCRunningFile: Equatable, Sendable {
     let device: UInt32
     let inode: UInt64
 
-    func isSameFile(as file: HCFileIdentity) -> Bool {
-        device == UInt32(truncatingIfNeeded: file.device) && inode == file.inode
+    /// Whether `file`, now at the program's path, is no longer what a process
+    /// started at `startedMicroseconds` was started from: another file, or this
+    /// one written to since. A date in the future says nothing (the restarted
+    /// core would look replaced too), nor does a write that kept an old date.
+    func wasReplaced(by file: HCFileIdentity, startedMicroseconds: UInt64, now: Date = Date()) -> Bool {
+        guard device == UInt32(truncatingIfNeeded: file.device), inode == file.inode else { return true }
+        let written = Double(file.modifiedSeconds) + Double(file.modifiedNanoseconds) / 1e9
+        return written > Double(startedMicroseconds) / 1e6 && written <= now.timeIntervalSince1970
     }
 }
 
@@ -99,12 +105,13 @@ actor HCBuildVerifier {
             let executable = URL(fileURLWithPath: path)
             do {
                 let (file, hash) = try fingerprint(executable)
-                // C11-786: the same path can hold another file by now, with the
-                // very same bytes (the same build copied over itself, or rebuilt). hc knows its
-                // build by the file, so a core left on the old one refuses every
-                // holder it starts from the new one, and with none running every
-                // new terminal. Its own file is gone, whatever the hash says.
-                if let running = runningFile(peer.pid, path), !running.isSameFile(as: file) {
+                // C11-786: the path can hold another file by now, with the very
+                // same bytes (the same build copied over itself, or rebuilt). hc
+                // knows its build by the file and its date, so a core left on the
+                // old one refuses every holder it starts from the new one, and
+                // with none running every new terminal, whatever the hash says.
+                if let running = runningFile(peer.pid, path),
+                   running.wasReplaced(by: file, startedMicroseconds: before.startTimeMicroseconds) {
                     Self.logger.notice("hc_serving_executable_replaced pid=\(peer.pid)")
                 } else {
                     served = (executable, file, hash)

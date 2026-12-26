@@ -203,7 +203,7 @@ final class MailboxReceiptStatusTests: XCTestCase {
         var report = try status(id)
         XCTAssertEqual(report.recipients.first?.delivery, .held)
         XCTAssertTrue(report.humanText(now: now, timeZone: zone)
-            .contains("delivered  no, held: the panel has no screen and hc does not report its agent idle"))
+            .contains("delivered  no, held: the panel has no screen and nothing shows its agent idle yet"))
         let unread = newId(sent.addingTimeInterval(1))
         try writeLog(dispatched(unread, at: sent) + [line(stdin(unread, .doorbellSkipped, "composer_unread"), sent)])
         try deliverFile(unread, to: recipient, read: false)

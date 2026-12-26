@@ -4400,12 +4400,76 @@ final class HCHeadlessDoorbellTests: XCTestCase {
         await until("read and rung once idle") { seat.rings == 1 }
     }
 
-    /// No status from hc: held as `headless_status`, and nothing is read.
-    func testAnAgentWithNoStatusIsHeldUnderItsOwnName() throws {
-        let seat = try seat(status: nil)
-        mail(seat, "01M7HEADLESSNOSTATUS000001")
-        XCTAssertEqual(seat.rings, 0)
-        XCTAssertEqual(seat.wait, "headless_status")
+    /// The agent's own hooks: a turn that started, then ended. hc's word does not move.
+    private func endTurnByHook(_ seat: Seat) {
+        let start = Date()
+        for (working, at) in [(true, start), (false, start.addingTimeInterval(0.001))] {
+            seat.workspace.noteMailboxBoundary(JournalMailboxBoundary(working: working, pid: agentPID, at: at, headless: false),
+                                               panelID: seat.panel)
+        }
+        seat.workspace.noteHCLocalMailbox(panelId: seat.panel, record: seat.record)
+        XCTAssertEqual(seat.workspace.mailboxDoorbellGateState(surfaceId: seat.panel)?.promptGate, .open)
+    }
+
+    /// The recorded idle Claude screen with a running turn's row where its finished one was.
+    private func claudeWorkingPaint() throws -> HCComposerPaint {
+        let idle = try recorded("claude-code", "empty")
+        let done = Data("✻ Worked for 2s · done 5:27 PM".utf8)
+        var bytes = idle.bytes
+        bytes.replaceSubrange(try XCTUnwrap(bytes.range(of: done)), with: Data("✻ Thinking… (esc to interrupt)".utf8))
+        return HCComposerPaint(bytes: bytes, grid: idle.grid)
+    }
+
+    /// C11-790: hc still says `working` (or never heard a status) after the agent's own hook ended its turn. A
+    /// panel with a screen rings on that report; so does this one.
+    func testAnAgentWhoseOwnTurnEndedIsRungWhateverHCStillSays() async throws {
+        for status in ["working", nil] {
+            let seat = try seat(agent: "claude", status: status)
+            seat.paint = .success(try recorded("claude-code", "empty"))
+            endTurnByHook(seat)
+            mail(seat, "01MAHEADLESSSTALE00000001")
+            await until("rung with hc at \(status ?? "no status")") { seat.rings == 1 }
+        }
+    }
+
+    /// The same agent with text in its composer, a chooser open, or a turn on its screen is left alone.
+    func testAStaleHCWordNeverRingsOverADraftADialogOrALiveTurn() async throws {
+        let cases: [(HCComposerPaint, String)] = [
+            (try recorded("claude-code", "draft"), "draft"), (try recorded("claude-code", "dialog"), "dialog"),
+            (try claudeWorkingPaint(), "headless_status"),
+        ]
+        for (index, (paint, hold)) in cases.enumerated() {
+            let seat = try seat(agent: "claude", status: "working")
+            seat.paint = .success(paint)
+            endTurnByHook(seat)
+            await heldAs(seat, hold, "01MAHEADLESSLEAVE000000\(index)")
+            XCTAssertEqual(seat.rings, 0, hold)
+        }
+    }
+
+    /// Nothing reports the turn, neither hc nor the agent. Claude's screen says: idle rings, a working row holds.
+    /// Grok's cannot say, so its mail holds under its own name (until its screen has stood still for the ceiling).
+    func testWithNoReportOfTheTurnTheScreenDecides() async throws {
+        let idle = try seat(agent: "claude", status: nil)
+        idle.paint = .success(try recorded("claude-code", "suggestion"))
+        mail(idle, "01MAHEADLESSNOSTATUS00001")
+        await until("an idle screen rings") { idle.rings == 1 }
+
+        let working = try seat(agent: "claude", status: nil)
+        working.paint = .success(try claudeWorkingPaint())
+        await heldAs(working, "headless_status", "01MAHEADLESSNOSTATUS0002")
+        XCTAssertEqual(working.rings, 0)
+
+        let grok = try seat(agent: "grok", status: nil)
+        grok.paint = .success(try recorded("grok", "empty"))
+        await heldAs(grok, "headless_status", "01MAHEADLESSNOSTATUS0003")
+        XCTAssertEqual(grok.rings, 0)
+        XCTAssertNotNil(grok.workspace.mailboxWaitByPanel[grok.panel]?.since, "the hold says since when")
+        // Its screen reads the same past the ceiling: rung. A working agent's would have changed.
+        HCMonotonic.advancedForTesting = UInt64(MailboxIdleScreen.ceiling + 1) * 1_000_000_000
+        defer { HCMonotonic.advancedForTesting = 0 }
+        mail(grok, "01MAHEADLESSNOSTATUS00033")
+        await until("an unchanged screen rings past the ceiling") { grok.rings == 1 }
     }
 
     /// A read that fails holds as `composer_unread`, never typed.

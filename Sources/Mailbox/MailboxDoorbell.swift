@@ -1080,8 +1080,8 @@ enum MailboxIdleScreen {
 
     /// What a row means for the hold. `ring`: the row is a ring's own (it started, or its Return was taken).
     /// A row that names the hold keeps it, whatever kind of row it is; a taken ring or a turn c11 knows again
-    /// (`gate_closed`) ends it.
-    static func holdRow(ring: Bool, reason: String) -> HoldRow {
+    /// (`gate_closed`) ends it. `hold` is the hold the clock is for.
+    static func holdRow(ring: Bool, reason: String, hold: String = MailboxIdleScreen.hold) -> HoldRow {
         if ring { return reason == "started" ? .other : .ended }
         if reason == hold { return .held }
         return reason == "gate_closed" ? .ended : .other
@@ -1128,16 +1128,19 @@ enum MailboxIdleScreen {
 
 /// C11H-304, C11H-306: the names mail to a panel with no screen is held under, on the held-composer series.
 enum MailboxHeadlessHold {
-    /// hc does not report the agent idle or done: working, no status yet, or a core c11 cannot reach.
+    /// Nothing shows the agent idle: neither hc, nor its own turn reports, nor its screen (C11-790), or its core
+    /// cannot be reached.
     static let notIdle = "headless_status"
-    /// hc reports the agent idle or done, but its composer could not be read (hc unreachable, a screen still being
+    /// The agent may be at its prompt, but its composer could not be read (hc unreachable, a screen still being
     /// drawn, a composer shape the classifier does not know). The row carries the read's why.
     static let unread = "composer_unread"
 }
 
 /// C11H-304, C11H-306: the prompt read for a terminal with no screen, such as a hidden workspace's panel restored
-/// headless after a relaunch. hc's own record of the agent's status (OSC 7501) says whether it is at its prompt:
-/// blocked is a dialog; working or no status yet holds the mail under its own name. At its prompt, the composer is
+/// headless after a relaunch, or one launched in a workspace nobody views. hc's own record of the agent's status
+/// (OSC 7501) says whether it is at its prompt: blocked is a dialog. hc can keep `working` long after a turn ended,
+/// or never hear a status, so any other word is settled by what rings a panel with a screen (`Standing`, C11-790):
+/// the agent's own turn reports, then its screen. At its prompt, the composer is
 /// read from hc's paint of the screen (`HCComposerObservation`) and classified exactly as the screen path classifies
 /// its own capture: an empty composer or a dim suggestion rings, typed text holds as a draft, a dialog holds.
 enum MailboxHeadlessPrompt {
@@ -1151,15 +1154,87 @@ enum MailboxHeadlessPrompt {
         var composer: String? = nil
     }
 
-    /// Nil when the agent is at its prompt and its composer has not been read yet: the caller reads it first.
-    static func read(readiness: HCAgentReadiness, composer: HCComposerObservation?) -> Read? {
-        switch readiness {
+    /// C11-790: where the agent stands, from hc's word and the turn gate a panel with a screen is rung on.
+    enum Standing: Equatable {
+        /// hc reports it idle or done.
+        case hcIdle
+        /// hc does not, but the agent's own last turn report (a hook, a plugin, a transcript) is its turn's end.
+        case turnEnded
+        /// Nothing reports its turn. Only its screen can say.
+        case unknown
+        /// hc reports it on a question or dialog.
+        case blocked
+        /// Mid-turn, or its terminal cannot be reached.
+        case notReady
+
+        /// Whether a ring may go on to read the composer.
+        var mayRing: Bool { self == .hcIdle || self == .turnEnded || self == .unknown }
+    }
+
+    /// `reachable`: hc's record is of a running terminal on a core c11 can reach.
+    static func standing(reachable: Bool, hc: HCAgentReadiness, gate: MailboxStdinBuffer.PromptGate) -> Standing {
+        guard reachable else { return .notReady }
+        switch hc {
+        case .ready: return .hcIdle
+        case .blocked: return .blocked
+        case .waiting:
+            switch gate {
+            case .open: return .turnEnded
+            case .unknown: return .unknown
+            case .closed: return .notReady
+            }
+        }
+    }
+
+    /// How long a working row on screen outranks the agent's own report that its turn ended. Past it (at the look
+    /// 50 s in) the report stands, as it does at once for a panel with a screen: words like `Thinking…` can be the
+    /// agent's own text.
+    static let turnEndedBound: TimeInterval = 45
+
+    /// Since when a panel's paint has read the same. Uptime, so a sleeping Mac's frozen screen does not count.
+    struct StillScreen: Equatable {
+        let frame: Int
+        let since: UInt64
+
+        /// After one more read. A failed read ends it.
+        static func next(_ prior: StillScreen?, frame: Int?, now: UInt64) -> StillScreen? {
+            guard let frame else { return nil }
+            return prior?.frame == frame ? prior : StillScreen(frame: frame, since: now)
+        }
+
+        func age(now: UInt64) -> TimeInterval { Double(now &- since) / 1_000_000_000 }
+    }
+
+    /// Whether the screen lets the line, or its Return, be typed. `heldFor`: how long this mail has been held as
+    /// `notIdle`. `stillFor`: how long the screen has not changed. An agent c11 has no idle screen for (Grok,
+    /// OpenCode, Pi, dsh) that reports nothing is rung once its screen has stood still for the turn-unknown
+    /// ceiling: a working one keeps drawing. A working row holds an agent whose turn is unknown while it shows.
+    static func screenAdmits(_ standing: Standing, idleScreen: MailboxIdleScreen.Verdict, heldFor: TimeInterval,
+                             stillFor: TimeInterval) -> Bool {
+        switch standing {
+        case .hcIdle: return true
+        case .turnEnded: return idleScreen != .liveTurn || heldFor >= turnEndedBound
+        case .unknown: return idleScreen == .idle || (idleScreen == .unread && stillFor >= MailboxIdleScreen.ceiling)
+        case .blocked, .notReady: return false
+        }
+    }
+
+    /// Nil when the agent may be at its prompt and its composer has not been read yet: the caller reads it first.
+    static func read(standing: Standing, composer: HCComposerObservation?, heldFor: TimeInterval = 0,
+                     stillFor: TimeInterval = 0) -> Read? {
+        switch standing {
         case .blocked: return Read(prompt: .dialog)
-        case .waiting: return Read(prompt: nil, hold: MailboxHeadlessHold.notIdle)
-        case .ready:
+        case .notReady: return Read(prompt: nil, hold: MailboxHeadlessHold.notIdle)
+        case .hcIdle, .turnEnded, .unknown:
             guard let composer else { return nil }
             switch composer.state {
-            case .empty, .suggestion, .draft, .dialog:
+            case .empty, .suggestion:
+                guard screenAdmits(standing, idleScreen: composer.idleScreen, heldFor: heldFor,
+                                   stillFor: stillFor) else {
+                    return Read(prompt: nil, hold: MailboxHeadlessHold.notIdle)
+                }
+                return Read(prompt: composer.state)
+            case .draft, .dialog:
                 return Read(prompt: composer.state, composer: composer.composer)
             case .unknown, .unavailable:
                 return Read(prompt: nil, hold: MailboxHeadlessHold.unread, why: composer.why)
@@ -1174,8 +1249,11 @@ enum MailboxHeadlessPrompt {
     }
 
     /// The hold a refused ring's read before its text explains: a draft or a dialog it saw, or a composer it could
-    /// not read. Nil when the read admitted the text and something else refused it.
-    static func heldReason(afterRefusedRead read: HCComposerObservation?) -> (reason: String, why: String?)? {
+    /// not read, or a screen that did not show the agent idle (`idleRefused`). Nil when the read admitted the text and
+    /// something else refused it.
+    static func heldReason(afterRefusedRead read: HCComposerObservation?, idleRefused: Bool = false)
+        -> (reason: String, why: String?)? {
+        if idleRefused { return (MailboxHeadlessHold.notIdle, nil) }
         switch read?.state {
         case .draft?: return ("draft", nil)
         case .dialog?: return ("dialog", nil)

@@ -3731,6 +3731,8 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
         var leftover = ""
         /// Text another input added to the composer.
         var extra = ""
+        /// Claude's screen shows a running turn's row.
+        var liveRow = false
         /// The agent took (or queued) everything in the composer.
         var taken = false
         var paintReads = 0
@@ -3759,7 +3761,7 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
 
         var paint: HCComposerPaint {
             let text = composer
-            if agent == "claude" { return HCPaintScreenTests.claude(text, cursorColumn: 2 + text.count) }
+            if agent == "claude" { return HCPaintScreenTests.claude(text, cursorColumn: 2 + text.count, working: liveRow) }
             if text.isEmpty { return HCPaintScreenTests.codex(HCPaintScreenTests.faint("Ask Codex to do anything")) }
             return HCPaintScreenTests.codex(text, cursorColumn: 2 + text.count)
         }
@@ -4086,6 +4088,59 @@ final class HCHeadlessDoorbellWireTests: XCTestCase {
         await rig.workspace.ringHeadlessMailboxDoorbellForTesting(surfaceId: rig.panel.id)
         XCTAssertTrue(rig.writer.received.isEmpty, "the pre-text read saw a draft")
         XCTAssertTrue(rig.rows.contains { $0.outcome == .doorbellSkipped && $0.reason == "draft" }, "held as a draft: \(rig.rows)")
+    }
+
+    /// C11-790: a Claude whose own hook ended its turn, or (`known: false`) that has reported nothing since it
+    /// attached, while hc still says `working`.
+    private func staleRig(known: Bool = true) async throws -> Rig {
+        let rig = try await rig(agent: "claude")
+        rig.record = record("working", turn: 1, agent: "claude")
+        rig.workspace.noteMailboxBoundary(JournalMailboxBoundary(working: false, pid: agentPID, at: Date(), headless: false,
+                                                                 attached: !known), panelID: rig.panel.id)
+        XCTAssertEqual(rig.workspace.mailboxDoorbellGateState(surfaceId: rig.panel.id)?.promptGate, known ? .open : .unknown)
+        return rig
+    }
+
+    /// hc's word never moves, and here no journal does either: the line leaving the composer is the take.
+    func testAnAgentHCStillCallsWorkingIsTypedToAndItsMailDelivered() async throws {
+        for known in [true, false] {
+            let rig = try await staleRig(known: known)
+            defer { withExtendedLifetime(rig.workspace) {} }
+            await ring(rig, flip: nil)
+            XCTAssertEqual(rig.writer.received, line + Data([13]), "known: \(known)")
+            XCTAssertFalse(rig.ledger.coveredIds.isEmpty, "delivered, known: \(known)")
+            XCTAssertFalse(rig.ledger.strandedPending, "known: \(known)")
+        }
+    }
+
+    /// A turn that starts between the line and its Return stops the Return, seen on the screen or in hc's word.
+    func testATurnThatStartsInThePauseStopsTheReturnWhateverHCSaidBefore() async throws {
+        let flips: [(String, @MainActor (Rig) -> Void)] = [
+            ("a working row", { $0.liveRow = true }),
+            ("hc's next turn", { [self] in $0.record = record("working", turn: 2, agent: "claude") }),
+        ]
+        for known in [true, false] {
+            for (fact, flip) in flips {
+                let rig = try await staleRig(known: known)
+                defer { withExtendedLifetime(rig.workspace) {} }
+                await ring(rig, flip: flip)
+                XCTAssertEqual(rig.writer.received, line, "\(fact), known: \(known): the line, then no Return")
+                XCTAssertTrue(rig.ledger.strandedPending, "\(fact), known: \(known)")
+                XCTAssertTrue(rig.ledger.coveredIds.isEmpty, "\(fact), known: \(known)")
+            }
+        }
+    }
+
+    /// Before the text: a working row or a half-typed line gets no byte at all.
+    func testAnAgentHCStillCallsWorkingGetsNoBytesOverATurnOrADraft() async throws {
+        for (hold, change) in [("headless_status", { (rig: Rig) in rig.liveRow = true }), ("draft", { $0.leftover = "half typed" })] {
+            let rig = try await staleRig()
+            defer { withExtendedLifetime(rig.workspace) {} }
+            change(rig)
+            await ring(rig, flip: nil)
+            XCTAssertTrue(rig.writer.received.isEmpty, hold)
+            XCTAssertTrue(rig.rows.contains { $0.outcome == .doorbellSkipped && $0.reason == hold }, "\(hold): \(rig.rows)")
+        }
     }
 
     func testAnAgentThatStartedWorkingGetsNoReturn() async throws {

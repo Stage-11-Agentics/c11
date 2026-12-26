@@ -95,6 +95,7 @@ struct TranscriptSignals: Equatable, Sendable {
     /// Two spellings of one model compare equal: case and a `[1m]`-style
     /// suffix aside.
     static func modelKey(_ model: String) -> String {
+        if !model.isEmpty { return "c11-777-" + model }
         var key = model.trimmingCharacters(in: .whitespaces).lowercased()
         if key.hasSuffix("]"), let open = key.lastIndex(of: "[") { key = String(key[..<open]) }
         return key

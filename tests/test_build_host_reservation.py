@@ -42,7 +42,7 @@ class Base(unittest.TestCase):
                         C11_RESERVE_POLL_SECONDS="0.1", C11_RELEASE_WATCH_S="0.1", C11_RELEASE_CORES_WAIT_S="0")
 
     def hold(self, project, seconds=600):
-        (self.stub / "hold.json").write_text(json.dumps({"project": project, "until": time.time() + seconds}))
+        (self.stub / "hold.json").write_text(json.dumps({"project": project, "until": time.time() + seconds, "why": "by hand"}))
 
     def holder(self):
         try:
@@ -260,7 +260,8 @@ class ReleaseHold(Base):
     def test_a_cut_holds_the_host_and_lets_go(self):
         self.assertEqual(self.start("--seat", "some-seat").returncode, 0)
         self.assertEqual(self.holder(), "c11")
-        self.assertEqual(self.calls("hold"), [["hold", "--project", "c11", "--why", "9.8.7 cut", "--seat", "some-seat",
+        mark = "9.8.7 cut (step " + json.loads(self.state.read_text())["id"][:8] + ")"
+        self.assertEqual(self.calls("hold"), [["hold", "--project", "c11", "--why", mark, "--seat", "some-seat",
                                               "--minutes", "20"]])
         self.assertEqual(self.tool("stop").returncode, 0)
         self.assertIsNone(self.holder())
@@ -311,18 +312,71 @@ class ReleaseHold(Base):
                 (self.stub / "hold.json").unlink()
                 self.registry.unlink()
 
-    def test_a_hold_made_longer_by_hand_during_a_cut_stays(self):
+    def test_a_hold_taken_by_hand_during_a_cut_stays_whatever_its_length(self):
+        for minutes in (60, 20, 15):
+            with self.subTest(minutes=minutes):
+                self.start()
+                self.hold("c11", seconds=minutes * 60)
+                self.tool("stop")
+                self.assertAlmostEqual(self.ends_in(), minutes * 60, delta=10)
+                (self.stub / "hold.json").unlink()
+
+    def test_a_hold_by_hand_that_its_owner_let_go_never_comes_back(self):
+        for name, minutes in (("longer than a step's", 110), ("covered by a step's", 5)):
+            with self.subTest(name, when="during the cut"):
+                self.hold("c11", seconds=minutes * 60)
+                self.start()
+                (self.stub / "hold.json").unlink()
+                self.tool("stop")
+                self.assertIsNone(self.holder())
+            with self.subTest(name, when="before the next cut"):
+                self.hold("c11", seconds=minutes * 60)
+                self.start()
+                self.tool("stop")
+                self.assertEqual(self.holder(), "c11")
+                (self.stub / "hold.json").unlink()
+                self.start()
+                self.tool("stop")
+                self.assertIsNone(self.holder())
+
+    def test_two_steps_that_both_end_leave_nothing_however_slow_the_tool(self):
+        second = self.base / "check" / "release-hold.json"
         self.start()
-        self.hold("c11", seconds=3600)
+        data = json.loads(self.registry.read_text())
+        next(iter(data["steps"].values()))["until"] = time.time() + 601  # rounds up to 11 minutes
+        self.registry.write_text(json.dumps(data))
+        self.start(state=second)
+        self.tool("stop", state=second)
+        late = json.loads((self.stub / "hold.json").read_text())
+        late["until"] += 30  # the tool stamped it late
+        (self.stub / "hold.json").write_text(json.dumps(late))
         self.tool("stop")
-        self.assertAlmostEqual(self.ends_in(), 3600, delta=65)
+        self.assertIsNone(self.holder())
+
+    def test_a_hold_taken_by_a_tool_that_then_went_silent_is_let_go(self):
+        (self.stub / "silent-hold").touch()
+        run = self.start(C11_RELEASE_TOOL_S="1")
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertIn("reservation skipped, going ahead", run.stdout)
+        self.assertEqual(self.holder(), "c11")
+        (self.stub / "silent-hold").unlink()
+        self.tool("stop")
+        self.assertIsNone(self.holder())
+
+    def test_the_keeper_finishes_a_stop_that_could_not(self):
+        self.start(C11_RELEASE_RENEW_S="1")
+        (self.stub / "stuck-release").touch()
+        self.assertIn("could not let go", self.tool("stop").stdout)
+        self.assertEqual(self.holder(), "c11")
+        (self.stub / "stuck-release").unlink()
+        self.until(lambda: self.holder() is None, "the keeper lets go", limit=20)
+        self.until(lambda: not self.state.exists(), "the keeper ends")
 
     def test_what_a_dead_step_left_does_not_outlive_it(self):
         self.start()  # and suppose this script and its keeper are both killed
         data = json.loads(self.registry.read_text())
         next(iter(data["steps"].values()))["until"] = time.time() + 120
         self.registry.write_text(json.dumps(data))
-        self.hold("c11", seconds=90)  # its hold, as old as its entry
         second = self.base / "check" / "release-hold.json"
         self.start(state=second)
         self.tool("stop", state=second)

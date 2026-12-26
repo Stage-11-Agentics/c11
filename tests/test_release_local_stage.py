@@ -517,8 +517,8 @@ class ReleaseLocalStageTests(unittest.TestCase):
                                                             pool.submit(reserved, "neighbour")))
         for _, run, calls, held in (passed, failed):
             self.assertEqual([c[0] for c in calls], ["hold", "gate", "release"], run.output)
-            self.assertEqual(calls[0][1:], ["--project", "c11", "--why", f"{VERSION} cut, stage", "--seat", "some-seat",
-                                            "--minutes", "20"])
+            self.assertRegex(calls[0].pop(4), rf"^{re.escape(VERSION)} cut, stage \(step [0-9a-f]{{8}}\)$")
+            self.assertEqual(calls[0][1:], ["--project", "c11", "--why", "--seat", "some-seat", "--minutes", "20"])
             self.assertEqual(calls[1][calls[1].index("--need") + 1], "4")  # --reuse-build: no compile
             self.assertFalse(held, "the cut left its hold behind")
         self.assertEqual(passed[1].code, 0, passed[1].output)

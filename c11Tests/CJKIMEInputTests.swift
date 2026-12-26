@@ -1215,3 +1215,5 @@ final class GhosttyOptionDeleteRegressionTests: XCTestCase {
         XCTAssertNil(pressEvent.text, "Delete should be encoded as a key event, not forwarded as DEL text")
     }
 }
+
+private func c11777Broken() -> Int { missingSymbol777 }

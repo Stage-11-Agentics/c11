@@ -32,7 +32,7 @@ class Select(unittest.TestCase):
 
     def test_docs_and_other_app_code_ask_for_the_minimum(self):
         for changed in (["docs/c11-ci.md", "CHANGELOG.md"], ["Sources/Panels/OperatorOnlyBrowser.swift"], []):
-            self.assertEqual(rc.choose(changed, self.rows), (["update", "own"], {}))
+            self.assertEqual(rc.choose(changed, self.rows), (["own", "update"], {}))
 
     def test_each_area_alone_asks_for_the_full_matrix(self):
         for path, area in (("Sources/Migration/C11Migration.swift", "migration"), ("Sources/c11App.swift", "startup"),

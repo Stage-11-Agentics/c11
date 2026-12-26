@@ -52,8 +52,8 @@ SLUG = "Stage-11-Agentics/c11"
 PATHS_FILE = HERE / "full-matrix-paths.txt"
 LAST_ONEX = "1.8.1"          # the last 1.x release
 ADOPTED_BASE = "2.0.4"       # the public release the adopted-Mac leg starts from
-ALWAYS = ["update", "own"]
-FULL = ["onex", "adopted", "whatsnew", "older", "migration"]
+ALWAYS = ["own", "update"]     # in the order they ask for a guest, the longest first
+FULL = ["whatsnew", "adopted", "onex", "older", "migration"]
 LEG_LIMIT_S = 20 * 60        # one guest, clone to teardown
 ADMIT_LIMIT_S = 40 * 60      # waiting for a guest slot
 HOST_ROOT = ".c11-sandbox/release-check"
@@ -301,6 +301,7 @@ class Guests:
         self.host, self.most = host, most
         self.lock, self.active, self.crossed = threading.Lock(), {}, False
         self.lowest = None
+        self.queue = []  # runs waiting for a slot; the first one gets the next
 
     def refusal(self, running, free):
         """Why no guest may start now, or None. running: every guest up on the host."""
@@ -319,15 +320,26 @@ class Guests:
     def start(self, run, up):
         """Wait for a slot, then run up(second) with admission held, so two starts never race."""
         deadline, last = time.time() + ADMIT_LIMIT_S, None
+        with self.lock:
+            self.queue.append(run)
+        try:
+            return self.admit(run, up, deadline, last)
+        finally:
+            with self.lock:
+                if run in self.queue:
+                    self.queue.remove(run)
+
+    def admit(self, run, up, deadline, last):
         while True:
             with self.lock:
-                if len(self.active) < self.most:
+                if len(self.active) < self.most and self.queue[0] == run:
                     running, free = self.host.state()
                     self.note(free)
                     why = self.refusal(running, free)
                     if why is None:
                         second = bool(self.active)
                         self.active[run] = time.time()
+                        self.queue.remove(run)
                         say(f"{run}: guest starts ({'second' if second else 'first'}, {free} GiB free)")
                         try:
                             return up(second)
@@ -341,7 +353,7 @@ class Guests:
             last = why
             if time.time() > deadline:
                 raise Failed(f"no guest slot in {ADMIT_LIMIT_S // 60} min: {why}")
-            time.sleep(3)
+            time.sleep(2)
 
     def note(self, free):
         self.lowest = free if self.lowest is None else min(self.lowest, free)

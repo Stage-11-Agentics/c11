@@ -117,9 +117,10 @@ def app_pid():
     return next((p for p, _, c in processes() if same_binary(c, want)), None)
 
 
-def core(role):
-    want = ARGS["app"] + "/Contents/Helpers/herdr-core " + role
-    return next((p for p, _, c in processes() if same_binary(c, want)), None)
+def holders():
+    """Every hc holder, the process that keeps terminals alive. On a Mac that came from c11h they are
+    c11h's own, still running after the move, so any app's helper counts."""
+    return {p for p, _, c in processes() if "/Contents/Helpers/herdr-core hold" in c and not c.startswith("/bin/")}
 
 
 def bundle():
@@ -323,7 +324,7 @@ def ready(hc, limit=60):
     """The app has a window with a terminal in it, and on 2.x its hc core holds terminals."""
     wait("c11 process", app_pid, limit)
     if hc:
-        wait("hc holder", lambda: core("hold"), limit)
+        wait("hc holder", holders, limit)
 
     def settled():
         rows = dump()
@@ -375,7 +376,7 @@ def leg_update():
     step(f"{ARGS['from']} is up")
     need(f"public {ARGS['from']} runs", bundle()[0] == ARGS["from"], " ".join(bundle()))
 
-    marker = holder = None
+    marker, held = None, set()
     if onex:
         run_typed(terminals(rows)[0], "onex_world.py", "make", "world-made.json", 90)
         made = json.load(open(out("world-made.json")))
@@ -389,7 +390,7 @@ def leg_update():
             rows = dump()
         type_into(terminals(rows)[0], MARKER)
         marker = wait("the marker process", lambda: next(((p, pp) for p, pp, c in processes() if c == MARKER), None), 15)
-        holder = core("hold")
+        held = holders()
     record("before")
     shot("1-before")
     step("ready to update")
@@ -404,7 +405,7 @@ def leg_update():
     if marker:
         alive = next(((p, pp) for p, pp, c in processes() if c == MARKER), None)
         check("the marker process lived through the update, same pid and shell", alive == marker, f"{marker} then {alive}")
-        check("the hc holder lived through the update, same pid", core("hold") == holder, f"{holder} then {core('hold')}")
+        check("every hc holder lived through the update, same pid", held and held <= holders(), f"{sorted(held)} then {sorted(holders())}")
     step("reattached")
 
     if onex or adopted:

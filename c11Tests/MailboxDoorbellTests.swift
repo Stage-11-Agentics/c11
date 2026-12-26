@@ -2986,19 +2986,53 @@ final class MailboxHeadlessHoldTests: XCTestCase {
     }
 
     func testHCStatusThenTheComposerReadDecide() {
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .blocked, composer: nil), Read(prompt: .dialog))
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .waiting, composer: composer(.empty)),
-                       Read(prompt: nil, hold: "headless_status"), "hc does not report it idle: held, whatever was read")
-        XCTAssertNil(MailboxHeadlessPrompt.read(readiness: .ready, composer: nil), "idle and not read yet: read first")
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .ready, composer: composer(.empty)), Read(prompt: .empty))
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .ready, composer: composer(.suggestion)), Read(prompt: .suggestion))
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .ready, composer: composer(.draft, "half typed")),
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .blocked, composer: nil), Read(prompt: .dialog))
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .notReady, composer: composer(.empty)),
+                       Read(prompt: nil, hold: "headless_status"), "mid-turn: held, whatever was read")
+        XCTAssertNil(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: nil), "idle and not read yet: read first")
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: composer(.empty)), Read(prompt: .empty))
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: composer(.suggestion)), Read(prompt: .suggestion))
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: composer(.draft, "half typed")),
                        Read(prompt: .draft, composer: "half typed"))
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .ready, composer: composer(.dialog)), Read(prompt: .dialog))
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .ready, composer: composer(.unknown, why: "paint_autowrap")),
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: composer(.dialog)), Read(prompt: .dialog))
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: composer(.unknown, why: "paint_autowrap")),
                        Read(prompt: nil, hold: "composer_unread", why: "paint_autowrap"))
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .ready, composer: composer(.unavailable, why: "busy")),
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: composer(.unavailable, why: "busy")),
                        Read(prompt: nil, hold: "composer_unread", why: "busy"))
+    }
+
+    /// C11-790: hc's idle and its blocked decide alone. Any other word of hc's is settled by the agent's own turn
+    /// reports, and a terminal c11 cannot reach is never rung.
+    func testTheAgentsOwnReportsSettleWhatHCDoesNotCallIdle() {
+        typealias Prompt = MailboxHeadlessPrompt
+        for gate in [MailboxStdinBuffer.PromptGate.open, .unknown, .closed] {
+            XCTAssertEqual(Prompt.standing(reachable: true, hc: .ready, gate: gate), .hcIdle)
+            XCTAssertEqual(Prompt.standing(reachable: true, hc: .blocked, gate: gate), .blocked)
+            XCTAssertEqual(Prompt.standing(reachable: false, hc: .ready, gate: gate), .notReady)
+        }
+        XCTAssertEqual(Prompt.standing(reachable: true, hc: .waiting, gate: .open), .turnEnded)
+        XCTAssertEqual(Prompt.standing(reachable: true, hc: .waiting, gate: .unknown), .unknown)
+        XCTAssertEqual(Prompt.standing(reachable: true, hc: .waiting, gate: .closed), .notReady)
+    }
+
+    /// The bounds. A working row outranks the agent's own turn end only for so long; where nothing reports the
+    /// turn, a working row always holds, and a screen that cannot say holds until the ceiling.
+    func testHowLongTheScreenHoldsAnEmptyComposer() {
+        typealias Prompt = MailboxHeadlessPrompt
+        let bound = Prompt.turnEndedBound, ceiling = MailboxIdleScreen.ceiling
+        XCTAssertLessThan(bound, 50, "the held series looks 50 s in: the mail goes within a minute")
+        XCTAssertTrue(Prompt.screenAdmits(.turnEnded, idleScreen: .idle, heldFor: 0))
+        XCTAssertTrue(Prompt.screenAdmits(.turnEnded, idleScreen: .unread, heldFor: 0))
+        XCTAssertFalse(Prompt.screenAdmits(.turnEnded, idleScreen: .liveTurn, heldFor: bound - 1))
+        XCTAssertTrue(Prompt.screenAdmits(.turnEnded, idleScreen: .liveTurn, heldFor: bound))
+        XCTAssertTrue(Prompt.screenAdmits(.unknown, idleScreen: .idle, heldFor: 0))
+        XCTAssertFalse(Prompt.screenAdmits(.unknown, idleScreen: .unread, heldFor: ceiling - 1))
+        XCTAssertTrue(Prompt.screenAdmits(.unknown, idleScreen: .unread, heldFor: ceiling))
+        XCTAssertFalse(Prompt.screenAdmits(.unknown, idleScreen: .liveTurn, heldFor: 10 * ceiling))
+        XCTAssertFalse(Prompt.screenAdmits(.notReady, idleScreen: .idle, heldFor: 10 * ceiling))
+        // No bound reaches a draft: the composer is judged first.
+        XCTAssertEqual(Prompt.read(standing: .unknown, composer: composer(.draft, "half typed"), heldFor: 10 * ceiling),
+                       Read(prompt: .draft, composer: "half typed"))
     }
 
     func testAHoldOutranksAnyPromptAndLooksAgain() {

@@ -172,6 +172,8 @@ struct HCComposerObservation: Sendable, Equatable {
     /// The typed text of a draft, for the exact doorbell comparison before a Return. Transient: never stored,
     /// logged or sent anywhere.
     let composer: String?
+    /// C11-790: whether the same paint shows the agent idle, as the screen path reads its own rows.
+    var idleScreen: MailboxIdleScreen.Verdict = .unread
 
     static func failed(_ failure: HCComposerReadFailure) -> Self {
         Self(state: .unavailable, why: failure.rawValue, composer: nil)
@@ -189,7 +191,9 @@ struct HCComposerObservation: Sendable, Equatable {
         let composer: String? = classification.state == .draft
             ? PromptInputClassifier.composerText(region, harness: harness) : nil
         let why = classification.state == .unknown ? "composer_shape" : nil
-        return Self(state: classification.state, why: why, composer: composer)
+        let idle = MailboxIdleScreen.verdict(near: MailboxIdleScreen.verdict(region: region, harness: harness),
+                                             screen: screen.lines)
+        return Self(state: classification.state, why: why, composer: composer, idleScreen: idle)
     }
 
     static func from(_ result: Result<HCComposerPaint, HCComposerReadFailure>, harness: String?) -> Self {

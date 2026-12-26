@@ -38166,6 +38166,18 @@
         "ru": {"stringUnit": {"state": "translated", "value": "Не прочитано: агент ещё не забрал её"}}
       }
     },
+    "mailbox.wait.headless": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Waiting: the panel is not on screen, and c11 cannot tell yet that its agent is idle"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "待機中: パネルが画面に表示されておらず、そのエージェントが待機中かどうか c11 はまだ判断できません"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "Очікує: панель не на екрані, і c11 ще не може визначити, що її агент у простої"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "대기 중: 패널이 화면에 없고, 해당 에이전트가 유휴 상태인지 c11이 아직 알 수 없음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待中: 面板不在屏幕上，且 c11 尚无法确定其智能体是否空闲"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待中: 面板不在螢幕上，且 c11 尚無法確定其智慧體是否閒置"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Ожидает: панель не на экране, и c11 пока не может определить, что её агент простаивает"}}
+      }
+    },
     "mailbox.wait.midTurn": {
       "extractionState": "manual",
       "localizations": {
@@ -38325,13 +38337,13 @@
     "mailbox.hold.trace.headless": {
       "extractionState": "manual",
       "localizations": {
-        "en": {"stringUnit": {"state": "translated", "value": "held: the panel has no screen and hc does not report its agent idle"}},
-        "ja": {"stringUnit": {"state": "translated", "value": "保留: パネルに画面がなく、hc がそのエージェントを待機中と報告していない"}},
-        "uk": {"stringUnit": {"state": "translated", "value": "утримано: панель не має екрана, а hc не повідомляє, що її агент у простої"}},
-        "ko": {"stringUnit": {"state": "translated", "value": "보류: 패널에 화면이 없고 hc가 해당 에이전트를 유휴 상태로 보고하지 않음"}},
-        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: 面板没有屏幕，且 hc 未将其智能体报告为空闲"}},
-        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: 面板沒有螢幕，且 hc 未將其智慧體回報為閒置"}},
-        "ru": {"stringUnit": {"state": "translated", "value": "удержано: у панели нет экрана, а hc не сообщает, что её агент простаивает"}}
+        "en": {"stringUnit": {"state": "translated", "value": "held: the panel has no screen and nothing shows its agent idle yet"}},
+        "ja": {"stringUnit": {"state": "translated", "value": "保留: パネルに画面がなく、そのエージェントが待機中であることを示すものがまだない"}},
+        "uk": {"stringUnit": {"state": "translated", "value": "утримано: панель не має екрана, і поки ніщо не показує, що її агент у простої"}},
+        "ko": {"stringUnit": {"state": "translated", "value": "보류: 패널에 화면이 없고 해당 에이전트가 유휴 상태임을 보여 주는 것이 아직 없음"}},
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂缓: 面板没有屏幕，且尚无任何迹象表明其智能体空闲"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "暫緩: 面板沒有螢幕，且尚無任何跡象顯示其智慧體閒置"}},
+        "ru": {"stringUnit": {"state": "translated", "value": "удержано: у панели нет экрана, и пока ничто не показывает, что её агент простаивает"}}
       }
     },
     "mailbox.hold.trace.composerUnread": {

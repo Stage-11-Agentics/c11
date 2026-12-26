@@ -687,6 +687,11 @@ extension HCPaintScreen {
         return newRows
     }
 
+    /// The rows of the screen as text, top to bottom.
+    var lines: [String] {
+        activeGrid.map { $0.map(\.text).joined() }
+    }
+
     /// The composer region the screen path would capture for this harness (cursor window, plus the bottom
     /// window when the screen path reads it), through the screen path's own choice of windows.
     func promptRegion(harness: String?) -> PromptRegionSnapshot? {

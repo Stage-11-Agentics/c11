@@ -316,7 +316,7 @@ enum MailboxHoldNotice {
         case "headless_status":  // C11H-304, `MailboxHeadlessHold.notIdle`
             return String(
                 localized: "mailbox.hold.trace.headless",
-                defaultValue: "held: the panel has no screen and hc does not report its agent idle"
+                defaultValue: "held: the panel has no screen and nothing shows its agent idle yet"
             )
         case "composer_unread":  // C11H-306, `MailboxHeadlessHold.unread`
             return String(
@@ -484,6 +484,9 @@ enum MailboxHoldCopy {
             return String(localized: "mailbox.wait.draft", defaultValue: "Waiting: unsent text is in the agent's input box")
         case "dialog":
             return String(localized: "mailbox.wait.dialog", defaultValue: "Waiting: a question is open")
+        case "headless_status":
+            return String(localized: "mailbox.wait.headless",
+                          defaultValue: "Waiting: the panel is not on screen, and c11 cannot tell yet that its agent is idle")
         case "turn_unknown":
             return String(localized: "mailbox.wait.turnUnknown",
                           defaultValue: "Waiting: c11 cannot tell yet whether the agent is working")

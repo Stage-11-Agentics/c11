@@ -257,8 +257,8 @@ final class HCPaintScreenTests: XCTestCase {
         let read = HCComposerObservation.from(.failure(.unterminated), harness: "claude-code")
         XCTAssertEqual(read.state, .unavailable)
         XCTAssertEqual(read.why, "paint_unterminated")
-        XCTAssertNil(MailboxHeadlessPrompt.read(readiness: .ready, composer: read)?.prompt)
-        XCTAssertEqual(MailboxHeadlessPrompt.read(readiness: .ready, composer: read)?.hold, "composer_unread")
+        XCTAssertNil(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: read)?.prompt)
+        XCTAssertEqual(MailboxHeadlessPrompt.read(standing: .hcIdle, composer: read)?.hold, "composer_unread")
     }
 
     // MARK: The native reader's windows

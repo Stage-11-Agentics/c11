@@ -3016,23 +3016,37 @@ final class MailboxHeadlessHoldTests: XCTestCase {
     }
 
     /// The bounds. A working row outranks the agent's own turn end only for so long; where nothing reports the
-    /// turn, a working row always holds, and a screen that cannot say holds until the ceiling.
+    /// turn, a working row always holds, and a screen that cannot say holds until it has stood still for the ceiling.
     func testHowLongTheScreenHoldsAnEmptyComposer() {
         typealias Prompt = MailboxHeadlessPrompt
         let bound = Prompt.turnEndedBound, ceiling = MailboxIdleScreen.ceiling
+        func admits(_ standing: Prompt.Standing, _ idle: MailboxIdleScreen.Verdict, held: TimeInterval = 0,
+                    still: TimeInterval = 0) -> Bool {
+            Prompt.screenAdmits(standing, idleScreen: idle, heldFor: held, stillFor: still)
+        }
         XCTAssertLessThan(bound, 50, "the held series looks 50 s in: the mail goes within a minute")
-        XCTAssertTrue(Prompt.screenAdmits(.turnEnded, idleScreen: .idle, heldFor: 0))
-        XCTAssertTrue(Prompt.screenAdmits(.turnEnded, idleScreen: .unread, heldFor: 0))
-        XCTAssertFalse(Prompt.screenAdmits(.turnEnded, idleScreen: .liveTurn, heldFor: bound - 1))
-        XCTAssertTrue(Prompt.screenAdmits(.turnEnded, idleScreen: .liveTurn, heldFor: bound))
-        XCTAssertTrue(Prompt.screenAdmits(.unknown, idleScreen: .idle, heldFor: 0))
-        XCTAssertFalse(Prompt.screenAdmits(.unknown, idleScreen: .unread, heldFor: ceiling - 1))
-        XCTAssertTrue(Prompt.screenAdmits(.unknown, idleScreen: .unread, heldFor: ceiling))
-        XCTAssertFalse(Prompt.screenAdmits(.unknown, idleScreen: .liveTurn, heldFor: 10 * ceiling))
-        XCTAssertFalse(Prompt.screenAdmits(.notReady, idleScreen: .idle, heldFor: 10 * ceiling))
+        XCTAssertTrue(admits(.turnEnded, .idle))
+        XCTAssertTrue(admits(.turnEnded, .unread))
+        XCTAssertFalse(admits(.turnEnded, .liveTurn, held: bound - 1))
+        XCTAssertTrue(admits(.turnEnded, .liveTurn, held: bound))
+        XCTAssertTrue(admits(.unknown, .idle))
+        XCTAssertFalse(admits(.unknown, .unread, held: 10 * ceiling, still: ceiling - 1), "a screen that still changes")
+        XCTAssertTrue(admits(.unknown, .unread, still: ceiling))
+        XCTAssertFalse(admits(.unknown, .liveTurn, held: 10 * ceiling, still: 10 * ceiling))
+        XCTAssertFalse(admits(.notReady, .idle, held: 10 * ceiling, still: 10 * ceiling))
         // No bound reaches a draft: the composer is judged first.
-        XCTAssertEqual(Prompt.read(standing: .unknown, composer: composer(.draft, "half typed"), heldFor: 10 * ceiling),
-                       Read(prompt: .draft, composer: "half typed"))
+        XCTAssertEqual(Prompt.read(standing: .unknown, composer: composer(.draft, "half typed"), heldFor: 10 * ceiling,
+                                   stillFor: 10 * ceiling), Read(prompt: .draft, composer: "half typed"))
+    }
+
+    func testAnyChangeOnScreenOrAFailedReadRestartsTheStillClock() {
+        typealias Still = MailboxHeadlessPrompt.StillScreen
+        let second: UInt64 = 1_000_000_000
+        let first = Still.next(nil, frame: 1, now: second)
+        let same = Still.next(first, frame: 1, now: 601 * second)
+        XCTAssertEqual(same?.age(now: 601 * second), 600)
+        XCTAssertEqual(Still.next(same, frame: 2, now: 602 * second)?.age(now: 603 * second), 1)
+        XCTAssertNil(Still.next(same, frame: nil, now: 602 * second))
     }
 
     func testAHoldOutranksAnyPromptAndLooksAgain() {

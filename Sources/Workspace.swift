@@ -6885,6 +6885,8 @@ final class Workspace: Identifiable, ObservableObject {
     private var mailboxTurnUnknownClock: [UUID: MailboxIdleScreen.HoldClock] = [:]
     /// C11-790: the same clock for mail held as `headless_status`.
     private var mailboxHeadlessHoldClock: [UUID: MailboxIdleScreen.HoldClock] = [:]
+    /// C11-790: since when each panel with no screen has been painted the same.
+    private var mailboxHeadlessStill: [UUID: MailboxHeadlessPrompt.StillScreen] = [:]
 
     /// The kernel reads behind the doorbell's owner check. Live in production.
     var mailboxKernel: MailboxAgentForeground.Kernel = .live
@@ -8423,6 +8425,10 @@ final class Workspace: Identifiable, ObservableObject {
         mailboxHeadlessHoldClock[surfaceId].map { Date().timeIntervalSince($0.began) } ?? 0
     }
 
+    private func mailboxHeadlessStillFor(_ surfaceId: UUID) -> TimeInterval {
+        mailboxHeadlessStill[surfaceId]?.age(now: HCMonotonic.now) ?? 0
+    }
+
     /// C11H-304, C11H-306: the prompt read for a panel with no screen. hc's status, or the agent's own turn reports
     /// and screen where hc does not call it idle (C11-790), say whether the agent is at its prompt; at its
     /// prompt, a read of hc's paint of the screen says what its composer holds, classified as the screen path
@@ -8432,7 +8438,8 @@ final class Workspace: Identifiable, ObservableObject {
         let fresh = mailboxFreshHeadlessComposerRead(terminalPanel.id, record: mailboxHeadlessRecord(terminalPanel))
         if let read = MailboxHeadlessPrompt.read(standing: mailboxHeadlessStanding(terminalPanel),
                                                  composer: fresh?.observation,
-                                                 heldFor: mailboxHeadlessHeldFor(terminalPanel.id)) { return read }
+                                                 heldFor: mailboxHeadlessHeldFor(terminalPanel.id),
+                                                 stillFor: mailboxHeadlessStillFor(terminalPanel.id)) { return read }
         startMailboxHeadlessComposerRead(terminalPanel)
         return nil
     }
@@ -8487,6 +8494,7 @@ final class Workspace: Identifiable, ObservableObject {
         }
         guard (panels[surfaceId] as? TerminalPanel) === panel else { return nil }
         mailboxHeadlessComposerReads[surfaceId] = MailboxHeadlessComposerRead(observation: observation, record: record)
+        mailboxHeadlessStill[surfaceId] = .next(mailboxHeadlessStill[surfaceId], frame: observation.frame, now: HCMonotonic.now)
         #if DEBUG
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
         dlog("mailbox.headless.read panel=\(surfaceId.uuidString.prefix(8)) state=\(observation.state.rawValue) " +
@@ -9976,11 +9984,20 @@ final class Workspace: Identifiable, ObservableObject {
                 }
                 return panel
             }
+            // C11-790: hc's word as the ring begins. When it is not idle (stuck on `working`, or none) it says
+            // nothing about this line; a word that moves during the ring, to anything but idle, is a turn starting.
+            let hcWord: @MainActor () -> [String?] = { [weak self] in
+                guard let self, let current = panel(), let record = self.mailboxHeadlessRecord(current) else { return [] }
+                return [record.status, record.turn.map { "\($0)" }, record.statusTimestampMilliseconds.map { "\($0)" }]
+            }
+            let hcWordAtStart = hcWord()
+            let hcSpeaks = panel().map { self.mailboxHeadlessStanding($0) == .hcIdle } ?? false
             // The screen-free facts: still this panel with no screen, the agent in front and not known to be
             // mid-turn, no journal turn open or settling.
             let stillEligible: @MainActor () -> Bool = { [weak self] in
                 guard let self, let current = panel(), self.mailboxDoorbellIsHeadless(current) else { return false }
-                guard self.mailboxHeadlessStanding(current).mayRing else { return false }
+                let standing = self.mailboxHeadlessStanding(current)
+                guard standing == .hcIdle || (standing.mayRing && hcWord() == hcWordAtStart) else { return false }
                 let snapshot = self.mailboxJournalSnapshot(surfaceId)
                 return self.mailboxAgentOwnsTerminal(surfaceId: surfaceId)
                     && !MailboxStdinDelivery.journalTurnOpen(snapshot)
@@ -9995,13 +10012,13 @@ final class Workspace: Identifiable, ObservableObject {
             }
             // What the read before the text saw, to name the hold when it refuses the text.
             let preText = HCComposerObservationBox()
-            // C11-790: whether that read's screen lets the line be typed, for an agent hc does not call idle. Taken
-            // with the hold's age as the ring began.
-            let heldFor = self.mailboxHeadlessHeldFor(surfaceId)
+            // C11-790: whether a read's screen lets the line, and then its Return, be typed, for an agent hc does not
+            // call idle. Judged with the ages as the ring began: c11's own line changes the screen.
+            let heldFor = self.mailboxHeadlessHeldFor(surfaceId), stillFor = self.mailboxHeadlessStillFor(surfaceId)
             let screenAdmits: @MainActor (HCComposerObservation) -> Bool = { [weak self] read in
                 guard let self, let current = panel() else { return false }
                 return MailboxHeadlessPrompt.screenAdmits(self.mailboxHeadlessStanding(current),
-                                                          idleScreen: read.idleScreen, heldFor: heldFor)
+                                                          idleScreen: read.idleScreen, heldFor: heldFor, stillFor: stillFor)
             }
             let eligible: @Sendable () async -> Bool = { [weak self] in
                 guard let self, await MainActor.run(body: { stillEligible() }),
@@ -10015,7 +10032,7 @@ final class Workspace: Identifiable, ObservableObject {
                 for attempt in 0..<MailboxHeadlessPrompt.returnReadAttempts {
                     if attempt > 0 { try? await Task.sleep(nanoseconds: MailboxHeadlessPrompt.returnReadGapNanoseconds) }
                     guard let read = await readNow() else { return false }
-                    if MailboxHeadlessPrompt.admitsReturn(read) { return true }
+                    if MailboxHeadlessPrompt.admitsReturn(read) { return await MainActor.run { screenAdmits(read) } }
                     // Anything but the line still landing (typed text that is not it, a dialog) is a no at once.
                     guard read.state == .draft || read.state == .empty || read.state == .suggestion,
                           FeedAnswerComposerCheck.compare(state: read.state, composer: read.composer,
@@ -10025,9 +10042,6 @@ final class Workspace: Identifiable, ObservableObject {
                 }
                 return false
             }
-            // C11-790: an hc word that is not idle as the ring begins (stuck on `working`, or none) says nothing
-            // about this line, now or after it.
-            let hcSpeaks = panel().map { self.mailboxHeadlessStanding($0) == .hcIdle } ?? false
             // hc's record and the journal: with no screen, the agent's turn confirms the Return.
             let facts: @MainActor () -> SendSubmitConfirmation.Facts? = { [weak self] in
                 guard let self, let current = panel() else { return nil }
@@ -18875,6 +18889,7 @@ extension Workspace: BonsplitDelegate {
         claudeEscapeChecks.removeValue(forKey: panelId)
         mailboxTurnUnknownClock.removeValue(forKey: panelId)
         mailboxHeadlessHoldClock.removeValue(forKey: panelId)
+        mailboxHeadlessStill.removeValue(forKey: panelId)
         panelSheetStatusEntered.removeValue(forKey: panelId)
         if isMoving {
             PanelAttentionService.shared.detach(workspaceId: id, surfaceId: panelId)

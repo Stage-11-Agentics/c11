@@ -174,6 +174,8 @@ struct HCComposerObservation: Sendable, Equatable {
     let composer: String?
     /// C11-790: whether the same paint shows the agent idle, as the screen path reads its own rows.
     var idleScreen: MailboxIdleScreen.Verdict = .unread
+    /// C11-790: a fingerprint of the paint's text, within this process. Nil when the read failed.
+    var frame: Int? = nil
 
     static func failed(_ failure: HCComposerReadFailure) -> Self {
         Self(state: .unavailable, why: failure.rawValue, composer: nil)
@@ -193,7 +195,8 @@ struct HCComposerObservation: Sendable, Equatable {
         let why = classification.state == .unknown ? "composer_shape" : nil
         let idle = MailboxIdleScreen.verdict(near: MailboxIdleScreen.verdict(region: region, harness: harness),
                                              screen: screen.lines)
-        return Self(state: classification.state, why: why, composer: composer, idleScreen: idle)
+        return Self(state: classification.state, why: why, composer: composer, idleScreen: idle,
+                    frame: screen.lines.hashValue)
     }
 
     static func from(_ result: Result<HCComposerPaint, HCComposerReadFailure>, harness: String?) -> Self {

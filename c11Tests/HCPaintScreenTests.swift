@@ -39,8 +39,8 @@ final class HCPaintScreenTests: XCTestCase {
     /// Claude draws its prompt as `❯` and a no-break space.
     static let claudePrompt = "❯\u{00A0}"
 
-    static func claude(_ composer: String, cursorColumn: Int = 2) -> HCComposerPaint {
-        paint([2: "● Done. The tests pass.", 19: rule, 20: claudePrompt + composer, 21: rule, 22: "  ? for shortcuts"],
+    static func claude(_ composer: String, cursorColumn: Int = 2, working: Bool = false) -> HCComposerPaint {
+        paint([2: "● Done. The tests pass.", 17: working ? "✻ Thinking… (esc to interrupt)" : "", 19: rule, 20: claudePrompt + composer, 21: rule, 22: "  ? for shortcuts"],
               cursor: (20, cursorColumn))
     }
 

@@ -4448,7 +4448,7 @@ final class HCHeadlessDoorbellTests: XCTestCase {
     }
 
     /// Nothing reports the turn, neither hc nor the agent. Claude's screen says: idle rings, a working row holds.
-    /// Grok's cannot say, so its mail holds under its own name (until the ceiling, `screenAdmits`).
+    /// Grok's cannot say, so its mail holds under its own name (until its screen has stood still for the ceiling).
     func testWithNoReportOfTheTurnTheScreenDecides() async throws {
         let idle = try seat(agent: "claude", status: nil)
         idle.paint = .success(try recorded("claude-code", "suggestion"))
@@ -4465,6 +4465,11 @@ final class HCHeadlessDoorbellTests: XCTestCase {
         await heldAs(grok, "headless_status", "01MAHEADLESSNOSTATUS0003")
         XCTAssertEqual(grok.rings, 0)
         XCTAssertNotNil(grok.workspace.mailboxWaitByPanel[grok.panel]?.since, "the hold says since when")
+        // Its screen reads the same past the ceiling: rung. A working agent's would have changed.
+        HCMonotonic.advancedForTesting = UInt64(MailboxIdleScreen.ceiling + 1) * 1_000_000_000
+        defer { HCMonotonic.advancedForTesting = 0 }
+        mail(grok, "01MAHEADLESSNOSTATUS00033")
+        await until("an unchanged screen rings past the ceiling") { grok.rings == 1 }
     }
 
     /// A read that fails holds as `composer_unread`, never typed.

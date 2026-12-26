@@ -1131,7 +1131,7 @@ enum MailboxHeadlessHold {
     /// Nothing shows the agent idle: neither hc, nor its own turn reports, nor its screen (C11-790), or its core
     /// cannot be reached.
     static let notIdle = "headless_status"
-    /// hc reports the agent idle or done, but its composer could not be read (hc unreachable, a screen still being
+    /// The agent may be at its prompt, but its composer could not be read (hc unreachable, a screen still being
     /// drawn, a composer shape the classifier does not know). The row carries the read's why.
     static let unread = "composer_unread"
 }
@@ -1191,20 +1191,37 @@ enum MailboxHeadlessPrompt {
     /// agent's own text.
     static let turnEndedBound: TimeInterval = 45
 
-    /// Whether the screen lets an empty composer be rung. `heldFor`: how long this mail has been held as `notIdle`.
-    /// An agent c11 has no idle screen for (Grok, OpenCode, Pi, dsh) that reports nothing is rung once the
-    /// turn-unknown ceiling has passed. A working row holds an agent whose turn is unknown for as long as it shows.
-    static func screenAdmits(_ standing: Standing, idleScreen: MailboxIdleScreen.Verdict, heldFor: TimeInterval) -> Bool {
+    /// Since when a panel's paint has read the same. Uptime, so a sleeping Mac's frozen screen does not count.
+    struct StillScreen: Equatable {
+        let frame: Int
+        let since: UInt64
+
+        /// After one more read. A failed read ends it.
+        static func next(_ prior: StillScreen?, frame: Int?, now: UInt64) -> StillScreen? {
+            guard let frame else { return nil }
+            return prior?.frame == frame ? prior : StillScreen(frame: frame, since: now)
+        }
+
+        func age(now: UInt64) -> TimeInterval { Double(now &- since) / 1_000_000_000 }
+    }
+
+    /// Whether the screen lets the line, or its Return, be typed. `heldFor`: how long this mail has been held as
+    /// `notIdle`. `stillFor`: how long the screen has not changed. An agent c11 has no idle screen for (Grok,
+    /// OpenCode, Pi, dsh) that reports nothing is rung once its screen has stood still for the turn-unknown
+    /// ceiling: a working one keeps drawing. A working row holds an agent whose turn is unknown while it shows.
+    static func screenAdmits(_ standing: Standing, idleScreen: MailboxIdleScreen.Verdict, heldFor: TimeInterval,
+                             stillFor: TimeInterval) -> Bool {
         switch standing {
         case .hcIdle: return true
         case .turnEnded: return idleScreen != .liveTurn || heldFor >= turnEndedBound
-        case .unknown: return idleScreen == .idle || (idleScreen == .unread && heldFor >= MailboxIdleScreen.ceiling)
+        case .unknown: return idleScreen == .idle || (idleScreen == .unread && stillFor >= MailboxIdleScreen.ceiling)
         case .blocked, .notReady: return false
         }
     }
 
     /// Nil when the agent may be at its prompt and its composer has not been read yet: the caller reads it first.
-    static func read(standing: Standing, composer: HCComposerObservation?, heldFor: TimeInterval = 0) -> Read? {
+    static func read(standing: Standing, composer: HCComposerObservation?, heldFor: TimeInterval = 0,
+                     stillFor: TimeInterval = 0) -> Read? {
         switch standing {
         case .blocked: return Read(prompt: .dialog)
         case .notReady: return Read(prompt: nil, hold: MailboxHeadlessHold.notIdle)
@@ -1212,7 +1229,8 @@ enum MailboxHeadlessPrompt {
             guard let composer else { return nil }
             switch composer.state {
             case .empty, .suggestion:
-                guard screenAdmits(standing, idleScreen: composer.idleScreen, heldFor: heldFor) else {
+                guard screenAdmits(standing, idleScreen: composer.idleScreen, heldFor: heldFor,
+                                   stillFor: stillFor) else {
                     return Read(prompt: nil, hold: MailboxHeadlessHold.notIdle)
                 }
                 return Read(prompt: composer.state)

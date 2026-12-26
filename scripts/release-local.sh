@@ -209,6 +209,7 @@ note "release body source: CHANGELOG.md section for $TAG ($RELEASE_NOTES)"
 
 KEY_DIR=""
 DAEMON_PID=""
+HOLD_STATE="$OUT/release-hold.json"
 cleanup() {
   # The exported Sparkle key lives only in this 0700 dir during step 13.
   if [[ -n "$KEY_DIR" && -d "$KEY_DIR" ]]; then rm -rf "$KEY_DIR"; fi
@@ -222,6 +223,8 @@ cleanup() {
     kill "$DAEMON_PID" 2>/dev/null || true
     wait "$DAEMON_PID" 2>/dev/null || true
   fi
+  # Let the shared build host go, however this run ended. Nothing to do before the hold was taken.
+  python3 "$ROOT/scripts/release_hold.py" stop --state "$HOLD_STATE" || true
 }
 trap cleanup EXIT
 
@@ -284,6 +287,16 @@ if [[ "$PBX_VERSIONS" != "$VERSION" ]]; then
     die "MARKETING_VERSION $PBX_VERSIONS != tag version $VERSION"
   fi
 fi
+
+# The build host is shared with other projects, so a cut holds it from here, the first heavy step, to
+# its end (scripts/release_hold.py). A held or busy host stops the run with a numbered "Needs you" item.
+HOLD_NEED=12   # the release build's own cap, xcodebuild -jobs 12
+[[ "$REUSE_BUILD" -eq 1 && -d "$OUT/pristine/c11.app" ]] && HOLD_NEED=4   # signing, notarizing, the DMG
+HOLD_WHY="$VERSION cut"
+[[ "$STAGE" -eq 1 ]] && HOLD_WHY="$VERSION cut, stage"
+[[ "$DRY_RUN" -eq 1 ]] && HOLD_WHY="$VERSION cut, dry run"
+python3 "$ROOT/scripts/release_hold.py" start --state "$HOLD_STATE" --host "$HOST" --why "$HOLD_WHY" \
+  --need "$HOLD_NEED" --parent $$ || die "the build host is not free for this cut (see \"Needs you\" above)"
 
 # The remote daemon assets depend only on the version and tag, so they build
 # here in the background, alongside the build-host build, and are collected at

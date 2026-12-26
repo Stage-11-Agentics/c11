@@ -234,6 +234,17 @@ class Lane(Base):
         self.assertEqual(self.tart("clone") + self.rows(), [])
         self.assertEqual(json.loads(self.vms.read_text())["c11-sb-owner"], "running")
 
+    def test_another_projects_hold_defers_its_guest(self):
+        stub = self.t / "reserve"
+        stub.mkdir()
+        (stub / "hold.json").write_text(json.dumps({"project": "neighbour", "until": time.time() + 600}))
+        os.environ.update(RESERVE_STUB=str(stub), C11_BUILD_HOST_RESERVE=str(HERE.parent / "tests/fixtures/reserve_tool.py"))
+        self.assertEqual(self.run_lane(), 0)
+        wait, deferred = self.events()[-2:]
+        self.assertEqual((wait["event"], wait["job"], wait["holder"]), ("reserve-wait", "dsh-lane-guest", "neighbour"))
+        self.assertIn("build host: neighbour holds it", deferred["reason"])
+        self.assertEqual(self.tart("clone") + self.rows(), [])
+
     def test_it_waits_for_a_running_guest_to_go(self):
         self.vms.write_text('{"c11-sandbox-golden": "stopped", "c11-sb-owner": "running"}')
         self.patch(lane, "GUEST_WAIT_S", 20)

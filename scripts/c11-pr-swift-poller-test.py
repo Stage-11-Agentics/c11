@@ -62,6 +62,34 @@ class Result:
         self.stdout = stdout
 
 
+class Turn:
+    """The build host's answer in a fake world: world.host_busy is why a build waits, or None."""
+
+    def __init__(self, world, report, warm):
+        self.world, self.report, self.warm = world, report, warm
+        self.waiting, self.answer, self.looks = None, None, 0
+
+    def look(self):
+        self.looks += 1
+        self.world.looked.append("warm" if self.warm else "gate")
+        busy, was = self.world.host_busy, self.waiting
+        self.waiting = busy
+        if busy is None:
+            self.answer = "go: 24.0 free cores, no hold"
+            if was:
+                self._row("go")
+        return busy
+
+    def give_up(self):
+        if self.waiting:
+            self.waiting = None
+            self._row("gave-up")
+
+    def _row(self, outcome):
+        self.report({"event": "reserve-wait", "time": "now", "job": "pr-warm" if self.warm else "pr-gate", "need": 8,
+                     "free_cores": 24.0, "holder": "neighbour", "seconds_waited": 1.0, "outcome": outcome})
+
+
 class World:
     def __init__(self, body=None, status=200, headers=None):
         self.body = [] if body is None else body
@@ -75,6 +103,8 @@ class World:
         self.only = None
         self.gate_verdict = None  # None: a verdict that agrees with the exit code
         self.held_slots = set()
+        self.host_busy = None
+        self.looked = []
         self.now = 1_000_000.0
         self.mono = 0.0
         self.sleeps = []
@@ -142,6 +172,9 @@ class World:
 
     def slot_held(self, number):
         return number in self.held_slots
+
+    def reservation(self, report, warm=False):
+        return Turn(self, report, warm)
 
     def group_alive(self, pgid):
         if pgid in self.alive:
@@ -444,6 +477,17 @@ class ReleaseReuseTests(unittest.TestCase):
         self.assertIn(self.base, world.posts[-1]["description"])
         result = _decisions(self.root / "poller")[-1]
         self.assertEqual(result["reused_main_sha"], self.base)
+
+    def test_release_reuse_does_not_wait_for_a_held_host(self):
+        world = self.world(self.release())
+        world.host_busy = "neighbour holds it"
+        world.body.insert(0, pr(number=8, sha=SHA_A, ref="feature"))  # ahead of it, waiting for the host
+        world.tips["feature"] = SHA_A
+        supervisor = poller.Supervisor(self.root / "held", world)
+        outcomes = [supervisor.poll_once()]
+        world.sleep(poller.CADENCE_S)
+        outcomes.append(supervisor.poll_once())
+        self.assertEqual((outcomes, supervisor.spawns), (["no-start", "reused"], []))
 
     def test_release_reuse_does_not_wait_for_a_busy_slot(self):
         head = self.release()
@@ -1236,6 +1280,49 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
         self.assertIsNone(supervisor.watch(warm))
         world.http_status = 304
         self.assertIsNone(supervisor.watch(warm))
+
+    def test_a_head_waits_while_another_project_holds_the_host(self):
+        world = World(body=[pr()])
+        world.host_busy = "neighbour holds it until 01:20"
+        supervisor = poller.Supervisor(self.root, world)
+        for _ in range(5):
+            self.assertEqual(supervisor.poll_once(), "no-start")
+            world.sleep(poller.CADENCE_S)
+        self.assertEqual((supervisor.spawns, world.posts, len(supervisor.queue)), ([], [], 1))
+        self.assertEqual(len([a for a, _ in world.git_args if a[0] == "checkout"]), 1, "it prepared the tree on every look")
+        world.host_busy = None
+        self.assertEqual(supervisor.poll_once(), "started")
+        self.assertEqual([body["state"] for body in world.posts], ["success"])
+        decisions = _decisions(self.root)
+        blocked = [d for d in decisions if d.get("decision") == "no-start"]
+        self.assertEqual([(d["reason"], d["detail"]) for d in blocked], [("build-host", "neighbour holds it until 01:20")])
+        wait, = [d for d in decisions if d.get("decision") == "reserve-wait"]
+        self.assertEqual((wait["job"], wait["need"], wait["holder"], wait["seconds_waited"], wait["outcome"]),
+                         ("pr-gate", 8, "neighbour", 1.0, "go"))
+        start, = [d for d in decisions if d.get("decision") == "gate-start"]
+        self.assertEqual(start["host"], "go: 24.0 free cores, no hold")
+
+    def test_a_head_that_closes_while_it_waits_for_the_host_ends_the_wait(self):
+        world = World(body=[pr()])
+        world.host_busy = "neighbour holds it"
+        supervisor = poller.Supervisor(self.root, world)
+        self.assertEqual(supervisor.poll_once(), "no-start")
+        world.body, world.pull_body = [], {"status": 404}
+        world.sleep(poller.CADENCE_S)
+        self.assertEqual(supervisor.poll_once(), "idle")
+        self.assertEqual([d["outcome"] for d in _decisions(self.root) if d.get("decision") == "reserve-wait"], ["gave-up"])
+
+    def test_a_warm_build_waits_for_the_host_and_never_ahead_of_a_head(self):
+        world = self.warm_world()
+        world.host_busy = "3.0 free cores, needs 8"
+        supervisor = poller.Supervisor(self.root, world)
+        for _ in range(3):
+            self.assertEqual(supervisor.poll_once(), "idle")
+            world.sleep(poller.WARM_CHECK_S)
+        self.assertEqual((supervisor.spawns, set(world.looked)), ([], {"warm"}))
+        world.host_busy, world.body = None, [pr()]
+        self.assertEqual(supervisor.poll_once(), "started")
+        self.assertEqual(world.looked[-1], "gate")
 
     def test_a_busy_slot_or_unknown_tip_warms_nothing(self):
         world = self.warm_world()
@@ -2626,6 +2713,41 @@ class RuntimeIntegrationTests(RuntimeHarness):
         result = self._supervise()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([state for state, _ in self.github.statuses()], ["pending", "error"])
+
+    def test_another_projects_hold_stops_the_real_supervisor_until_it_ends(self):
+        self._enable()
+        stub = self.root / "reserve"
+        stub.mkdir()
+        hold = stub / "hold.json"
+        hold.write_text(json.dumps({"project": "neighbour", "until": time.time() + 600}))
+        env = self._env(RESERVE_STUB=str(stub), C11_RESERVE_POLL_SECONDS="0.1",
+                        C11_BUILD_HOST_RESERVE=str(ROOT.parent / "tests/fixtures/reserve_tool.py"))
+        proc = self._start(env, cycles=None)
+        calls = stub / "calls"
+        deadline = time.monotonic() + 20
+        while (not calls.exists() or calls.read_text().count('"status"') < 5) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertGreaterEqual(calls.read_text().count('"status"'), 5)
+        self.assertEqual(self.github.statuses(), [])
+        self.assertFalse((self.root / "argv.jsonl").exists(), "it built under another project's hold")
+        hold.unlink()
+        while not self._results() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proc.terminate()
+        proc.communicate(timeout=10)
+        self.assertEqual([state for state, _ in self.github.statuses()], ["pending", "success"])
+        wait, = [d for d in _decisions(self.root) if d.get("decision") == "reserve-wait"]
+        self.assertEqual((wait["job"], wait["holder"], wait["reason"], wait["outcome"]), ("pr-gate", "neighbour", "held", "go"))
+
+    def test_c11s_own_hold_lets_the_pr_gate_run(self):
+        self._enable()
+        stub = self.root / "reserve"
+        stub.mkdir()
+        (stub / "hold.json").write_text(json.dumps({"project": "c11", "until": time.time() + 600}))
+        result = self._supervise(self._env(
+            RESERVE_STUB=str(stub), C11_BUILD_HOST_RESERVE=str(ROOT.parent / "tests/fixtures/reserve_tool.py")))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([state for state, _ in self.github.statuses()], ["pending", "success"])
 
     def test_a_warm_build_runs_the_real_child_and_posts_nothing(self):
         self._enable()

@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -116,6 +117,16 @@ BUILD_ENV_DROP = (
 )
 
 _MISSING = object()
+
+
+def _sibling(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+SLOTS = _sibling("c11_build_slots", "atlas_build_slots.py")
 _LOCK_FDS = []
 
 
@@ -1538,6 +1549,8 @@ class Supervisor:
         self.status_owed = {}
         self.derived = self.root / "cache" / "DerivedData"
         self.revoked_detail = None
+        self.host = None  # this head's turn on the shared build host
+        self.warm_host = None
 
     def state(self):
         path = self.root / "state"
@@ -1869,19 +1882,29 @@ class Supervisor:
             self.log(decision="stuck")
             return "stuck"
         if not self.queue:
+            if self.host is not None:
+                self.host.give_up()  # the head that waited is gone
+                self.host = None
             return self._warm_main()
+        if self.warm_host is not None:
+            self.warm_host.give_up()
+            self.warm_host = None
         slot_busy = self.world.slot_held(self.world.slot)
-        if slot_busy and not any(release_head(item) for item in self.queue):
-            return self._slot_busy("slot")
+        # A head already waiting for the host looks again first, before any lookup or fetch.
+        host_busy = not slot_busy and self.host is not None and self.host.waiting and self.host.look() is not None
+        if (slot_busy or host_busy) and not any(release_head(item) for item in self.queue):
+            return self._slot_busy("slot") if slot_busy else "no-start"
         self.credential_skipped = False
         # A release can reuse immutable evidence without acquiring build capacity,
         # including when a feature ahead of it is waiting for the occupied slot.
-        item = self._next_item(release_only=slot_busy)
+        item = self._next_item(release_only=slot_busy or host_busy)
         if item is None:
             return CREDENTIAL_UNAVAILABLE if self.credential_skipped else "idle"
         reused = self._reuse_release(item)
         if reused is not None:
             return reused
+        if host_busy:
+            return "no-start"
         if slot_busy or self.world.slot_held(self.world.slot):
             return self._slot_busy("slot")
         if not self._fetch(item):
@@ -1893,7 +1916,18 @@ class Supervisor:
         item["deps"] = self._dependency_key(item)
         if self.world.slot_held(self.world.slot):
             return self._slot_busy("raced")
+        # Last, so nothing slow sits between the answer and the build.
+        if self.host is None:
+            self.host = self.world.reservation(self._log_wait)
+        if self.host.look() is not None:
+            self.log(decision="no-start", reason="build-host", detail=self.host.waiting, pr=item["pr"], sha=item["sha"])
+            return "no-start"
+        item["host"], self.host = self.host.answer, None
         return self._spawn(item)
+
+    def _log_wait(self, row):
+        """One decision per wait for the build host: job, need, free cores, holder, seconds waited."""
+        self.log(decision="reserve-wait", **{key: value for key, value in row.items() if key not in ("event", "time")})
 
     def _slot_busy(self, reason):
         """A head is waiting on the slot, so look again in seconds rather than a whole cadence."""
@@ -1919,10 +1953,20 @@ class Supervisor:
         if len(tip) != 2 or SHA_RE.fullmatch(tip[0]) is None or tip[0] == self.warmed:
             return "idle"
         item = {"pr": None, "sha": tip[0], "ref": "main", "warm": True}
-        if self.world.slot_held(self.world.slot) or not self._fetch(item) or not self._prepare_tree(item):
+        if self.world.slot_held(self.world.slot) or self._warm_waits() or not self._fetch(item) \
+                or not self._prepare_tree(item):
             return "idle"
         item["deps"] = self._dependency_key(item)
         return self._spawn(item)
+
+    def _warm_waits(self):
+        """Whether the host has no room for idle work. It waits as long as that takes."""
+        if self.warm_host is None:
+            self.warm_host = self.world.reservation(self._log_wait, warm=True)
+        if self.warm_host.look() is not None:
+            return True
+        self.warm_host = None
+        return False
 
     def _new_head(self):
         """True when the open PRs hold a head this process has not reported. Unknown is False."""
@@ -2196,7 +2240,7 @@ class Supervisor:
         (self.state() / "current.json").write_text(json.dumps(current) + "\n")
         self.log(decision="warm-start" if item.get("warm") else "gate-start", pr=item["pr"], sha=item["sha"],
                  invocation=invocation, queued_seconds=round(self.world.time() - item["queued_at"], 3)
-                 if item.get("queued_at") else None)
+                 if item.get("queued_at") else None, host=item.get("host"))
         command = slot_command(self.root, argv, warm=bool(item.get("warm")), poller_slot=self.world.slot == 1)
         self.spawns.append({"command": command, "sha": item["sha"], "result": str(result), "invocation": invocation})
         append_event(self.root, {"event": "spawn", "sha": item["sha"], "invocation": invocation, "result": str(result)})
@@ -2620,6 +2664,13 @@ class ProductionWorld:
     def slot_held(self, number, _probe=slot_held):
         slots = os.environ.get("C11_ATLAS_SLOTS_DIR", "/tmp/c11-atlas-build-slots")
         return _probe(slots, number)
+
+    def reservation(self, report, warm=False):
+        """This build's turn at the build host's reservation (atlas_build_slots.py, beside this file)."""
+        job, need, core_wait = SLOTS.RESERVE_JOBS[SLUG]
+        if warm:
+            job, core_wait = "pr-warm", None
+        return SLOTS.Reservation(job, need, core_wait, report, say=lambda text: print(text, flush=True))
 
     def group_alive(self, pgid, _probe=group_alive):
         return _probe(pgid)

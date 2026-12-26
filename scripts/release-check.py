@@ -28,6 +28,7 @@ publishes, signs or builds. Exit 0 only when every chosen leg passed. DIR gets o
 timings.json and report.md. docs: skills/release/SKILL.md, "Release check".
 """
 import argparse
+import atexit
 import concurrent.futures
 import hashlib
 import io
@@ -52,6 +53,7 @@ SLUG = "Stage-11-Agentics/c11"
 PATHS_FILE = HERE / "full-matrix-paths.txt"
 LAST_ONEX = "1.8.1"          # the last 1.x release
 ADOPTED_BASE = "2.0.4"       # the public release the adopted-Mac leg starts from
+HOLD_CORES = 8               # two guests of four virtual CPUs
 ALWAYS = ["own", "update"]     # in the order they ask for a guest, the longest first
 FULL = ["whatsnew", "adopted", "onex", "older", "migration"]
 LEG_LIMIT_S = 20 * 60        # one guest, clone to teardown
@@ -413,7 +415,9 @@ class Leg:
             self.started = time.time()
             self.deadline = self.started + LEG_LIMIT_S
             self.up = True
-            self.timed("clone and boot", lambda: self.script("scripts/sandbox-up.sh", self.run_id, *source, *(["--allow-second"] if second else [])))
+            # The check holds the host and has asked for its cores (hold_host), so no guest asks again.
+            self.timed("clone and boot", lambda: self.script("scripts/sandbox-up.sh", self.run_id, *source, *(["--allow-second"] if second else []),
+                                                             env={"C11_RESERVE_NEED": "0"}))
         self.check.guests.start(self.run_id, up)
 
     def kit(self, old=None, new=False):
@@ -616,6 +620,15 @@ class Check:
         return rows
 
 
+def hold_host(check):
+    """Hold the shared build host for this check, or stop with the numbered item release_hold.py prints."""
+    tool, state = str(REPO / "scripts/release_hold.py"), str(check.out / "release-hold.json")
+    atexit.register(subprocess.run, [sys.executable, tool, "stop", "--state", state])
+    if subprocess.run([sys.executable, tool, "start", "--state", state, "--host", check.host.name, "--parent", str(os.getpid()),
+                       "--why", f"{check.version} cut, release check", "--need", str(HOLD_CORES)]).returncode:
+        raise Failed("the build host is not free for this check (see \"Needs you\" above)")
+
+
 def report(check, choice, rows, times, mode):
     ok = all(r["ok"] for r in rows)
     total = times["total_seconds"]
@@ -676,6 +689,7 @@ def main(argv=None):
             published = subprocess.run(["gh", "api", f"repos/{SLUG}/releases/latest", "--jq", ".tag_name"], capture_output=True, text=True).stdout.strip()
             if published != args.tag:
                 raise Failed(f"the public feed serves {published or 'nothing readable'}, not {args.tag}")
+            hold_host(check)
             check.prepare()
             public_release(check.host, check.version)
             app = public_app(check.host, check.version)
@@ -684,6 +698,7 @@ def main(argv=None):
             check.stage = {"path": "-", "version": check.version, "build": facts[1], "head": head, "helper": facts[0]}
         else:
             check = Check(args, [], previous)
+            hold_host(check)
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 # Selected and fetched while a stage run finishes, from the head the staged app will have.
                 stage = pool.submit(staged_release, check.host, args.stage, args.tag, args.wait_stage)

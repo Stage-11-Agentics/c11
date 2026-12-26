@@ -198,6 +198,28 @@ require_stopped "\$golden_b"
 EOF
 }
 
+# The guest's turn on the shared build host, before anything is uploaded or cloned. While another
+# project holds the host for a release this waits, and says so; too few free cores is a refusal. The
+# host runs this checkout's atlas_build_slots.py from stdin. A host without the reservation tool, or an
+# answer that can't be read, stops nothing.
+reserve_host() {
+  local host code=0 cores="${C11_RESERVE_NEED:-4}"   # a guest has four virtual CPUs
+  host="$(sandbox_host_name)" || exit 2
+  if [[ "$host" == local ]]; then
+    python3 "$SCRIPT_DIR/atlas_build_slots.py" --reserve sandbox-guest "$cores" || code=$?
+  else
+    ssh -o BatchMode=yes -o ConnectTimeout=25 -o ServerAliveInterval=15 -o LogLevel=ERROR "$host" \
+      "python3 - --reserve sandbox-guest $(printf '%q' "$cores")" <"$SCRIPT_DIR/atlas_build_slots.py" || code=$?
+  fi
+  case "$code" in
+    0) ;;
+    4) sandbox_die "the build host is short of cores for a guest (above). Try again when the work on it ends." ;;
+    75) sandbox_die "another project still holds the build host (above). Try again when its release ends." ;;
+    *) echo "reservation gate skipped: exit $code" >&2 ;;
+  esac
+}
+reserve_host >&2
+
 # The case is the seam. Add a source by staging one .app into $rel on the
 # Tart host. Do not teach the boot path about the source.
 case "$app_source" in

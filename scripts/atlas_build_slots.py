@@ -8,6 +8,10 @@ also take slot 1 (fleet) or slot 2 (poller) as a guard. This copy never takes
 slot 2, so it cannot starve them. It has no load gate; it records the load in
 one statistics row per admitted build instead.
 
+A build that has a lane still asks the build host's reservation tool before it
+starts (Reservation). While another project holds the host, or too few cores
+are free, it gives the lane back and waits.
+
 `atlas_build_slots.py --tag-floor <slug> [--floor-gib N]` is the free-space
 floor (C11H-368). remote_build.py runs it on the build host before it copies
 anything for a build. A tag with no build folder yet costs about 10 GiB, so it
@@ -25,6 +29,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 FLEET_SLOTS = (3, 4, 5)  # Slot 2 belongs to older copies of this script.
@@ -76,6 +81,172 @@ def try_lock(file):
         return False
 
 
+# The build host's reservation. Another project's release may hold the whole host, and its tool says so
+# and counts the free cores. Every admission here asks first, and so do the lanes' guest phases and the
+# PR poller, which import Reservation from this file. (job, cores needed, seconds to wait for cores).
+# After that long short of cores a job goes ahead anyway; None waits as long as its caller does, and
+# then the job defers. The needs are measured: docs/c11-ci.md, "The build host's reservation".
+RESERVE_PROJECT = "c11"
+RESERVE_CALL_SECONDS = 15.0  # The tool samples the CPU for a second and gives itself ten.
+RESERVE_POLL_SECONDS = 15.0
+RESERVE_JOBS = {
+    "fu-371r": ("pr-gate", 8, 30.0),  # Outranks the niced seat builds, on a two-minute budget.
+    "astra-466": ("main-backstop", 8, None),
+    "c11-host-tests": ("host-tests-build", 8, None),
+    "c11-perf-lane": ("perf-lane", 8, None),  # A busy host would skew what it measures.
+}
+RESERVE_SEAT = ("seat-build", 8, 600.0)  # Niced, so it yields the cores it starts without.
+
+
+def seconds_from_env(name, default):
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
+def reserve_call(*args):
+    """One call of the reservation tool: (exit code, output), or (None, why it could not answer).
+
+    It never outlives RESERVE_CALL_SECONDS: output goes to a file, not a pipe that a grandchild of a
+    hung tool could keep open, and the whole session it started is killed."""
+    tool = os.environ.get("C11_BUILD_HOST_RESERVE") or str(Path.home() / ".local" / "bin" / "atlas-reserve")
+    limit = seconds_from_env("C11_RESERVE_CALL_SECONDS", RESERVE_CALL_SECONDS)
+    if not os.access(tool, os.X_OK):
+        return None, "no reservation tool on this machine"
+    with tempfile.TemporaryFile() as out:
+        try:
+            process = subprocess.Popen([tool, *args], stdin=subprocess.DEVNULL, stdout=out,
+                                       stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            return None, f"the reservation tool did not start: {error}"
+        try:
+            code = process.wait(timeout=limit)
+        except BaseException as error:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)  # This call's own session.
+            except OSError:
+                pass
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
+            return None, f"the reservation tool gave no answer in {limit:g} s"
+        out.seek(0)
+        return code, out.read().decode(errors="replace").strip()
+
+
+class Reservation:
+    """One job's turn on the shared build host.
+
+    look() returns None when the job may start, else the sentence that says why it waits. The tool's
+    `gate` decides. A waiting job reads `status` between looks instead, because each refused gate call adds
+    a line to a log every project shares. After another project's hold it wants two clear looks, since a
+    release often ends one step and takes the next a second later. A missing, failing or silent tool leaves
+    the gate open and says so once: this never holds a job by its own fault."""
+
+    def __init__(self, job, need, core_wait=None, report=None, say=None):
+        self.job, self.need, self.core_wait = job, need, core_wait
+        self.report = report or (lambda row: None)
+        self.say = say or (lambda text: None)
+        self.poll = seconds_from_env("C11_RESERVE_POLL_SECONDS", RESERVE_POLL_SECONDS)
+        self.waiting = None  # why the job waits now, or None
+        self.answer = None  # the tool's own line for the last go
+        self.patient = True  # False once it has waited its fill for cores; a hold still stops it
+
+    def look(self):
+        now = time.monotonic()
+        if self.waiting:
+            if now < self.next_look:
+                return self.waiting
+            self.next_look = now + self.poll
+            state = self._status()
+            if state is not None:
+                held, short = self._blocked(*state)
+                if held or short:
+                    self.clear = False
+                    return self._still(now, held)
+                if self.kind == "held" and not self.clear:
+                    self.clear = True
+                    return self.waiting
+        code, text = reserve_call("gate", "--project", RESERVE_PROJECT, "--need", f"{self.need:g}")
+        if code == 0:
+            self.answer = text
+            return self._go("go")
+        if code not in (3, 4):
+            self.answer = "skipped: " + (text if code is None else f"the reservation tool exited {code}")
+            self.say(f"reservation gate {self.answer}")
+            return self._go("skipped")
+        if code == 4 and not self.patient:
+            self.answer = f"goes short of cores: {text}"
+            return self._go("short")
+        if not self.waiting:
+            self.started, self.short_since, self.clear = now, None, False
+            self.holder = self.free = self.until = None
+            self.next_look = time.monotonic() + self.poll
+            self._status()
+            self._still(now, code == 3)
+            if self.waiting:
+                self.say(f"waiting for the build host: {self.waiting}")
+            return self.waiting
+        return self._still(now, code == 3)
+
+    def _status(self):
+        """(hold, free cores) and what they say about the holder, or None when they can't be read."""
+        code, text = reserve_call("status", "--json")
+        try:
+            state = json.loads(text) if code == 0 else None
+            hold, free = state["hold"], state["free_cores"]
+            holder = hold["project"] if hold else None
+            free = None if free is None else float(free)
+        except (ValueError, KeyError, TypeError):
+            return None
+        self.free = free
+        if holder and holder != RESERVE_PROJECT:
+            self.holder, self.until = holder, hold.get("until")
+        return holder, free
+
+    def _blocked(self, holder, free):
+        return bool(holder) and holder != RESERVE_PROJECT, free is not None and free < self.need
+
+    def _still(self, now, held):
+        self.kind = "held" if held else "cores"
+        if held:
+            self.short_since = None
+            until = f" until {datetime.fromtimestamp(self.until):%H:%M}" if self.until else ""
+            self.waiting = f"{self.holder or 'another project'} holds it{until}"
+            return self.waiting
+        if self.short_since is None:
+            self.short_since = now
+        self.waiting = f"{'?' if self.free is None else self.free} free cores, needs {self.need:g}"
+        if self.core_wait is not None and now - self.short_since >= self.core_wait:
+            self.answer, self.patient = f"goes short of cores: {self.waiting}", False
+            return self._go("short")
+        return self.waiting
+
+    def _go(self, outcome):
+        self._close(outcome)
+        return None
+
+    def give_up(self):
+        """The job stops waiting without starting."""
+        self._close("gave-up")
+
+    def _close(self, outcome):
+        if not self.waiting:
+            return
+        waited = time.monotonic() - self.started
+        self.waiting = None
+        self.report({"event": "reserve-wait", "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+                     "job": self.job, "need": self.need, "free_cores": self.free, "holder": self.holder,
+                     "reason": self.kind, "seconds_waited": round(waited, 1), "outcome": outcome})
+
+
+def slug_reservation(slug, report=None, say=None):
+    """The Reservation of an admitted build. A caller may name its job and need for one run."""
+    job, need, core_wait = RESERVE_JOBS.get(slug, RESERVE_SEAT)
+    job = os.environ.get("C11_RESERVE_JOB") or job
+    return Reservation(job, seconds_from_env("C11_RESERVE_NEED", need), core_wait, report, say)
+
+
 def load_average():
     # A file override makes the statistics executable in hermetic fixtures.
     if os.environ.get("C11_ATLAS_LOAD_FILE"):
@@ -108,6 +279,20 @@ def append_stats(row):
             log.write(json.dumps(row, separators=(",", ":"), sort_keys=True) + "\n")
     except OSError as error:
         print(f"[atlas-slots] could not append admission stats: {error}", file=sys.stderr)
+
+
+def report_wait(wait, row):
+    """One line per wait for the build host: in this build's log, its admission row, and the lane's own event log."""
+    print("[atlas-slots] reserve-wait " + json.dumps(wait, sort_keys=True), flush=True)
+    row["reserve_wait_seconds"] = round(row.get("reserve_wait_seconds", 0.0) + wait["seconds_waited"], 1)
+    row["reserve_wait"] = wait
+    path = os.environ.get("C11_RESERVE_EVENTS")
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8") as events:
+                events.write(json.dumps(wait, sort_keys=True) + "\n")
+        except OSError as error:
+            print(f"[atlas-slots] could not write the wait to the lane's log: {error}", file=sys.stderr)
 
 
 def take_fleet_lane(root, slots):
@@ -376,9 +561,34 @@ def tag_floor_main(argv):
     return tag_floor(argv[0], floor)
 
 
+def reserve_main(argv):
+    """`--reserve <job> <cores>`, for a guest: 0 go, 4 refused for want of cores, 75 held past the limit.
+
+    It waits out another project's hold. It never waits for cores: whoever asked for the guest is
+    watching, so the refusal says what is missing."""
+    try:
+        job, need = argv[0], float(argv[1])
+    except (IndexError, ValueError):
+        sys.exit("usage: atlas_build_slots.py --reserve <job> <cores>")
+    turn = Reservation(job, need, report=lambda wait: report_wait(wait, {}),
+                       say=lambda text: print(f"[atlas-slots] {text}", flush=True))
+    deadline = time.monotonic() + seconds_from_env("C11_BUILD_LOCK_TIMEOUT", 5400)
+    while turn.look() is not None:
+        why, code = turn.waiting, 4 if turn.kind == "cores" else 75 if time.monotonic() >= deadline else None
+        if code:
+            turn.give_up()
+            print(f"[atlas-slots] refused: {why}", flush=True)
+            return code
+        time.sleep(min(1.0, turn.poll))
+    print(f"[atlas-slots] reservation job={job} need={need:g}: {turn.answer}", flush=True)
+    return 0
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--tag-floor":
         return tag_floor_main(sys.argv[2:])
+    if len(sys.argv) >= 2 and sys.argv[1] == "--reserve":
+        return reserve_main(sys.argv[2:])
     if len(sys.argv) < 3:
         sys.exit("usage: atlas_build_slots.py <tag-slug> [--poller] <command> [args...]")
     root = slots_root()
@@ -396,6 +606,10 @@ def main():
     started = time.monotonic()
     last_report = -30.0
     row = {"tag": slug, "role": "poller" if poller else "fleet", "queued": stamp(queued)}
+    # The PR poller asks before it starts this process, where it can still answer a new push.
+    turn = None if poller else slug_reservation(
+        slug, report=lambda wait: report_wait(wait, row),
+        say=lambda text: print(f"[atlas-slots] {text}", flush=True))
     with (root / ("tag-" + slug + ".lock")).open("a+") as tag:
         numbers = (1,) if poller else FLEET_SLOTS
         slots = {n: (root / ("slot-" + str(n) + ".lock")).open("a+") for n in numbers}
@@ -405,11 +619,15 @@ def main():
                 if not tag_owned:
                     tag_owned = try_lock(tag)
                 admitted = None
-                if tag_owned:
+                # A build that waits for the host holds no lane, so other work can have it.
+                if tag_owned and (turn is None or not turn.waiting or turn.look() is None):
                     if poller:
                         admitted = 1 if try_lock(slots[1]) else None
                     else:
                         admitted = take_fleet_lane(root, slots)
+                    if admitted is not None and turn is not None and turn.look() is not None:
+                        fcntl.flock(slots[admitted].fileno(), fcntl.LOCK_UN)
+                        admitted = None
                 if admitted is not None:
                     n, slot = admitted, slots[admitted]
                     waited = time.monotonic() - started
@@ -428,6 +646,8 @@ def main():
                     admitted = time.time()
                     row.update(slot=n, admitted=stamp(admitted), wait_seconds=round(waited, 3),
                                load_at_admission=load_average())
+                    if turn is not None:
+                        print(f"[atlas-slots] reservation job={turn.job} need={turn.need:g}: {turn.answer}", flush=True)
                     print(f"[atlas-slots] acquired slot={n} tag={slug}", flush=True)
                     written = []
 
@@ -461,7 +681,11 @@ def main():
                     return code
                 waited = time.monotonic() - started
                 if waited >= timeout:
-                    print("[atlas-slots] admission timed out", file=sys.stderr)
+                    held = turn.waiting if turn is not None else None
+                    print("[atlas-slots] admission timed out" + (f" waiting for the build host: {held}" if held else ""),
+                          file=sys.stderr)
+                    if turn is not None:
+                        turn.give_up()
                     row.update(slot=None, wait_seconds=round(waited, 3), load_at_finish=load_average(),
                                finished=stamp(time.time()), exit_code=75)
                     append_stats(row)

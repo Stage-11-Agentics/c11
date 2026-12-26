@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -55,7 +56,7 @@ PATH_TOOLS = ("gh", "codesign", "xcrun", "spctl", "security", "npx", "swift", "o
 SCRIPT_STUBS = ("scripts/build_remote_daemon_release_assets.sh", "scripts/fetch-sparkle-tools.sh",
                 "scripts/sparkle_generate_appcast.sh", "scripts/c11-remote-artifacts.sh",
                 "scripts/remote-build.sh", "tests/test_cli_version_memory_guard.py")
-COPIED = ("scripts/extract-release-notes.sh", "scripts/release_asset_guard.js", "c11.entitlements")
+COPIED = ("scripts/release_hold.py", "scripts/extract-release-notes.sh", "scripts/release_asset_guard.js", "c11.entitlements")
 REAL_TOOLS = {name: shutil.which(name) for name in ("git", "jq", "node")}
 RUN_TIMEOUT_S = 25
 
@@ -495,6 +496,56 @@ class ReleaseLocalStageTests(unittest.TestCase):
         self.assertTrue(calls_of(real, "curl"))
         self.assertTrue([c for c in seen if c["tool"] == "security"])
         self.assertTrue(all(c in seen for c in calls_of(real, "gh", "release")))
+
+    def test_a_cut_holds_the_build_host_and_lets_go_however_it_ends(self):
+        """The real script against a stand-in reservation tool: a pass, a failure, and another project's hold."""
+        def reserved(hold=None, broken_lookup=False):
+            box = self.sandbox()
+            stub = box.root / "reserve"
+            stub.mkdir()
+            if hold:
+                (stub / "hold.json").write_text(json.dumps({"project": hold, "until": time.time() + 600}))
+            if broken_lookup:
+                box.set_gh({**box.gh_state(), "fail": ["releases-list"]})
+            run = box.run("--stage", TAG, extra_env={"RESERVE_STUB": str(stub), "C11_RELEASE_SEAT": "some-seat",
+                          "C11_BUILD_HOST_RESERVE": str(REPO / "tests/fixtures/reserve_tool.py")})
+            calls = [json.loads(line) for line in (stub / "calls").read_text().splitlines()]
+            return box, run, [c for c in calls if c[0] in ("hold", "release", "gate")], (stub / "hold.json").exists()
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            passed, failed, refused = (f.result() for f in (pool.submit(reserved), pool.submit(reserved, None, True),
+                                                            pool.submit(reserved, "neighbour")))
+        for _, run, calls, held in (passed, failed):
+            self.assertEqual([c[0] for c in calls], ["hold", "gate", "release"], run.output)
+            self.assertRegex(calls[0].pop(4), rf"^{re.escape(VERSION)} cut, stage \(step [0-9a-f]{{8}}\)$")
+            self.assertEqual(calls[0][1:], ["--project", "c11", "--why", "--seat", "some-seat", "--minutes", "20"])
+            self.assertEqual(calls[1][calls[1].index("--need") + 1], "4")  # --reuse-build: no compile
+            self.assertFalse(held, "the cut left its hold behind")
+        self.assertEqual(passed[1].code, 0, passed[1].output)
+        self.assertNotEqual(failed[1].code, 0)
+        box, run, calls, held = refused
+        self.assertIn("Needs you:\n1. ", run.output)
+        self.assert_refused_before_build(box, run, "the build host is not free for this cut")
+        self.assertEqual(calls_of(run, "build_remote_daemon_release_assets.sh"), [])
+        self.assertEqual([c[0] for c in calls], ["hold"])
+        self.assertTrue(held, "another project's hold was let go")
+
+    def test_a_run_that_stops_early_leaves_another_runs_hold_alone(self):
+        box = self.sandbox()
+        stub = box.root / "reserve"
+        stub.mkdir()
+        env = {"RESERVE_STUB": str(stub), "C11_BUILD_HOST_RESERVE": str(REPO / "tests/fixtures/reserve_tool.py")}
+        tool = [sys.executable, str(REPO / "scripts/release_hold.py")]
+        first = ["--state", str(box.out / "release-hold.json")]  # another run of this tag, holding the host
+        everywhere = {**os.environ, **env, "HOME": str(box.home)}
+        subprocess.run([*tool, "start", *first, "--why", "first run", "--need", "0", "--parent", str(os.getpid())],
+                       env=everywhere, check=True, stdout=subprocess.DEVNULL)
+        (box.repo / "CHANGELOG.md").write_text((box.repo / "CHANGELOG.md").read_text() + "dirty\n")
+        run = box.run("--stage", TAG, extra_env=env)
+        self.assertIn("working tree must be clean", run.output)
+        self.assertTrue((stub / "hold.json").exists(), "a run that never held the host let it go")
+        subprocess.run([*tool, "stop", *first], env=everywhere, check=True, stdout=subprocess.DEVNULL)
+        self.assertFalse((stub / "hold.json").exists())
 
     # 5 ----------------------------------------------------------------------
     def test_dmg_signature_without_a_keychain_and_by_another_signer(self):

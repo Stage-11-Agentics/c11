@@ -558,20 +558,46 @@ def schedule():
     expect("it ran once after the resume", delivered(mine).get("late") == 1 and len(sessions() - before) == 2, delivered(mine))
 
 
-# Last: it opens the guest's browser over c11's window.
-@check("dsh web typed by hand keeps its own port and browser page, with c11's prompt unless switched off")
+# Last: a default browser that opens instead covers c11's window.
+@check("dsh web typed by hand keeps its own port and opens its page once, in a panel only the operator can use, with c11's prompt unless switched off")
 def typed_by_hand():
+    def pages():
+        found = {}
+
+        def look(node):
+            if isinstance(node, dict):
+                if node.get("type") == "browser" and ":3080" in str(node.get("url")):
+                    found[node.get("ref")] = node
+                node = list(node.values())
+            for item in node if isinstance(node, list) else []:
+                look(item)
+        look(tree("--all"))
+        return found
+
     for off in (False, True):
+        for left in pages():  # by a try that failed
+            close(left)
+        wait("no page to be open yet", lambda: not pages(), 10)
+        wait("port 3080 to be free", lambda: not subprocess.run(["lsof", "-nP", "-iTCP:3080", "-sTCP:LISTEN"], capture_output=True, text=True).stdout, 12)
         panel = shell(("C11_DSH_CONSOLE_DISABLED=1 " if off else "") + "dsh web")
         focus(panel)
         pid = wait("dsh", lambda: dsh_process(panel)[0], 20)
         listening = wait("port 3080", lambda: subprocess.run(["lsof", "-nP", "-iTCP:3080", "-sTCP:LISTEN"], capture_output=True, text=True).stdout, 20)
-        time.sleep(5)
         expect("dsh has port 3080", str(pid) in listening)
-        expect("the page was opened", processes(r"/Safari\.app/Contents/MacOS/Safari") or "opened" in screen(panel).lower())
+        # The title is the page's own, so a panel that could not load it does not count.
+        page = wait("dsh's page in a c11 panel", lambda: next((r for r, p in pages().items() if p.get("title") == "DeepSeek Harness"), None), 15)
+        opened.append(page)
+        refused = c("browser", "--panel", page, "snapshot")
+        expect("no agent can read the page", refused.returncode != 0 and "operator" in refused.stderr, refused.stderr.strip()[:200])
+        if not off:
+            c("send", "--panel", panel, "/web")
+            wait("/web to show the same page", lambda: "shows this session" in screen(panel).replace("\n", " "), 10)
+        time.sleep(3)  # long enough for a second page, dsh's own, to show up
+        expect("one page, and no sign-in token in its address", list(pages()) == [page] and "token=" not in str(pages()), pages().keys())
         expect(f"c11's prompt is {'absent' if off else 'there'}", ("›" in screen(panel)) != off)
         close(panel)
         wait("dsh to end", lambda: not alive(pid), 12)
+        wait("its page to close", lambda: not pages(), 10)
 
 
 # ---------------------------------------------------------------- running them

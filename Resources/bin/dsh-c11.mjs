@@ -5,7 +5,8 @@
 //  2. gives the terminal a line prompt for that session (the console);
 //  3. reports the session's turns, waits, model, conversation id and prompt cache counts to c11;
 //  4. takes c11's mail doorbell as a queued prompt while the session is idle (nativeMail);
-//  5. opens the session's web page in a c11 panel only the operator can use (`/web`).
+//  5. opens the session's web page in a c11 panel only the operator can use: on `/web`, and once at the
+//     start when dsh would have opened its page itself (C11_DSH_OPEN_WEB=1, set by the wrapper).
 //
 // On another machine (C11_DSH_RELAY=1, set by the wrapper) c11 is reached through its relay, which
 // carries (1), (2) and the turns and waits of (3). The session's state then also goes to the terminal
@@ -123,11 +124,13 @@ function readLaunch() {
   const valid = session === null || SESSION_ID.test(session)
   state.launch = {
     session: valid ? session : null, notASession: valid ? null : session, newSession: env.C11_DSH_NEW_SESSION || null, model: env.C11_DSH_MODEL || null, prompt: env.C11_AGENT_PROMPT || null,
+    openWeb: env.C11_DSH_OPEN_WEB === '1',
   }
   // Read once, then removed: a dsh the agent starts from its own shell must not inherit them.
   delete env.C11_DSH_SESSION
   delete env.C11_DSH_NEW_SESSION
   delete env.C11_DSH_MODEL
+  delete env.C11_DSH_OPEN_WEB
   delete env.C11_AGENT_PROMPT
   return state.launch
 }
@@ -444,12 +447,13 @@ const signInToken = () => {
 
 // ---- the web page in a panel of its own ----
 // c11 owns that panel: one per agent panel, closed with it, and no agent can read or drive it.
-// Here it is opened on request, given each new server's address, and closed when dsh stops.
+// Here it is opened on request or once at the start, given each new server's address, and closed when dsh stops.
 // Every call carries the handle. While this process lives, c11 refuses these calls to everyone else in
 // this terminal. It is told the handle when the plugin starts; the agent's first prompt waits for that,
 // for 2 s at most.
+const DEFAULT_BROWSER = process.env.C11_OPEN_WRAPPER_SYSTEM_OPEN || '/usr/bin/open'
 const SELECTED_SESSION = 'dsh.sessions.current' // where dsh's page keeps the session it shows
-function makeWebPanel({ c11, say, guard }) {
+function makeWebPanel({ c11, say, guard, launch }) {
   const web = state.web
   web.held ??= new Promise(resolve => { web.take = resolve })
   // A plugin that has stopped asks c11 for nothing more.
@@ -479,6 +483,9 @@ function makeWebPanel({ c11, say, guard }) {
     web.tail = web.tail.then(async () => {
       if (state.disposed) return
       const url = state.signInUrl
+      // The first look that has the address and the session opens the page a typed `dsh web` asks for.
+      const atStart = onlyIfOpen && launch.openWeb
+      if (atStart) launch.openWeb = onlyIfOpen = false
       if (onlyIfOpen && web.shown === url) return // the operator's page is on this server already
       const { reply, error } = await c11.call([
         '--json', '--id-format', 'uuids', 'browser', 'open', '--operator-only', '--url-stdin', '--handle-stdin',
@@ -487,6 +494,12 @@ function makeWebPanel({ c11, say, guard }) {
       ], `${url}\n${web.handle}\n`, child => { web.call = child; web.mayBeOpen = true })
       web.call = null
       if (error) {
+        // dsh was told not to open its page, so it is opened here, but never in a panel agents can drive.
+        if (atStart) {
+          spawn(DEFAULT_BROWSER, [url], { stdio: 'ignore' }).on('error', () => {}).unref()
+          say(`c11: the web page is open in your default browser, because c11 could not show it: ${oneLine(error, 200)}\n`)
+          return
+        }
         // c11 may still be starting; a panel left on the old address would only show an error.
         if (onlyIfOpen && attempt < 5) later(() => show(true, attempt + 1), 2000)
         else if (!onlyIfOpen) say(`✗ c11: the web page could not be opened: ${oneLine(error, 200)}\n`)
@@ -546,7 +559,7 @@ function start(ctx) {
   }, 'c11')
 
   const c11 = makeReporter(() => state.sessionId)
-  const web = makeWebPanel({ c11, say, guard })
+  const web = makeWebPanel({ c11, say, guard, launch })
   web.hold()
   let running = false, lastInterrupt = 0, cancelledAt = 0
   let model = null, pushed = false, interrupted = false

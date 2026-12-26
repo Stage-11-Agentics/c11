@@ -13,6 +13,10 @@
 #      tasks, the web page's workspace list), under c11's runtime folder and named by the session, so
 #      it follows the session through resume. Many such servers can run at once, and dsh runs a
 #      scheduled task once in every server that shares the folder.
+#   5. opens the page of a `dsh web` typed by hand as `/web` does, in a panel only the operator can use.
+#      dsh would pass the signed-in address to `open`, which in a c11 terminal makes a browser panel any
+#      agent can read and click. If c11 cannot show it, the plugin opens it in the default browser. With
+#      terminal links set to open there, dsh opens it itself, as it does outside c11.
 #
 # It loads the plugin even when c11 does not answer, and says so: plain dsh would drop the brief c11
 # put in the environment and print the page's sign-in token. Where the plugin cannot be loaded at all,
@@ -231,6 +235,26 @@ export C11_AGENT_HOOK_CLI="$c11_bin"
 if [[ -z "$relay_bin" ]]; then
     ( c11_call set-agent --type dsh; c11_call conversation claim --kind dsh --cwd "$PWD" ) &
     disown 2>/dev/null || true
+fi
+
+# (5): whether dsh would open its page, and c11's browser would get it. The plugin opens it then, in the
+# default browser if c11 will not.
+c11_opens_page() {
+    local arg host="" address="" previous=""
+    [[ -z "$relay_bin" && -x "$self_dir/open" && -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]] || return 1
+    for arg in "$@"; do
+        [[ "$arg" != --no-open ]] || return 1
+        case "$previous" in --host) host="$arg" ;; --public-url) address="$arg" ;; esac
+        case "$arg" in --host=*) host="${arg#*=}" ;; --public-url=*) address="${arg#*=}" ;; esac
+        previous="$arg"
+    done
+    [[ "$host" != *:* ]] || host="[$host]"
+    C11_OPEN_WRAPPER_ASK=1 "$self_dir/open" "${address:-http://${host:-127.0.0.1}/}"
+}
+unset C11_DSH_OPEN_WEB
+if c11_opens_page "$@"; then
+    export C11_DSH_OPEN_WEB=1
+    set -- "$@" --no-open
 fi
 
 set -- "${profile_args[@]}" --patch "$run_dir/dsh-c11.patch.yml" "$@"

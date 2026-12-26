@@ -49,6 +49,12 @@ final class AppDelegateWindowContextRoutingTests: IsolatedAppDelegateTestCase {
         return window
     }
 
+    /// Lets main run until `condition` holds, at most 30 s. The caller asserts it.
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
     func testLatePaneCloseConfirmationCannotCreateTerminalAfterWindowUnregister() async throws {
         _ = NSApplication.shared
         let app = AppDelegate()
@@ -74,14 +80,11 @@ final class AppDelegateWindowContextRoutingTests: IsolatedAppDelegateTestCase {
         // This production confirmation task creates a replacement terminal
         // after an asynchronous user decision when the only pane is closed.
         workspace.splitTabBar(workspace.bonsplitController, didRequestClosePane: paneId)
-        for _ in 0..<8 {
-            if workspace.areaCloseInteractionRuntime.active[paneId.id] != nil { break }
-            await Task.yield()
-        }
+        try await waitUntil { workspace.areaCloseInteractionRuntime.active[paneId.id] != nil }
         XCTAssertNotNil(workspace.areaCloseInteractionRuntime.active[paneId.id])
 
         NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
-        for _ in 0..<8 { await Task.yield() }
+        try await waitUntil { manager.isRetiredForWindowClose && workspace.isRetiredForWindowClose }
         XCTAssertTrue(manager.isRetiredForWindowClose)
         XCTAssertTrue(workspace.isRetiredForWindowClose)
         XCTAssertNotNil(
@@ -90,7 +93,10 @@ final class AppDelegateWindowContextRoutingTests: IsolatedAppDelegateTestCase {
         )
 
         workspace.areaCloseInteractionRuntime.resolveConfirm(panelId: paneId.id, result: .confirmed)
-        for _ in 0..<8 { await Task.yield() }
+        // The confirmation closes the pane's panels and then asks for a replacement in one main-actor
+        // step, so once the panels are gone a replacement has been refused, and one that was made
+        // keeps `panels` from ever emptying. A count of yields could end before that step (C11-759).
+        try await waitUntil { workspace.panels.isEmpty }
 
         XCTAssertTrue(
             workspace.panels.isEmpty,

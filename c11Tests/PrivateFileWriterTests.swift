@@ -1159,27 +1159,42 @@ final class PrivateFileWriterTests: XCTestCase {
     }
 
     /// A held folder lives for one operation: none of its descriptors outlive it.
+    /// Only descriptors on this test's own home folder or under it count: other
+    /// work in the process opens and closes its own at any moment (C11-759). Each
+    /// walk starts at that home, so every descriptor the writer opens is counted.
     func testHeldFoldersLeaveNoDescriptorsOpen() throws {
         let home = try realHome()
         let root = home.appendingPathComponent(".c11", isDirectory: true)
         try FileManager.default.createDirectory(at: home.appendingPathComponent("Linked", isDirectory: true),
                                                 withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: root.path, withDestinationPath: "Linked")
-        func openDescriptors() throws -> Int { try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count }
+        let own = try Self.physical(home)
+        func openDescriptors() -> [String] {
+            (0..<getdtablesize()).compactMap { descriptor in
+                var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+                guard fcntl(descriptor, F_GETPATH, &path) == 0 else { return nil }
+                let name = String(cString: path)
+                return name == own || name.hasPrefix(own + "/") ? name : nil
+            }
+        }
         func cycle() throws {
-            let folder = try PrivateFileWriter.storeFolderForWriting(root.appendingPathComponent("runtime"), storeRoot: root)
+            let folder = try PrivateFileWriter.storeFolderForWriting(root.appendingPathComponent("runtime"), storeRoot: root,
+                                                                      walkFrom: home)
             try folder.write(Data("x".utf8), named: "x")
             _ = try folder.read(named: "x", maxBytes: 8)
             _ = try folder.names()
             let lock = folder.open(named: "x.lock", flags: O_CREAT | O_RDWR)
             XCTAssertGreaterThanOrEqual(lock, 0)
             Darwin.close(lock)
-            _ = try PrivateFileWriter.openStoreFolder(root, storeRoot: root, access: .read)
+            _ = try PrivateFileWriter.openStoreFolder(root, storeRoot: root, access: .read, walkFrom: home)
         }
-        try cycle()
-        let before = try openDescriptors()
+        // The probe sees a descriptor held under this folder, so an empty answer below means none is left.
+        let held = Darwin.open(home.appendingPathComponent("Linked").path, O_RDONLY | O_DIRECTORY)
+        XCTAssertGreaterThanOrEqual(held, 0)
+        XCTAssertEqual(openDescriptors().count, 1)
+        Darwin.close(held)
         for _ in 0..<200 { try cycle() }
-        XCTAssertEqual(try openDescriptors(), before)
+        XCTAssertEqual(openDescriptors(), [])
     }
 
     /// Only `<Application Support>/c11` is the migration's `c11` link; a

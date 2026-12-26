@@ -106,33 +106,35 @@ final class BrowserPageGuardTests: XCTestCase {
     /// `startTimeout` for a callback queued behind it and returned nil. A
     /// port the echo fixture already listens on forces each failed start.
     ///
-    /// A held start waits out `startTimeout` and then returns nil. A fresh number
-    /// another socket took in between fails at once (C11H-403, 0.02 s under the
-    /// gate's parallel load); only that is retried, as `startedPort` does, and the
-    /// whole follow-up must finish inside one `startTimeout`. A follow-up that has
-    /// used one `startTimeout` has failed: the test stops there, so a held start
-    /// costs about two `startTimeout`s, never one per retry and round.
+    /// A held start waits out its whole `startTimeout`, however fast the host is,
+    /// and a start that is not held ends when its listener answers, however slow
+    /// the host is. So the test gives the proxy a 20 s timeout: only a held start
+    /// can use it up (C11-759; at the app's 2 s, a loaded host did too). A fresh
+    /// number another socket took in between fails at once (C11H-403) and is
+    /// retried, as `startedPort` does. A held start ends the test after one timeout.
     func testAStartRightAfterAFailedOneIsNotHeldBehindIt() throws {
         let taken = try EchoFixture()
         defer { taken.close() }
+        let startTimeout: TimeInterval = 20
         for round in 0..<5 {
             // The taken port first, then a number picked at the moment of each later start.
             let picks = PortPicks([taken.port])
             let proxy = ShowGuardProxy(policy: .init(resolve: { _ in nil }, isForbidden: { _ in true }),
-                                       secret: "s3cret", portSource: { picks.next() ?? ShowGuardProxy.freeLoopbackPort() })
+                                       secret: "s3cret", portSource: { picks.next() ?? ShowGuardProxy.freeLoopbackPort() },
+                                       startTimeout: startTimeout)
             defer { proxy.stop() }
             XCTAssertNil(proxy.ensureStarted(), "round \(round): a port already in use cannot be bound")
             let followUp = DispatchTime.now().uptimeNanoseconds
             var port: UInt16?
             var held: TimeInterval = 0
-            for _ in 0..<4 {
+            for _ in 0..<20 {
                 port = proxy.ensureStarted()
                 held = Double(DispatchTime.now().uptimeNanoseconds - followUp) / 1e9
-                if port != nil || held >= ShowGuardProxy.startTimeout { break }
+                if port != nil || held >= startTimeout { break }
             }
             XCTAssertNotNil(port, "round \(round): the next start starts")
-            XCTAssertLessThan(held, ShowGuardProxy.startTimeout, "round \(round): the next start is not held behind the failed one")
-            guard let port, held < ShowGuardProxy.startTimeout else { return }
+            XCTAssertLessThan(held, startTimeout, "round \(round): the next start is not held behind the failed one")
+            guard let port, held < startTimeout else { return }
             XCTAssertNotEqual(port, taken.port, "round \(round): the next start listens on a new port, not the failed one")
         }
     }

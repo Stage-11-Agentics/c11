@@ -321,8 +321,17 @@ final class HCHeadlessLifecycleTests: XCTestCase {
             defer { workspace.retireForSessionRestore(); HCPanelRestoreState.shared.remove(panelID: id) }
             panel.surface.requestHCHeadlessStart(restoring: true)
             HCBackendComposition.shared.setInitialRestoreReady(true)
-            runtime.publish(.ended(HCEndEvidence(id: UUID(), key: kind == .finished ? key : nil, creationID: UUID(),
-                revision: HCRevision(connectionGeneration: 1, sequence: 2), kind: kind)))
+            await settle(0.1)       // the restored panel's own first lookup is over
+            let ended = HCLifecycle.ended(HCEndEvidence(id: UUID(), key: kind == .finished ? key : nil, creationID: UUID(),
+                revision: HCRevision(connectionGeneration: 1, sequence: 2), kind: kind))
+            // The inventory blinks during the grace, which drops that start; the next answer starts it, once.
+            runtime.publish(ended)
+            await settle(0.01)
+            runtime.publish(.unresolved(runtime.identity, .inventoryPending))
+            await settle(0.1)
+            XCTAssertTrue(starts.isEmpty, "not while hc's inventory is pending")
+            runtime.publish(ended)
+            runtime.publish(ended)
             await settle(0.4)
             XCTAssertEqual(starts.map(\.0), hadTerminal ? [] : [id], "hadTerminal=\(hadTerminal) \(kind)")
         }

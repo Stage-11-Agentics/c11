@@ -70,7 +70,10 @@ class World:
         self.pull_body = None
         self.tip = SHA_A
         self.ref = "feature"
-        self.guest_names = []
+        self.slot = 1
+        self.dry_run = False
+        self.only = None
+        self.gate_verdict = None  # None: a verdict that agrees with the exit code
         self.held_slots = set()
         self.now = 1_000_000.0
         self.mono = 0.0
@@ -88,10 +91,6 @@ class World:
             "Test Suite 'PanelLivenessDeriverTests' started\n"
             "** TEST SUCCEEDED **\nExecuted 2 tests\n"
         )
-        self.test_result = {
-            "result": "Passed", "passedTests": 2, "failedTests": 0,
-            "skippedTests": 0, "totalTestCount": 2,
-        }
         self.worktree = str(ROOT.parent)
         self.statuses = {}
         self.kill_log = []
@@ -137,10 +136,9 @@ class World:
         return None
 
     def ls_remote(self, ref):
+        if ref == "main" and "main" not in self.tips:
+            return ""  # main's tip is unknown, so an idle poller warms nothing
         return "%s\trefs/heads/%s\n" % (self.tips.get(ref, self.tip), ref)
-
-    def guests(self):
-        return list(self.guest_names)
 
     def slot_held(self, number):
         return number in self.held_slots
@@ -197,14 +195,12 @@ class World:
     def toolchain_ok(self):
         return self.toolchain
 
-    def build_argv(self, worktree, derived, result):
-        return poller.xcodebuild_argv(worktree, derived, result)
-
-    def test_summary(self):
-        return self.test_result
-
-    def phase_timings(self):
-        return {"compile_seconds": None, "test_seconds": None}
+    def verdict(self):
+        if self.gate_verdict is not None:
+            return self.gate_verdict
+        if self.last_exit == 0:
+            return {"state": "success", "mode": "near", "tests_run": 2, "build_seconds": 21.5, "test_seconds": 8.25}
+        return {"state": "failure", "mode": "near", "detail": "logic: FixtureTests/testOne()"}
 
     def spawn(self, command, log_path=None):
         self.spawned.append(command)
@@ -296,12 +292,12 @@ class AdmissionTests(unittest.TestCase):
 
     def test_closure_while_queued_does_not_fetch(self):
         world = World(body=[pr()])
-        world.guest_names = ["c11-sb-held"]
+        world.held_slots.add(1)
         supervisor, outcome = run(world, self.root)
         self.assertEqual(outcome, "no-start")
         self.assertEqual(supervisor.fetches, [])
         supervisor.not_before = 0
-        world.guest_names = []
+        world.held_slots.clear()
         world.body = []
         world.pull_body = {"status": 404}
         supervisor.poll_once()
@@ -310,10 +306,10 @@ class AdmissionTests(unittest.TestCase):
 
     def test_repo_change_while_queued_does_not_fetch(self):
         world = World(body=[pr()])
-        world.guest_names = ["c11-sb-held"]
+        world.held_slots.add(1)
         supervisor, _outcome = run(world, self.root)
         supervisor.not_before = 0
-        world.guest_names = []
+        world.held_slots.clear()
         world.body = []
         world.pull_body = pr(repo=9)
         supervisor.poll_once()
@@ -350,7 +346,7 @@ class AdmissionTests(unittest.TestCase):
                 "headers": {"Link": link} if link else {},
                 "body": [pr(number=page)],
             }
-        world.guest_names = ["c11-sb-held"]
+        world.held_slots.add(1)
         supervisor, _outcome = run(world, self.root)
         self.assertEqual(len(world.page_urls), 9)
         self.assertNotIn("https://example.test/pulls?page=11", world.page_urls)
@@ -360,7 +356,7 @@ class AdmissionTests(unittest.TestCase):
         world.body = [pr(number=2)]
         world.headers = {}
         world.pages = {}
-        world.guest_names = []
+        world.held_slots.clear()
         world.pull_body = {"status": 404}
         supervisor.poll_once()
         self.assertEqual(supervisor.fetches, [])
@@ -428,7 +424,7 @@ class ReleaseReuseTests(unittest.TestCase):
         original = world.git
 
         def git(args, cwd):
-            if args[0] in ("ls-tree", "cat-file"):
+            if args[0] == "ls-tree" or (args[0] == "cat-file" and args[1] != "-e"):
                 return self.git(args)
             if args == ["rev-parse", "FETCH_HEAD^{commit}"]:
                 return Result(0, self.base + "\n")
@@ -626,13 +622,12 @@ class CapacityAndRecoveryTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_guest_present_does_not_start(self):
+    def test_a_running_guest_neither_holds_nor_stops_a_feature_head(self):
+        self.assertFalse(hasattr(poller.ProductionWorld, "guests"))
         world = World(body=[pr()])
-        world.guest_names = ["c11-sb-demo"]
         supervisor, outcome = run(world, self.root)
-        self.assertEqual(outcome, "no-start")
-        self.assertEqual(supervisor.spawns, [])
-        self.assertEqual(supervisor.fetches, [])
+        self.assertEqual(outcome, "started")
+        self.assertEqual(len(supervisor.spawns), 1)
 
     def test_held_slot_does_not_start(self):
         world = World(body=[pr()])
@@ -641,50 +636,27 @@ class CapacityAndRecoveryTests(unittest.TestCase):
         self.assertEqual(outcome, "no-start")
         self.assertEqual(supervisor.spawns, [])
 
-    def test_release_bypasses_guest_but_not_slot(self):
-        for held in (False, True):
-            world = World(body=[pr(ref="release/1.6.0")])
-            world.guest_names = ["c11-sb-demo"]
-            if held:
-                world.held_slots.add(1)
-            supervisor, outcome = run(world, self.root / str(held))
-            self.assertEqual(outcome, "no-start" if held else "started")
-            self.assertEqual(len(supervisor.spawns), 0 if held else 1)
-            if not held:
-                self.assertIn("--poller", supervisor.spawns[0]["command"])
+    def test_a_busy_slot_holds_every_head_and_is_looked_at_again_in_seconds(self):
+        for ref in ("feature", "release/1.6.0"):
+            world = World(body=[pr(ref=ref)])
+            world.held_slots.add(1)
+            supervisor = poller.Supervisor(self.root / ref.replace("/", "-"), world)
+            self.assertEqual(supervisor.poll_once(), "no-start")
+            self.assertEqual(supervisor.spawns, [])
+            self.assertLessEqual(supervisor.not_before - world.now, poller.SLOT_RETRY_S)
+            world.held_slots.clear()
+            world.sleep(poller.SLOT_RETRY_S)
+            self.assertEqual(supervisor.poll_once(), "started")
+            self.assertIn("--poller", supervisor.spawns[0]["command"])
 
-    def test_release_waiting_behind_feature_bypasses_guest(self):
-        world = World(body=[pr(), pr(number=8, ref="release/1.6.0")])
-        world.guest_names = ["c11-sb-demo"]
-        supervisor, outcome = run(world, self.root)
-        self.assertEqual(outcome, "started")
-        self.assertEqual(supervisor.reported, {8: SHA_A})
-        self.assertEqual([item["pr"] for item in supervisor.queue], [7])
-
-    def test_release_running_does_not_yield_but_still_revalidates(self):
+    def test_release_running_still_revalidates(self):
         world = World(body=[pr(ref="release/1.6.0")])
-        world.guest_names = ["c11-sb-demo"]
         supervisor = poller.Supervisor(self.root, world)
         record = {"pgid": 99999999, "pr": 7, "sha": SHA_A, "ref": "release/1.6.0"}
         self.assertIsNone(supervisor.watch(record))
         self.assertEqual(world.kill_log, [])
         world.tip = SHA_B
         self.assertEqual(supervisor.watch(record), "superseded")
-
-    def test_guest_mid_build_kills_and_posts_pending(self):
-        held = subprocess.Popen(["sleep", "30"], start_new_session=True)
-        try:
-            record = {"pgid": held.pid, "slot": 1, "sha": SHA_A, "pr": 7}
-            world = World()
-            world.guest_names = ["c11-sb-appeared"]
-            supervisor = poller.Supervisor(self.root, world)
-            reason = supervisor.watch(record)
-            self.assertEqual(reason, "guest")
-            self.assertEqual(held.wait(timeout=2), -signal.SIGTERM)
-            self.assertEqual(world.posts[-1]["state"], "pending")
-            self.assertEqual(world.posts[-1]["description"], "yielded to build-host work")
-        finally:
-            _kill(held.pid)
 
     def test_watch_checks_every_five_seconds_until_the_build_exits(self):
         world = World()
@@ -701,27 +673,6 @@ class CapacityAndRecoveryTests(unittest.TestCase):
         self.assertEqual(poller.YIELD_INTERVAL_S, 5)
         self.assertEqual(world.sleeps, [5, 5])
         self.assertEqual(world.posts, [])
-
-    def test_watch_stops_when_a_guest_appears(self):
-        world = World()
-        world.alive[99999999] = True
-        supervisor = poller.Supervisor(self.root, world)
-        seen = {"n": 0}
-
-        def running():
-            seen["n"] += 1
-            if seen["n"] >= 2:
-                world.guest_names = ["c11-sb-appeared"]
-            return True
-
-        reason = supervisor.watch_while(running, {"pgid": 99999999, "slot": 1, "sha": SHA_A, "pr": 7})
-        self.assertEqual(reason, "guest")
-        self.assertEqual(world.sleeps[0], 5)
-        self.assertEqual(world.posts[-1]["state"], "pending")
-        self.assertEqual(world.posts[-1]["description"], "yielded to build-host work")
-        self.assertEqual(world.kill_log[0], (99999999, signal.SIGTERM))
-        self.assertEqual(world.kill_log[-1], (99999999, signal.SIGKILL))
-        self.assertFalse(world.group_alive(99999999))
 
     def test_free_lock_clears_a_dead_group_only(self):
         dead = subprocess.Popen(["sleep", "30"], start_new_session=True)
@@ -1054,7 +1005,7 @@ class CapacityAndRecoveryTests(unittest.TestCase):
     def test_cache_retry_uses_a_fresh_directory(self):
         world = World(body=[pr()])
         world.exits = [1, 0]
-        world.build_log = "failed\n"
+        world.build_log = "Undefined symbols for architecture arm64:\n"
         supervisor, _outcome = run(world, self.root)
         self.assertEqual(len(supervisor.spawns), 2)
         self.assertNotEqual(supervisor.spawns[0]["result"], supervisor.spawns[1]["result"])
@@ -1065,6 +1016,25 @@ class CapacityAndRecoveryTests(unittest.TestCase):
             first.mkdir(parents=True)
             attempt_id = first.name.rsplit("-", 1)[0]
             poller.result_directory(self.root / "state", attempt_id, 1)
+
+    def test_a_red_gate_is_posted_at_once_without_a_second_build(self):
+        world = World(body=[pr()])
+        world.exits = [1, 0]
+        world.build_log = "Sources/App.swift:3:1: error: cannot find 'x' in scope\n"
+        supervisor, _outcome = run(world, self.root)
+        self.assertEqual(len(supervisor.spawns), 1)
+        self.assertEqual([body["state"] for body in world.posts], ["failure"])
+        self.assertIn("FixtureTests/testOne()", world.posts[0]["description"])
+
+    def test_release_heads_run_the_whole_suite_and_features_choose(self):
+        for ref, full in (("feature", False), ("release/1.6.0", True)):
+            supervisor, _outcome = run(World(body=[pr(ref=ref)]), self.root / str(full))
+            command = supervisor.spawns[0]["command"]
+            self.assertEqual("--full" in command, full, ref)
+            gate = command[command.index("--exec") + 1:]
+            self.assertEqual(Path(gate[1]).name, "c11-pr-gate.py")
+            self.assertEqual(Path(gate[1]).parent, ROOT)  # the installed copy, never the worktree's
+            self.assertEqual(gate[gate.index("--head") + 1], SHA_A)
 
 
 class CacheResultGuestRevokeTests(unittest.TestCase):
@@ -1131,7 +1101,7 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
                 supervisor, _ = run(world, root)
             finally:
                 self.root = saved
-            self.assertEqual(len(supervisor.spawns), 2, label)
+            self.assertEqual(len(supervisor.spawns), 1, label)
             self.assertTrue(stale.exists(), label)
             self.assertFalse(any(d.get("decision") == "stale-cache" for d in _decisions(root)), label)
 
@@ -1141,24 +1111,20 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
         self.assertEqual(poller.stale_cache_signature(
             "The following build commands failed:\n\tLd /x/c11 normal (in target 'c11')\n(1 failure)"), "link")
 
-    def test_unreadable_summary_retries_once_then_posts_error_never_failure(self):
-        for label, failures, state in (("reads-on-retry", 1, "success"), ("stays-unreadable", 2, "error")):
-            world = World(body=[pr()])
-            calls = []
+    def test_unreadable_summary_is_retried_once(self):
+        """The main backstop reads its result bundles through this reader."""
+        for failures, expected in ((1, ({"result": "Passed"}, None)), (2, (None, "xcresulttool exited 64"))):
+            calls, sleeps = [], []
 
-            def summary(world=world, failures=failures, calls=calls):
+            def read(failures=failures, calls=calls):
                 calls.append(1)
                 if len(calls) <= failures:
                     raise ValueError("xcresulttool exited 64")
-                return world.test_result
+                return {"result": "Passed"}
 
-            world.test_summary = summary
-            supervisor, _ = run(world, self.root / label)
-            self.assertEqual(len(calls), 2, label)
-            self.assertIn(poller.SUMMARY_RETRY_S, world.sleeps, label)
-            self.assertEqual([body["state"] for body in world.posts], [state], label)
-            if state == "error":
-                self.assertTrue(world.posts[0]["description"].startswith("result unreadable: xcresulttool exited 64 "))
+            self.assertEqual(poller.read_summary(read, sleeps.append), expected)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(sleeps, [poller.SUMMARY_RETRY_S])
 
     def test_summary_read_allows_a_slow_xcresulttool(self):
         self.assertGreaterEqual(poller.SUMMARY_TIMEOUT_S, 120)
@@ -1171,87 +1137,115 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
         timeout = poller.read_summary(lambda: (_ for _ in ()).throw(subprocess.TimeoutExpired("x", 120)), lambda s: None)
         self.assertEqual(timeout, (None, "xcresulttool timed out after 120s"))
 
-    def test_feature_head_waits_at_most_ten_minutes_for_a_guest(self):
-        world = World(body=[pr()])
-        world.guest_names = ["c11-sb-demo"]
+    def warm_world(self, **kwargs):
+        world = World(**kwargs)
+        world.tips["main"] = SHA_B
+        return world
+
+    def test_an_idle_poller_warms_main_once_and_posts_nothing(self):
+        world = self.warm_world()
         supervisor = poller.Supervisor(self.root, world)
-        self.assertEqual(supervisor.poll_once(), "no-start")
-        world.sleep(poller.GUEST_WAIT_S - 30)
-        self.assertEqual(supervisor.poll_once(), "no-start")
-        self.assertEqual(supervisor.spawns, [])
-        world.sleep(30)  # longer than the 25 s cadence
-        self.assertEqual(supervisor.poll_once(), "started")
+        self.assertEqual(supervisor.poll_once(), "warmed")
+        command = supervisor.spawns[0]["command"]
+        self.assertIn("--warm", command[:command.index("--exec")])
+        self.assertIn("warm", command[command.index("--exec"):])
+        self.assertEqual(world.head, SHA_B)
+        for _ in range(3):
+            world.sleep(poller.WARM_CHECK_S)
+            self.assertEqual(supervisor.poll_once(), "idle")
         self.assertEqual(len(supervisor.spawns), 1)
-        self.assertTrue(any(d.get("decision") == "guest-wait-expired" for d in _decisions(self.root)))
-        # The same guest no longer yields a running feature build.
-        world.alive[99999999] = True
-        self.assertIsNone(supervisor.watch({"pgid": 99999999, "pr": 7, "sha": SHA_A, "ref": "feature"}))
-        self.assertEqual(world.kill_log, [])
-        # A later guest does not yield the build once the budget is spent.
-        world.guest_names = []
-        self.assertIsNone(supervisor.watch({"pgid": 99999999, "pr": 7, "sha": SHA_A, "ref": "feature"}))
-        world.guest_names = ["c11-sb-next"]
-        self.assertIsNone(supervisor.watch({"pgid": 99999999, "pr": 7, "sha": SHA_A, "ref": "feature"}))
-        self.assertEqual(world.kill_log, [])
+        world.tips["main"] = "e" * 40  # main moved
+        world.sleep(poller.WARM_CHECK_S)
+        self.assertEqual(supervisor.poll_once(), "warmed")
+        self.assertEqual(world.posts, [])
+        self.assertEqual(supervisor.reported, {})
 
-    def test_guest_wait_clock_does_not_carry_over_an_idle_gap(self):
-        world = World(body=[pr()])
-        world.guest_names = ["c11-sb-first"]
+    def test_a_broken_main_is_not_warmed_in_a_loop(self):
+        world = self.warm_world()
+        world.exits = [1]
+        world.build_log = "error: cannot find 'x' in scope\n"
         supervisor = poller.Supervisor(self.root, world)
-        self.assertEqual(supervisor.poll_once(), "no-start")
-        # The PR closes and the queue empties; the first guest ends while idle.
-        world.body = []
-        world.sleep(60)
+        self.assertEqual(supervisor.poll_once(), "warmed")
+        world.sleep(poller.WARM_CHECK_S)
         self.assertEqual(supervisor.poll_once(), "idle")
-        world.guest_names = []
-        world.sleep(60)
-        self.assertEqual(supervisor.poll_once(), "idle")
-        # Hours later a new guest and a new feature head arrive together.
-        world.sleep(4 * 3600)
-        world.guest_names = ["c11-sb-second"]
-        world.body = [pr(number=9, sha=SHA_B)]
-        world.tip = SHA_B  # the new head is its branch tip, so only the guest can hold it
-        self.assertEqual(supervisor.poll_once(), "no-start")
-        self.assertEqual(supervisor.spawns, [])
+        self.assertEqual(len(supervisor.spawns), 1)
+        self.assertEqual(world.posts, [])
 
-    def test_guests_that_come_and_go_share_one_ten_minute_budget(self):
-        world = World(body=[pr()])
-        world.alive[99999999] = True
-        record = {"pgid": 99999999, "pr": 7, "sha": SHA_A, "ref": "feature"}
+    def test_the_tree_is_warmed_again_after_a_pr_used_it(self):
+        world = self.warm_world(body=[pr()])
         supervisor = poller.Supervisor(self.root, world)
-        # Round 1: a guest holds the head for six minutes, then leaves.
-        world.guest_names = ["c11-sb-one"]
-        self.assertEqual(supervisor.poll_once(), "no-start")
-        world.sleep(360)
-        world.guest_names = []
-        # The build starts; a second guest arrives four minutes into the budget and yields it.
-        self.assertIsNone(supervisor.watch(record))
-        world.sleep(60)
-        world.guest_names = ["c11-sb-two"]
-        self.assertEqual(supervisor.watch(record), "guest")
-        world.alive[99999999] = True
-        # Ten minutes after the first hold, the head builds and a third guest cannot yield it.
-        world.sleep(poller.GUEST_WAIT_S - 420)
-        world.guest_names = []
-        world.sleep(5)
-        world.guest_names = ["c11-sb-three"]
-        world.body = [pr()]
         self.assertEqual(supervisor.poll_once(), "started")
-        self.assertIsNone(supervisor.watch(record))
-        self.assertEqual([body["description"] for body in world.posts if body["state"] == "pending"],
-                         ["yielded to build-host work"])
+        world.sleep(poller.WARM_CHECK_S)
+        self.assertEqual(supervisor.poll_once(), "warmed")
 
-    def test_guest_wait_clock_starts_only_for_a_waiting_feature_head(self):
-        world = World(body=[pr(number=8, ref="release/1.8.0")])
-        world.reported[SHA_A] = "success"
-        world.guest_names = ["c11-sb-demo"]
+    def test_a_waiting_head_is_never_behind_a_warm_build(self):
+        world = self.warm_world(body=[pr()])
+        world.alive[99999999] = True
         supervisor = poller.Supervisor(self.root, world)
-        supervisor.poll_once()  # a release head only: no feature is waiting
-        world.sleep(poller.GUEST_WAIT_S + 100)
-        world.body = [pr(number=9, sha=SHA_B)]
-        world.tip = SHA_B  # the new head is its branch tip, so only the guest can hold it
-        self.assertEqual(supervisor.poll_once(), "no-start")
-        self.assertEqual(supervisor.spawns, [])
+        warm = {"pgid": 99999999, "pr": None, "sha": SHA_B, "ref": "main", "warm": True}
+        supervisor.not_before = world.now + 60
+        self.assertEqual(supervisor.watch(warm), "warm-yield")
+        self.assertFalse(world.group_alive(99999999))
+        self.assertLessEqual(supervisor.not_before, world.now)
+        self.assertEqual(world.posts, [])
+        # A list that holds only judged heads leaves the warm build alone.
+        world.alive[99999999] = True
+        supervisor.reported[7] = SHA_A
+        self.assertIsNone(supervisor.watch(warm))
+        world.http_status = 304
+        self.assertIsNone(supervisor.watch(warm))
+
+    def test_a_busy_slot_or_unknown_tip_warms_nothing(self):
+        world = self.warm_world()
+        world.held_slots.add(1)
+        supervisor, outcome = run(world, self.root / "busy")
+        self.assertEqual((outcome, supervisor.spawns), ("idle", []))
+        supervisor, outcome = run(World(), self.root / "unknown")
+        self.assertEqual((outcome, supervisor.spawns), ("idle", []))
+
+    def test_verdicts_become_statuses(self):
+        passed = {"state": "success", "mode": "near", "tests_run": 812}
+        cases = (
+            (passed, 0, "success", "98s, 812 tests, near the change"),
+            ({**passed, "mode": "full", "tests_run": 7317}, 0, "success", "98s, 7317 tests, whole logic suite"),
+            ({**passed, "mode": "none"}, 0, "success", "98s, nothing reaches the app"),
+            ({**passed, "flaky": ["ATests"]}, 0, "success", "98s, 812 tests, near the change; passed on retry: ATests"),
+            ({"state": "failure", "detail": "build failed:\n  x"}, 1, "failure", "failed 98s: build failed: x"),
+            ({"state": "error", "detail": "logic result unreadable"}, 1, "error", "error 98s: logic result unreadable"),
+            (passed, 1, "error", "gate exited 1 after a pass 98s"),
+            (None, 0, "error", "gate left no verdict 98s"),
+            ({"state": "odd"}, 0, "error", "gate left no verdict 98s"),
+        )
+        for verdict, code, state, description in cases:
+            self.assertEqual(poller.classify_verdict(98.7, verdict, code), (state, description))
+        long = poller.classify_verdict(98, {"state": "failure", "detail": "x" * 400}, 1)[1]
+        self.assertEqual(len(long), 140)
+
+    def test_a_dry_run_posts_no_status_and_leaves_slot_1_alone(self):
+        world = poller.ProductionWorld(self.root, self.root, dry_run=True, only={9})
+        world.client = unittest.mock.Mock()
+        body = dict(poller.status_body(SHA_A, "success", "9s"), sha=SHA_A)
+        self.assertEqual(world.post_status(body)["status"], 201)
+        world.client.post_status_body.assert_not_called()
+        self.assertIsNone(world.head_status(SHA_A))
+        self.assertEqual(_events(self.root), ["dry-run-status"])
+        self.assertNotIn("--poller", poller.slot_command(self.root, ["x"], poller_slot=world.slot == 1))
+        only = World(body=[pr()])
+        only.only = {9}
+        supervisor, outcome = run(only, self.root / "only")
+        self.assertEqual((outcome, supervisor.spawns), ("idle", []))
+
+    def test_a_dry_run_child_posts_no_pending(self):
+        state = self.root / "state"
+        state.mkdir()
+        client = unittest.mock.Mock()
+        seen = []
+        with unittest.mock.patch.object(poller, "make_client", return_value=client), \
+                unittest.mock.patch.object(poller, "child_main",
+                                           side_effect=lambda root, argv, check, post: seen.append(post) or 0):
+            poller.run_child_cli(self.root, ["true"])
+        self.assertTrue(seen[0]({"sha": SHA_A, "dry_run": True}))
+        client.post_status_body.assert_not_called()
 
     def test_failed_pr_lookup_at_queue_time_keeps_the_head(self):
         world = World(body=[pr()])
@@ -1907,10 +1901,11 @@ class FakeGitHub:
                 for item in self.requests() if item["method"] == "POST" and "/statuses/" in item["url"]]
 
 
-def git_shim(root, worktree, tip=SHA_A):
+def git_shim(root, worktree, tip=SHA_A, main=""):
     """A git stand-in for fetch, rev-parse, status and ls-remote. Returns its env."""
     spec = Path(root) / "git-spec.json"
-    spec.write_text(json.dumps({"worktree": str(worktree), "sha": SHA_A, "gitlink": GITLINK, "tip": tip}))
+    spec.write_text(json.dumps({"worktree": str(worktree), "sha": SHA_A, "gitlink": GITLINK, "tip": tip,
+                                "main": main}))
     shim = Path(root) / "git-shim"
     _write_exec(shim, """
         #!/usr/bin/env python3
@@ -1920,7 +1915,9 @@ def git_shim(root, worktree, tip=SHA_A):
         args = sys.argv[1:]
         cwd = str(Path(os.getcwd()).resolve())
         work = str(Path(spec["worktree"]).resolve())
-        if args[:1] == ["ls-remote"]:
+        if args[:1] == ["ls-remote"] and args[-1] == "refs/heads/main":
+            sys.stdout.write(spec["main"] and spec["main"] + "\\t" + args[-1] + "\\n")
+        elif args[:1] == ["ls-remote"]:
             sys.stdout.write(spec["tip"] + "\\t" + args[-1] + "\\n")
         elif args[:1] == ["rev-parse"] and len(args) > 1 and args[1] == "HEAD":
             sys.stdout.write((spec["sha"] if cwd == work else spec["gitlink"]) + "\\n")
@@ -1951,26 +1948,6 @@ class ReviewRegressionTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def test_poller_argv_skips_all_logic_quarantine_rows_from_head_worktree(self):
-        worktree = self.root / "head"
-        inventory = worktree / "scripts" / "host-test-quarantine.tsv"
-        inventory.parent.mkdir(parents=True)
-        inventory.write_text(
-            "c11LogicTests/LogicBudgetTests/testAllScope\tall\tshared runner budget\n"
-            "c11Tests/HostBudgetTests/testRemoteScope\tremote\tremote-only host test\n"
-            "c11LogicTests/LogicBudgetTests/testRemoteScope\tremote\tbuild-host load budget\n"
-            "c11LogicTests/LogicBudgetTests/testOlderScopeName\tatlas\tan older inventory's name for remote\n"
-        )
-
-        argv = poller.xcodebuild_argv(worktree, self.root / "DerivedData", self.root / "test.xcresult")
-        skips = [argument for argument in argv if argument.startswith("-skip-testing:")]
-
-        self.assertEqual(skips, [
-            "-skip-testing:c11LogicTests/LogicBudgetTests/testAllScope",
-            "-skip-testing:c11LogicTests/LogicBudgetTests/testRemoteScope",
-            "-skip-testing:c11LogicTests/LogicBudgetTests/testOlderScopeName",
-        ])
 
     def test_queue_advances_after_success(self):
         world = World(body=[pr(), pr(number=8)])
@@ -2015,7 +1992,7 @@ class ReviewRegressionTests(unittest.TestCase):
         world.post_status = deliver
         poller.Supervisor(self.root, world).poll_once()
         self.assertEqual(len(world.posts), 1)
-        self.assertEqual((world.posts[-1]["state"], world.posts[-1]["description"]), ("success", "119s"))
+        self.assertEqual((world.posts[-1]["state"], world.posts[-1]["description"]), ("success", "119s, 2 tests, near the change"))
         result = [item for item in _decisions(self.root) if item.get("decision") == "result"][-1]
         self.assertEqual(result["build_seconds"], 119)
         self.assertEqual(result["post_seconds"], 5)
@@ -2036,7 +2013,7 @@ class ReviewRegressionTests(unittest.TestCase):
 
         world.spawn = run_spawn
         poller.Supervisor(self.root, world).poll_once()
-        self.assertEqual([(item["state"], item["description"]) for item in world.posts], [("success", "121s")])
+        self.assertEqual([(item["state"], item["description"]) for item in world.posts], [("success", "121s, 2 tests, near the change")])
 
     def test_cold_success_over_budget_posts_success_without_retry(self):
         world = World(body=[pr()])
@@ -2051,59 +2028,11 @@ class ReviewRegressionTests(unittest.TestCase):
         supervisor = poller.Supervisor(self.root, world)
         self.assertEqual(supervisor.poll_once(), "started")
         self.assertEqual([(item["state"], item["description"]) for item in world.posts],
-                         [("success", "293s")])
+                         [("success", "293s, 2 tests, near the change")])
         world.now += 26
         supervisor.poll_once()
         self.assertEqual(len(supervisor.spawns), 1)
         self.assertEqual(supervisor.reported, {7: SHA_A})
-
-    def test_cold_zero_tests_and_unreadable_result_keep_verdict(self):
-        for index, (summary, expected) in enumerate(((None, "error"),
-                ({"result": "Passed", "totalTestCount": 0, "skippedTests": 0, "failedTests": 0}, "failure"))):
-            world = World(body=[pr()])
-            world.test_result = summary
-            world.phase_timings = lambda: {"compile_seconds": 1, "test_seconds": None}
-            supervisor, _ = run(world, self.root / str(index))
-            self.assertEqual(world.posts[-1]["state"], expected)
-            self.assertEqual(len(supervisor.spawns), 1)
-
-    def test_phase_timings_do_not_change_verdict(self):
-        for index, (report, expected) in enumerate((
-                ({"startTime": 100, "duration": 21.5}, 21.5),
-                ({"startTime": 100, "duration": -1}, None),
-                ({"startTime": True, "duration": 20}, None),
-                ({"startTime": 100, "duration": float("nan")}, None),
-                ({}, None))):
-            world = World(body=[pr()])
-            report["domainType"] = "Xcode.IDEActivityLogDomainType.BuildLog"
-            action = {"subsections": [{"domainType": "com.apple.dt.IDE.UnitTestLogSection",
-                "title": "Run test suite Fixture", "startTime": 125, "duration": 38.25}]}
-            world.phase_timings = lambda: poller.xcresult_phase_timings(report, action)
-            root = self.root / str(index)
-            run(world, root)
-            result = [row for row in _decisions(root) if row.get("decision") == "result"][-1]
-            self.assertEqual(result["state"], "success")
-            self.assertEqual(result["compile_seconds"], expected)
-            self.assertEqual(result["test_seconds"], 38.25)
-
-    def test_suite_timing_uses_parallel_envelope_without_nested_duplicates(self):
-        def suite(start, duration, children=None):
-            return {"domainType": "com.apple.dt.IDE.UnitTestLogSection", "title": "Run test suite Fixture",
-                    "startTime": start, "duration": duration, "subsections": children or []}
-        action = {"subsections": [suite(100, 20, [suite(105, 10)]), suite(110, 30)]}
-        timings = poller.xcresult_phase_timings({}, action)
-        self.assertEqual(timings, {"compile_seconds": None, "test_seconds": 40})
-        action["subsections"][1]["duration"] = -1
-        self.assertIsNone(poller.xcresult_phase_timings({}, action)["test_seconds"])
-
-    def test_timing_reader_error_does_not_hide_test_success(self):
-        world = World(body=[pr()])
-        world.phase_timings = unittest.mock.Mock(side_effect=ValueError("bad timing data"))
-        run(world, self.root)
-        result = [row for row in _decisions(self.root) if row.get("decision") == "result"][-1]
-        self.assertEqual(result["state"], "success")
-        self.assertIsNone(result["compile_seconds"])
-        self.assertIsNone(result["test_seconds"])
 
     def test_cold_success_post_failure_rebuilds_without_pending(self):
         world = World(body=[pr()])
@@ -2273,7 +2202,7 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertTrue(world.kill_log)
         self.assertFalse(world.group_alive(99999999))
 
-    def test_yield_waits_for_group_absence(self):
+    def test_a_stopped_build_is_gone_before_watch_returns(self):
         marker = self.root / "ready"
         child = subprocess.Popen(
             [sys.executable, "-c",
@@ -2287,9 +2216,9 @@ class ReviewRegressionTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertTrue(marker.exists())
             world = World()
-            world.guest_names = ["c11-sb-review"]
+            world.tip = SHA_B  # the head moved
             supervisor = poller.Supervisor(self.root, world)
-            supervisor.watch({"pgid": child.pid, "slot": 1, "sha": SHA_A, "pr": 7})
+            supervisor.watch({"pgid": child.pid, "slot": 1, "sha": SHA_A, "pr": 7, "ref": "feature"})
             self.assertFalse(poller.group_alive(child.pid), str(world.posts))
         finally:
             _kill(child.pid)
@@ -2338,7 +2267,8 @@ class ReviewRegressionTests(unittest.TestCase):
         world.now += 26
         supervisor.poll_once()
         fetched = [args for args, _cwd in world.git_args[fetched_before:] if args[0] == "fetch" and poller.PARENT_URL in args]
-        self.assertEqual(fetched, [["fetch", "--no-tags", "--no-recurse-submodules", poller.PARENT_URL, SHA_B]])
+        self.assertEqual(fetched, [["fetch", "--no-tags", "--no-recurse-submodules", poller.PARENT_URL, SHA_B,
+                                    "+refs/heads/main:" + poller.MAIN_REF]])
         self.assertEqual([item["sha"] for item in supervisor.spawns], [SHA_B])
         self.assertEqual(supervisor.awaiting_kit, {})
         self.assertIn("requeued", [item.get("decision") for item in _decisions(self.root)])
@@ -2355,7 +2285,7 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual([item["sha"] for item in supervisor.spawns], [SHA_B])
 
     def _derived_paths(self, supervisor):
-        return [Path(spawn["command"][spawn["command"].index("-derivedDataPath") + 1]) for spawn in supervisor.spawns]
+        return [Path(spawn["command"][spawn["command"].index("--derived") + 1]) for spawn in supervisor.spawns]
 
     def test_derived_data_is_keyed_by_the_dependency_set(self):
         """Live on the build host: Sparkle 2.9.3 (main) and 2.8.1 (old heads) shared one DerivedData."""
@@ -2411,8 +2341,8 @@ class RuntimeHarness(unittest.TestCase):
     """The real supervise and teardown commands.
 
     Fake GitHub at the HTTP transport (real AppClient, real JWT signing with a
-    disposable key), shims for git, tart and zig, a harmless xcodebuild
-    stand-in, private slot locks, and real short-lived processes.
+    disposable key), shims for git and zig, a harmless stand-in for
+    the gate, private slot locks, and real short-lived processes.
     """
 
     def setUp(self):
@@ -2428,13 +2358,6 @@ class RuntimeHarness(unittest.TestCase):
         self.work = self.root / "work"
         (self.work / "ghostty").mkdir(parents=True)
         (self.work / "vendor" / "bonsplit").mkdir(parents=True)
-        quarantine = self.work / "scripts" / "host-test-quarantine.tsv"
-        quarantine.parent.mkdir(parents=True)
-        quarantine.write_text(
-            "c11LogicTests/WorkspaceLayoutExecutorAcceptanceTests/testAppliesDeepNestedSplitsFixture\tremote\twall-clock budget\n"
-            "c11LogicTests/WorkspaceLayoutExecutorAcceptanceTests/testAppliesWelcomeQuadFixture\tremote\twall-clock budget\n"
-            "c11LogicTests/WorkspaceSnapshotRoundTripAcceptanceTests/testCaptureAndRestoreMixedClaudeMailboxWithRegistry\tremote\twall-clock budget\n"
-        )
         self.kit = self.root / "kit" / GITLINK / "GhosttyKit.xcframework"
         self.kit.mkdir(parents=True)
         self.load = self.root / "load.txt"
@@ -2456,19 +2379,6 @@ class RuntimeHarness(unittest.TestCase):
         self.tmp.cleanup()
 
     def _shims(self):
-        self.tart_bin = self.root / "tart-shim"
-        _write_exec(self.tart_bin, """
-            #!/usr/bin/env python3
-            import os, sys
-            flag = os.environ.get("C11_POLLER_GUEST_FLAG")
-            if flag and os.path.exists(flag):
-                sys.stdout.write("local c11-sb-demo running\\n")
-            elif os.environ.get("C11_POLLER_TART_MODE") == "guest":
-                sys.stdout.write("local c11-sb-demo running\\n")
-            else:
-                sys.stdout.write("local c11-sb-demo stopped\\n")
-            raise SystemExit(0)
-        """)
         self.zig_bin = self.root / "zig-shim"
         _write_exec(self.zig_bin, """
             #!/usr/bin/env python3
@@ -2477,37 +2387,29 @@ class RuntimeHarness(unittest.TestCase):
                 sys.stdout.write("0.15.2\\n")
             raise SystemExit(0)
         """)
-        self.xcrun_bin = self.root / "xcrun-shim"
-        _write_exec(self.xcrun_bin, """
-            #!/usr/bin/env python3
-            import json, pathlib, sys
-            root = pathlib.Path(%r)
-            with open(root / "xcresult-argv.jsonl", "a") as handle:
-                handle.write(json.dumps(sys.argv[1:]) + "\\n")
-            if sys.argv[3:6] == ["log", "--type", "build"]:
-                report = {"domainType": "Xcode.IDEActivityLogDomainType.BuildLog",
-                          "startTime": 100, "duration": 21.5}
-            elif sys.argv[3:6] == ["log", "--type", "action"]:
-                report = {"subsections": [{"domainType": "com.apple.dt.IDE.UnitTestLogSection",
-                    "title": "Run test suite Fixture", "startTime": 125, "duration": 38.25}]}
-            else:
-                report = {"result": "Passed", "passedTests": 2, "failedTests": 0,
-                          "skippedTests": 0, "totalTestCount": 2}
-            print(json.dumps(report))
-        """ % str(self.root))
 
     def build(self, body):
-        """The xcodebuild stand-in. It gets the real argv and the build env."""
-        shim = self.root / "xcodebuild-shim"
+        """A stand-in for the installed c11-pr-gate.py. It gets the real argv and the build env.
+
+        A body that returns passes, one that exits nonzero fails, and one that is
+        killed leaves no verdict.
+        """
+        shim = self.poller_bin / "c11-pr-gate.py"
         shim.write_text(
             "#!/usr/bin/env python3\n"
             "import json, os, pathlib, signal, sys, time\n"
             "ROOT = pathlib.Path(%r)\n"
             "with open(ROOT / 'argv.jsonl', 'a') as handle: handle.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-            % str(self.root) + textwrap.dedent(body).strip() + "\n"
+            "OUT = pathlib.Path(sys.argv[sys.argv.index('--out') + 1]); OUT.mkdir(parents=True)\n"
+            "def verdict(**fields): (OUT / 'verdict.json').write_text(json.dumps(fields))\n"
+            "def body():\n" % str(self.root)
+            + textwrap.indent(textwrap.dedent(body).strip(), "    ") + "\n"
+            "try: body()\n"
+            "except SystemExit as stop:\n"
+            "    if stop.code: verdict(state='failure', mode='near', detail='logic: FixtureTests/testOne()')\n"
+            "    raise\n"
+            "verdict(state='success', mode='near', tests_run=2, build_seconds=21.5, test_seconds=8.25)\n"
         )
-        shim.chmod(0o755)
-        self.xcodebuild = shim
 
     def _enable(self):
         state = self.root / "state"
@@ -2521,10 +2423,7 @@ class RuntimeHarness(unittest.TestCase):
         env.update(self.git_env)
         env["HOME"] = str(self.root)
         env["C11_POLLER_FAKE_HTTP"] = str(self.github.dir)
-        env["C11_POLLER_TART"] = str(self.tart_bin)
         env["C11_POLLER_ZIG"] = str(self.zig_bin)
-        env["C11_POLLER_XCODEBUILD"] = str(self.xcodebuild)
-        env["C11_POLLER_XCRUN"] = str(self.xcrun_bin)
         env["C11_POLLER_KIT_CACHE"] = str(self.root / "kit")
         env["C11_POLLER_CADENCE_S"] = "0.05"
         env["C11_ATLAS_SLOTS_DIR"] = str(self.slots)
@@ -2570,25 +2469,9 @@ class RuntimeIntegrationTests(RuntimeHarness):
     def test_runtime_harness_uses_only_documented_bin_files(self):
         self.assertEqual(
             {path.name for path in self.poller_bin.iterdir()},
-            {"c11-pr-swift-poller.py", "atlas_build_slots.py"},
+            {"c11-pr-swift-poller.py", "c11-pr-gate.py", "atlas_build_slots.py"},
         )
         self.assertEqual(Path(self._argv(1)[1]).parent, self.poller_bin)
-
-    def test_malformed_quarantine_posts_error_without_crashing(self):
-        self._enable()
-        (self.work / "scripts" / "host-test-quarantine.tsv").write_text(
-            "c11LogicTests/BadSelector\tremote\tbroken inventory\n"
-        )
-
-        result = self._supervise()
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.github.statuses(), [("error", "quarantine unreadable")])
-        self.assertFalse((self.root / "argv.jsonl").exists())
-        self.assertNotIn("spawn", _events(self.root))
-        decided = self._results()[-1]
-        self.assertEqual(decided["state"], "error")
-        self.assertEqual(decided["description"], "quarantine unreadable")
 
     def test_disabled_file_still_exits_2(self):
         state = self.root / "state"
@@ -2611,14 +2494,6 @@ class RuntimeIntegrationTests(RuntimeHarness):
         self.assertIn("worktree", result.stderr)
         self.assertFalse((state / "decisions.jsonl").exists())
         self.assertEqual(self.github.requests(), [])
-
-    def test_guest_at_start_does_not_fetch(self):
-        self._enable()
-        result = self._supervise(self._env(C11_POLLER_TART_MODE="guest"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.root / "argv.jsonl").exists())
-        self.assertTrue(any(item.get("decision") == "no-start" and item.get("reason") == "guest" for item in _decisions(self.root)))
-        self.assertNotIn("spawn", _events(self.root))
 
     def test_held_slot_at_start_does_not_fetch(self):
         self._enable()
@@ -2667,53 +2542,51 @@ class RuntimeIntegrationTests(RuntimeHarness):
         decided = self._results()[-1]
         self.assertEqual(decided["state"], "success")
         self.assertEqual(decided["compile_seconds"], 21.5)
-        self.assertEqual(decided["test_seconds"], 38.25)
-        self.assertEqual(decided["description"], "%ss" % int(decided["build_seconds"]))
+        self.assertEqual(decided["test_seconds"], 8.25)
+        self.assertEqual(decided["description"], "%ss, 2 tests, near the change" % int(decided["build_seconds"]))
         self.assertIn("post_seconds", decided)
         argv = json.loads((self.root / "argv.jsonl").read_text().splitlines()[0])
-        bundle = Path(argv[argv.index("-resultBundlePath") + 1])
-        self.assertEqual(bundle.parent, self.root / "state" / "results")
-        self.assertIn("** TEST SUCCEEDED **", (bundle.parent / (bundle.name + ".log")).read_text())
-        self.assertEqual(argv[argv.index("-scheme") + 1], "c11-logic")
-        self.assertNotIn("-only-testing:c11LogicTests/HealthFlagsTests", argv)
-        self.assertNotIn("-only-testing:c11LogicTests/PanelLivenessDeriverTests", argv)
-        self.assertFalse(any(argument.startswith("-only-testing:") for argument in argv))
-        self.assertEqual(argv[argv.index("-parallel-testing-enabled") + 1], "YES")
-        self.assertEqual(argv[argv.index("-parallel-testing-worker-count") + 1], "8")
-        self.assertEqual(argv[argv.index("-jobs") + 1], "12")
-        command_record = next(item for item in _decisions(self.root)
-                              if item.get("decision") == "xcodebuild-command")
-        self.assertEqual(command_record["skipped_test_ids"], [
-            "c11LogicTests/WorkspaceLayoutExecutorAcceptanceTests/testAppliesDeepNestedSplitsFixture",
-            "c11LogicTests/WorkspaceLayoutExecutorAcceptanceTests/testAppliesWelcomeQuadFixture",
-            "c11LogicTests/WorkspaceSnapshotRoundTripAcceptanceTests/testCaptureAndRestoreMixedClaudeMailboxWithRegistry",
-        ])
-        calls = [json.loads(line) for line in (self.root / "xcresult-argv.jsonl").read_text().splitlines()]
-        summary_argv = next(call for call in calls if call[2:4] == ["test-results", "summary"])
-        self.assertTrue(any(call[2:5] == ["log", "--type", "build"] for call in calls))
-        self.assertTrue(any(call[2:5] == ["log", "--type", "action"] for call in calls))
-        self.assertEqual(summary_argv[:5], ["xcresulttool", "get", "test-results", "summary", "--path"])
-        self.assertEqual(summary_argv[5], str(bundle))
-        self.assertEqual(summary_argv[6:], ["--compact"])
+        out = Path(argv[argv.index("--out") + 1])
+        self.assertEqual(out.parent, self.root / "state" / "results")
+        self.assertIn("** TEST SUCCEEDED **", (out.parent / (out.name + ".log")).read_text())
+        self.assertEqual(argv[0], "run")
+        self.assertEqual(argv[argv.index("--repo") + 1], str(self.work))
+        self.assertEqual(argv[argv.index("--head") + 1], SHA_A)
+        self.assertNotIn("--full", argv)
         key = poller.dependency_key(["", ""], [GITLINK, GITLINK])
-        self.assertEqual(Path(argv[argv.index("-derivedDataPath") + 1]), self.root / "cache" / ("DerivedData-" + key))
+        self.assertEqual(Path(argv[argv.index("--derived") + 1]), self.root / "cache" / ("DerivedData-" + key))
         self.assertEqual(decided["deps"], key)
         requests = self.github.requests()
         self.assertTrue(all(item["auth"] == "jwt" for item in requests if item["url"].endswith("/access_tokens")))
         self.assertTrue(all(item["auth"] == "token" for item in requests if "/statuses/" in item["url"]))
         self.assertNotIn("fixture-installation-token", (self.root / "state" / "decisions.jsonl").read_text())
 
-    def test_failed_build_retries_once_then_posts_failure(self):
+    def test_failed_gate_posts_its_reason_once(self):
         self._enable()
-        self.build('print("** TEST FAILED **"); sys.exit(65)')
+        self.build('print("** TEST FAILED **"); sys.exit(1)')
         result = self._supervise()
         self.assertEqual(result.returncode, 0, result.stderr)
-        bundles = [json.loads(line) for line in (self.root / "argv.jsonl").read_text().splitlines()]
-        paths = [argv[argv.index("-resultBundlePath") + 1] for argv in bundles]
-        self.assertEqual(len(paths), 2)
-        self.assertTrue(paths[0].endswith("-1") and paths[1].endswith("-2"))
-        self.assertEqual(paths[0][:-2], paths[1][:-2])
-        self.assertEqual([state for state, _ in self.github.statuses()], ["pending", "pending", "failure"])
+        self.assertEqual(len((self.root / "argv.jsonl").read_text().splitlines()), 1)
+        self.assertEqual([state for state, _ in self.github.statuses()], ["pending", "failure"])
+        self.assertIn("FixtureTests/testOne()", self.github.statuses()[-1][1])
+
+    def test_a_gate_that_dies_without_a_verdict_is_an_error(self):
+        self._enable()
+        self.build("os._exit(9)")
+        result = self._supervise()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([state for state, _ in self.github.statuses()], ["pending", "error"])
+
+    def test_a_warm_build_runs_the_real_child_and_posts_nothing(self):
+        self._enable()
+        self.github.set_prs([])
+        self.git_env = git_shim(self.root, self.work, main=SHA_A)
+        result = self._supervise(self._env(), cycles=2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runs = [json.loads(line) for line in (self.root / "argv.jsonl").read_text().splitlines()]
+        self.assertEqual([argv[0] for argv in runs], ["warm"])
+        self.assertIn("warmed", [item.get("decision") for item in _decisions(self.root)])
+        self.assertEqual(self.github.statuses(), [])
 
     def test_stale_module_posts_error_without_a_retry(self):
         """Belt: the stale-module signature is the cache's fault, never the PR's."""
@@ -2766,19 +2639,6 @@ class RuntimeIntegrationTests(RuntimeHarness):
         self.assertEqual((self.work / "GhosttyKit.xcframework").resolve(), self.kit.resolve())
 
     # B1 and B3: the running build stops on a guest or a new head.
-
-    def test_guest_during_the_build_stops_the_group(self):
-        self._enable()
-        flag = self.root / "guest-flag"
-        ready = self.root / "child-ready"
-        self.build("pathlib.Path(%r).touch(); pathlib.Path(%r).write_text(str(os.getpgrp())); time.sleep(40)" % (str(flag), str(ready)))
-        proc = self._start(self._env(C11_POLLER_GUEST_FLAG=str(flag)))
-        _wait_for(ready, timeout=20)
-        _out, err = proc.communicate(timeout=30)
-        self.assertEqual(proc.returncode, 0, err)
-        self.assertFalse(poller.group_alive(int(ready.read_text())))
-        self.assertTrue(any(item.get("decision") == "yielded" and item.get("reason") == "guest" for item in _decisions(self.root)))
-        self.assertEqual(self.github.statuses()[-1], ("pending", "yielded to build-host work"))
 
     def test_other_slot_during_the_build_does_not_stop_the_poller(self):
         self._enable()
@@ -2867,7 +2727,7 @@ class RuntimeIntegrationTests(RuntimeHarness):
         self.assertEqual([state for state, _ in self.github.statuses()],
                          ["pending", "success", "success", "success", "pending", "success"])
         bundles = [json.loads(line) for line in (self.root / "argv.jsonl").read_text().splitlines()]
-        paths = {argv[argv.index("-resultBundlePath") + 1] for argv in bundles}
+        paths = {argv[argv.index("--out") + 1] for argv in bundles}
         self.assertEqual(len(paths), 2)
         self.assertFalse((self.root / "state" / "undelivered.json").exists())
 

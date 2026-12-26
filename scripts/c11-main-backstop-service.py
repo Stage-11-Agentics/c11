@@ -13,7 +13,8 @@ import tempfile
 
 LABEL = "com.stage11.c11-main-backstop"
 ROOT = Path.home() / "c11-main-backstop"
-FILES = ("c11-main-backstop.py", "c11-main-backstop-service.py", "c11-pr-swift-poller.py", "host_test_quarantine.py")
+FILES = ("c11-main-backstop.py", "c11-main-backstop-service.py", "c11-pr-swift-poller.py", "host_test_quarantine.py",
+         "atlas_build_slots.py")
 URL = "https://github.com/Stage-11-Agentics/c11.git"
 
 

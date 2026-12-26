@@ -15,7 +15,8 @@ the caches at main so the next PR compiles only its own change.
 
 Three modes, and doubt always goes to the larger one:
   none   nothing in the change reaches the app, its tests or a script they run
-  near   the classes that mention what changed, plus a fixed smoke set
+  near   the classes that mention what changed, nearest first within a time budget, plus a
+         fixed smoke set
   full   every c11LogicTests class: project, package, submodule, asset or quarantine
          changes, shared test helpers, a very wide change, or anything unreadable
 The whole logic and host suites run on main after every merge (docs/c11-ci.md).
@@ -46,7 +47,9 @@ TEST_LIMIT_S = 420
 SCRIPT_LIMIT_S = 60
 RETRY_CLASSES = 3  # more failures than this are a break, not a flake
 WIDE_SOURCES = 60  # past this many changed Swift files, choosing saves nothing worth the doubt
-HUB_FILES = 25  # a type that more test files than this mention says little on its own
+HUB_FILES = 15  # a type that more test files than this mention says little on its own
+TEST_BUDGET_S = 200.0  # test seconds chosen at most, over all workers; the rest waits for main
+UNKNOWN_CLASS_S = 1.0  # a class no earlier run has timed
 
 # Small, quick classes from separate areas, run on every PR that reaches the app.
 SMOKE = (
@@ -88,6 +91,10 @@ OUTSIDE = re.compile(
 TYPE = re.compile(r"\b(?:class|struct|enum|actor|protocol|typealias)\s+([A-Z]\w+)")
 EXTENDED = re.compile(r"\bextension\s+([A-Z]\w+)")
 MEMBER = re.compile(r"\b(?:func|var|let|case|init)\s+`?([A-Za-z_]\w{4,})")
+FUNCTION = re.compile(r"\bfunc\s+`?([A-Za-z_]\w{7,})")
+SCOPE = re.compile(r"^(\s*)(?:@\w+(?:\([^)]*\))?\s+|\w+(?:\(\w+\))?\s+)*?"
+                   r"(?:class|struct|enum|actor|protocol|extension)\s+([A-Z]\w+)")
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 CASE_CLASS = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:final\s+)?class\s+(\w+)\s*:\s*(\w+)", re.M)
 WORD = re.compile(r"\w+")
 
@@ -155,21 +162,95 @@ def listing_only(repo, base, head):
     return all(LISTING.match(line) for line in lines if line.strip())
 
 
+def touched_types(text, spans):
+    """The types whose bodies hold a changed line, outermost to innermost.
+
+    A type ends at the first closing brace on its own indent, which is how this tree is written.
+    """
+    lines = text.splitlines()
+    names = set()
+    for number, line in enumerate(lines, 1):
+        found = SCOPE.match(line)
+        if not found:
+            continue
+        indent, end = found.group(1), number
+        if "{" in line and not line.rstrip().endswith("}"):
+            end = next((at for at in range(number + 1, len(lines) + 1) if lines[at - 1].rstrip() == indent + "}"),
+                       len(lines))
+        if any(first <= end and last >= number for first, last in spans):
+            names.add(found.group(2))
+    return names
+
+
+def changed_scopes(repo, base, head, path):
+    """(types touched on either side, members on or around the changed lines, functions on them)."""
+    diff = git(repo, "diff", "-U0", base, head, "--", path)
+    old, new = [], []
+    for old_at, old_count, new_at, new_count in HUNK.findall(diff):
+        for spans, at, count in ((old, int(old_at), old_count), (new, int(new_at), new_count)):
+            size = int(count) if count else 1
+            if size:
+                spans.append((at, at + size - 1))
+    now = (repo / path).read_text(errors="replace") if (repo / path).is_file() else ""
+    types = touched_types(now, new) | touched_types(old_text(repo, base, path), old)
+    changed = "\n".join(line[1:] for line in diff.splitlines()
+                        if line[:1] in "+-" and not line.startswith(("+++", "---")))
+    around = "\n".join(line for line in diff.splitlines() if line.startswith("@@"))
+    return types, set(MEMBER.findall(changed)) | set(MEMBER.findall(around)), set(FUNCTION.findall(changed))
+
+
+def within_budget(ranked, times, budget=TEST_BUDGET_S):
+    """The best-ranked classes that fit the test budget, and the ones left for main. Rank 0 always runs."""
+    kept, left, spent = [], [], 0.0
+    for name, rank in sorted(ranked.items(), key=lambda item: (item[1], times.get(item[0], UNKNOWN_CLASS_S), item[0])):
+        cost = times.get(name, UNKNOWN_CLASS_S)
+        if rank == 0 or spent + cost <= budget:
+            kept.append(name)
+            spent += cost
+        else:
+            left.append(name)
+    return sorted(kept), sorted(left)
+
+
+def read_times(path):
+    try:
+        times = json.loads(Path(path).read_text())
+        return {name: float(value) for name, value in times.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def learn_times(path, log_text):
+    """Each class's seconds in this run, for the next run's budget. Best effort."""
+    times, run = read_times(path), {}
+    for name, seconds in re.findall(r"Test case '(\w+)\.\w+\(\)' \w+ on .*? \(([\d.]+) seconds\)", log_text):
+        run[name] = run.get(name, 0.0) + float(seconds)
+    if not run:
+        return
+    times.update({name: round(value, 2) for name, value in run.items()})
+    try:
+        temporary = Path(str(path) + ".tmp")
+        temporary.write_text(json.dumps(times, sort_keys=True) + "\n")
+        temporary.replace(path)
+    except OSError:
+        pass
+
+
 def old_text(repo, base, path):
     result = subprocess.run(["git", "show", "%s:%s" % (base, path)], cwd=repo, capture_output=True, text=True,
                             errors="replace", timeout=30)
     return result.stdout if result.returncode == 0 else ""
 
 
-def make_plan(repo, base, head):
+def make_plan(repo, base, head, times=None):
     """What this change needs. Any doubt, and any fault in here, is a full run."""
     try:
-        return choose(Path(repo), base, head)
+        return choose(Path(repo), base, head, times or {})
     except (Unsure, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         return {"mode": "full", "reason": str(error)[:200], "logic": [], "scripts": True, "host_after_merge": []}
 
 
-def choose(repo, base, head):
+def choose(repo, base, head, times):
     changes = changed_files(repo, base, head)
     paths = [path for _status, path in changes]
     texts = {str(path.relative_to(repo)): path.read_text(errors="replace")
@@ -181,21 +262,21 @@ def choose(repo, base, head):
 
     # A file the app never reads still counts when a test or a build phase names it.
     reached = [path for path in paths
-               if not OUTSIDE.search(path) or Path(path).name in project
+               if not OUTSIDE.search(path) or FULL_PATHS.match(path) or Path(path).name in project
                or any(Path(path).name in text for text in texts.values())]
     scripts_touched = [path for path in paths if path in {script for script, _ in CLI_SCRIPTS}]
     if not reached and not scripts_touched:
         return {"mode": "none", "reason": "nothing here reaches the app or its tests", "logic": [], "scripts": False,
                 "host_after_merge": []}
 
-    picked = {}
+    picked = {}  # class: (rank, why); 0 edited here, 1 near what changed, 2 mentions its type
     host_only = {path for path in texts
                  if Path(path).name in bundles[HOST] and Path(path).name not in bundles[LOGIC]}
     host_names = {name for path in host_only for name in classes.get(path, ())}
 
-    def pick(path, why):
+    def pick(path, rank, why):
         for name in classes.get(path, ()):
-            picked.setdefault(name, why)
+            picked[name] = min(picked.get(name, (rank, why)), (rank, why))
 
     def full(reason):
         return {"mode": "full", "reason": reason, "logic": [], "scripts": True,
@@ -215,27 +296,31 @@ def choose(repo, base, head):
         if path.startswith("c11Tests/") and status != "D" and not classes.get(path):
             return full("%s is shared by other tests" % path)
 
-    mentions = {}
+    mentions, declared = {}, set()
     for path in swift:
-        now = (repo / path).read_text(errors="replace") if (repo / path).is_file() else ""
-        text = now + "\n" + old_text(repo, base, path)
-        diff = git(repo, "diff", "-U0", base, head, "--", path)
-        members = set(MEMBER.findall("\n".join(line[1:] if line[:1] in "+-" else line for line in diff.splitlines()
-                                               if line[:1] in "+-@")))
-        for name in set(TYPE.findall(text)) | set(EXTENDED.findall(text)):
+        types, members, changed = changed_scopes(repo, base, head, path)
+        declared |= changed
+        for name in types:
             mentions.setdefault(name, set()).update(members)
     for name, members in mentions.items():
         near = [path for path in texts if name in words[path]]
-        if len(near) > HUB_FILES:
-            near = [path for path in near if words[path] & members]
         for path in near:
-            pick(path, name)
+            if words[path] & members:
+                pick(path, 1, name)
+            elif len(near) <= HUB_FILES:
+                pick(path, 2, name)
+    # A function on a changed line also counts alone, when it is not a common word in the tests.
+    for name in declared:
+        near = [path for path in texts if name in words[path]]
+        if len(near) <= HUB_FILES:
+            for path in near:
+                pick(path, 1, name)
     cli_changed = any(path.startswith("CLI/") for path in paths)
     for path, text in texts.items():
         if path in paths:
-            pick(path, "changed here")
+            pick(path, 0, "changed here")
         elif cli_changed and (Path(path).name.startswith("CLI") or "Resources/bin/c11" in text):
-            pick(path, "runs the CLI")
+            pick(path, 2, "runs the CLI")
     for path in reached:
         if path.endswith(".swift") or path == PROJECT:
             continue
@@ -245,15 +330,18 @@ def choose(repo, base, head):
             needles.append("skills/")
         for test, text in texts.items():
             if any(needle in text for needle in needles):
-                pick(test, path)
+                pick(test, 1, path)
 
     known = {name for names in classes.values() for name in names}
-    logic = sorted({name for name in picked if name not in host_names} | {name for name in SMOKE if name in known})
-    if not logic:
+    ranked = {name: rank for name, (rank, _why) in picked.items() if name not in host_names}
+    ranked.update({name: 0 for name in SMOKE if name in known})
+    if not ranked:
         return full("no logic class was chosen")
+    logic, left = within_budget(ranked, times)
     return {"mode": "near", "reason": "%s logic classes near %s changed files" % (len(logic), len(paths)),
-            "logic": logic, "scripts": True,
-            "host_after_merge": sorted(name for name in picked if name in host_names), "why": {name: picked[name] for name in sorted(picked)}}
+            "logic": logic, "scripts": True, "logic_after_merge": left,
+            "host_after_merge": sorted(name for name in picked if name in host_names),
+            "why": {name: "%s: %s" % picked[name] for name in sorted(picked)}}
 
 
 # ------------------------------------------------------------------ running
@@ -416,7 +504,8 @@ def build(repo, derived, out):
 def run_gate(repo, base, head, derived, out, full=False):
     out.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    plan = make_plan(repo, base, head)
+    times = Path(derived).parent / "test-times.json"  # beside the caches, so it is kept with them
+    plan = make_plan(repo, base, head, read_times(times))
     if full and plan["mode"] != "full":
         plan.update(mode="full", reason="the whole suite was asked for", logic=[], scripts=True)
     (out / "plan.json").write_text(json.dumps(plan, indent=1, sort_keys=True) + "\n")
@@ -424,10 +513,11 @@ def run_gate(repo, base, head, derived, out, full=False):
                "host_after_merge": plan["host_after_merge"],
                "base": base, "plan_seconds": round(time.monotonic() - started, 3), "build_seconds": 0.0,
                "test_seconds": 0.0, "stages": {}, "counts": {}, "flaky": [],
-               "logic_classes": len(plan["logic"]) or None, "tests_run": 0}
+               "logic_classes": len(plan["logic"]) or None, "tests_run": 0,
+               "logic_after_merge": plan.get("logic_after_merge", [])}
     say("mode=%s: %s" % (plan["mode"], plan["reason"]))
-    say("logic classes: %s; host classes near this change, run after merge: %s"
-        % (len(plan["logic"]) or plan["mode"], ", ".join(plan["host_after_merge"]) or "none"))
+    say("logic classes: %s; near this change but run after merge: %s logic, %s host"
+        % (len(plan["logic"]) or plan["mode"], len(plan.get("logic_after_merge", [])), len(plan["host_after_merge"])))
     if plan["mode"] == "none":
         verdict.update(state="success", detail=plan["reason"])
         write_verdict(out, verdict)
@@ -459,6 +549,7 @@ def run_gate(repo, base, head, derived, out, full=False):
     finish(tests + scripts)
     failures, errors = [], []
     logic = tests[0]
+    learn_times(times, logic.text())
     state, detail, counts, failed = judge_tests(logic)
     verdict["counts"]["logic"] = counts
     # One retry of what failed, alone and at once: a class that then passes is named as flaky in

@@ -104,6 +104,10 @@ jobs:
         if: matrix.group == 'rest'
         run: python3 scripts/c11-perf-lane-test.py
 
+      - name: Validate the fast PR gate
+        if: matrix.group == 'rest'
+        run: python3 scripts/c11-pr-gate-test.py
+
       - name: Validate parallel logic and backstop fan-out
         if: matrix.group == 'rest'
         run: |
@@ -150,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [wrappers, grok, plugins]
+        group: [wrappers, opencode, plugins]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,10 +164,8 @@ jobs:
         if: matrix.group == 'wrappers'
         run: |
           set -euo pipefail
-          python3 tests/test_codex_wrapper_resume.py
-          python3 tests/test_codex_wrapper_hooks.py
           python3 tests/test_claude_wrapper_hooks.py
-          python3 tests/test_opencode_wrapper_hooks.py
+          python3 tests/test_grok_wrapper_leader.py
           python3 tests/test_pi_wrapper_hooks.py
           python3 tests/test_omp_wrapper_hooks.py
           python3 tests/test_dsh_wrapper.py
@@ -174,10 +176,14 @@ jobs:
           # Full sweep is the hourly python job. This is the incident pair only.
           python3 tests/test_socket_guard_canary.py --smoke
 
-      # 45 s of real waits for leaders to start, die and be reaped, so it has its own runner.
-      - name: Validate the Grok wrapper's leader
-        if: matrix.group == 'grok'
-        run: python3 tests/test_grok_wrapper_leader.py
+      # The OpenCode test sits through real version-probe timeouts, about 43 s of them.
+      - name: Validate the OpenCode and Codex wrappers
+        if: matrix.group == 'opencode'
+        run: |
+          set -euo pipefail
+          python3 tests/test_opencode_wrapper_hooks.py
+          python3 tests/test_codex_wrapper_resume.py
+          python3 tests/test_codex_wrapper_hooks.py
 
       # The OpenCode plugin, and the Pi and omp extensions (TypeScript, which
       # Bun runs as is), driven through fake hosts: no harness, no network.

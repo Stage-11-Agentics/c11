@@ -578,6 +578,8 @@ def classify_verdict(seconds, verdict, exit_code):
         mode = verdict.get("mode")
         note = "nothing reaches the app" if mode == "none" else (
             "%s tests, %s" % (verdict.get("tests_run", 0), "whole logic suite" if mode == "full" else "near the change"))
+        if verdict.get("logic_after_merge"):
+            note += ", %s classes left for main" % len(verdict["logic_after_merge"])
         if verdict.get("flaky"):
             note += "; passed on retry: " + ", ".join(verdict["flaky"])
         return "success", ("%ss, %s" % (whole, note))[:140]

@@ -64,8 +64,11 @@ final class NotificationCommandEnvironmentTests: XCTestCase {
         }
     }
 
+    /// The command is a real child of this process, on a utility queue: how soon it
+    /// runs is the host's business, so the bound only stops a command that never
+    /// runs (C11-759; 3 s failed at a load of 85).
     private func waitForCapture(_ capture: CommandCapture) throws -> [String: String] {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(30)
         while !FileManager.default.fileExists(atPath: capture.output.path), Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
         }

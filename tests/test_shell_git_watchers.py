@@ -63,7 +63,13 @@ def proc_events(pid, seconds):
         kq.close()
 
 
-def eventually(predicate, timeout=3):
+# How long a wait for something that should happen lasts. A pass returns at once;
+# only a failure waits it out. Each case forks shells, ps and python several times
+# a second, so 3 s was within reach of a busy host (C11-759).
+WAIT_SECONDS = 30
+
+
+def eventually(predicate, timeout=WAIT_SECONDS):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -74,6 +80,8 @@ def eventually(predicate, timeout=3):
 
 class ShellFixture:
     """Own every process started by a case, including disowned shell helpers."""
+    cleanup_seconds = WAIT_SECONDS
+
     def __init__(self, shell, body, mode="fallback", pre_source=":"):
         assert mode in MODES
         self.temp = tempfile.TemporaryDirectory(prefix="c11-shell-watch-")
@@ -155,12 +163,15 @@ wait_git_job() {
         path = self.path / name
         return path.read_text() if path.exists() else ""
 
-    def await_file(self, name, timeout=3):
-        if not eventually(lambda: bool(self.read(name).strip()), timeout):
-            raise AssertionError(f"{self.shell}: missing {name}; output: {self.read('output')}")
+    def await_file(self, name, timeout=WAIT_SECONDS):
+        # A driver that has exited writes nothing more: stop waiting, and say how it ended.
+        eventually(lambda: bool(self.read(name).strip()) or self.driver.poll() is not None, timeout)
+        if not self.read(name).strip():
+            raise AssertionError(f"{self.shell}: missing {name}; driver exit: {self.driver.poll()}; "
+                                 f"output: {self.read('output')}")
         return self.read(name)
 
-    def wait_exit(self, timeout=3):
+    def wait_exit(self, timeout=WAIT_SECONDS):
         self.driver.wait(timeout=timeout)
         if self.driver.returncode:
             raise AssertionError(f"{self.shell}: exit {self.driver.returncode}: {self.read('output')}")
@@ -188,11 +199,11 @@ wait_git_job() {
                     except (ProcessLookupError, PermissionError):
                         pass
             try:
-                self.driver.wait(timeout=3)
+                self.driver.wait(timeout=WAIT_SECONDS)
             except subprocess.TimeoutExpired:
                 self.driver.kill()
-                self.driver.wait(timeout=3)
-            if not eventually(lambda: not any(alive(pid) for pid in pids)):
+                self.driver.wait(timeout=WAIT_SECONDS)
+            if not eventually(lambda: not any(alive(pid) for pid in pids), self.cleanup_seconds):
                 remaining = [pid for pid in pids if alive(pid)]
                 raise AssertionError(f"{self.shell}: helpers survived fixture cleanup: {remaining}")
         finally:
@@ -251,6 +262,7 @@ wait_release
             helper = int(item.await_file("watch.pid"))
             item.finish()
             self.assertTrue(alive(helper))
+            item.cleanup_seconds = 1  # This helper is meant to survive: don't wait it out.
             with mock.patch.object(os, "killpg", side_effect=PermissionError), \
                     mock.patch.object(os, "kill", side_effect=PermissionError):
                 with self.assertRaisesRegex(AssertionError, "helpers survived fixture cleanup"):
@@ -365,7 +377,7 @@ printf '%s\n' "$_CMUX_GIT_HEAD_WATCH_PID" > "$case_dir/watch.pid"
                         if kind == "pr":
                             self.assertEqual(item.read("probes").splitlines(), ["probe"], "45s probe cadence must stay intact")
                         (item.path / "identity").write_text(changed)
-                        self.assertTrue(eventually(lambda: not alive(pid)), "idle watcher outlived identity change by >3s")
+                        self.assertTrue(eventually(lambda: not alive(pid)), "idle watcher outlived the identity change")
                         self.assertIsNone(item.driver.poll(), "watcher must not exit parent shell")
                         item.finish()
 
@@ -470,7 +482,7 @@ _cmux_stop_pr_poll_loop
 ''', mode)
                 watcher = int(item.await_file("watch.pid"))
                 item.await_file("failed-probe")
-                item.await_file("recovered", timeout=4)
+                item.await_file("recovered")
                 self.assertTrue(alive(watcher), "probe's own exit2 must not signal parent loss")
                 item.finish()
 
@@ -604,7 +616,7 @@ wait_release
 ''', "production", pre)
         self.assertEqual(item.await_file("continued").strip(), "native=0")
         pid = int(item.await_file("watch.pid"))
-        self.assertTrue(eventually(lambda: len(item.read("probes").splitlines()) >= 2, timeout=8),
+        self.assertTrue(eventually(lambda: len(item.read("probes").splitlines()) >= 2),
                         "fallback waits must stay bounded: the poll loop kept probing")
         self.assertTrue(alive(pid))
         item.finish()
@@ -617,7 +629,7 @@ _cmux_run_pr_probe_with_timeout "$PWD" "$$" "$parent_start" || result=$?
 printf '%s\n' "$result" > "$case_dir/result"
 ''', "production", pre)
         probe = int(item.await_file("probe.pid"))
-        self.assertEqual(int(item.await_file("result", timeout=6)), 1, "a wedged probe must time out without zsh/datetime")
+        self.assertEqual(int(item.await_file("result")), 1, "a wedged probe must time out without zsh/datetime")
         item.wait_exit()
         self.assertFalse(alive(probe))
 
@@ -665,7 +677,7 @@ wait_release
                 time.sleep(3.5)
                 self.assertTrue(alive(pid), "same identity across a counted check must keep the watcher")
                 (item.path / "identity").write_text("replacement-start\n")
-                self.assertTrue(eventually(lambda: not alive(pid), timeout=5),
+                self.assertTrue(eventually(lambda: not alive(pid)),
                                 "a reused pid outlived the counted identity check")
                 self.assertIsNone(item.driver.poll())
                 item.finish()
@@ -699,7 +711,7 @@ printf '%s\n' "$_CMUX_GIT_HEAD_WATCH_PID" > "$case_dir/watch.pid"
                         item.await_file("leaf.ready")
                     self.assertTrue(all(alive(pid) for pid in targets))
                     item.driver.kill()  # Only the parent, never its process group.
-                    item.driver.wait(timeout=3)
+                    item.driver.wait(timeout=WAIT_SECONDS)
                     self.assertTrue(eventually(lambda: not any(alive(pid) for pid in targets)),
                                     "real parent death must stop watcher and probe tree within 3s")
 

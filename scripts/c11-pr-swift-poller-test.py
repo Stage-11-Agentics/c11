@@ -1259,6 +1259,14 @@ class CacheResultGuestRevokeTests(unittest.TestCase):
         )
         for verdict, code, state, description in cases:
             self.assertEqual(poller.classify_verdict(98.7, verdict, code), (state, description))
+        for detail, shown in (
+            ("build failed: /Users/someone/lane/worktree/Sources/App.swift:3:1: error: no 'x'",
+             "failed 98s: build failed: App.swift:3:1: error: no 'x'"),
+            ("a.py exited 1: missing ~/private/thing.txt and /tmp/x-1/y.sock", "failed 98s: a.py exited 1: missing thing.txt and y.sock"),
+            ("logic: AlphaTests/testOne(), BetaTests/testTwo()", "failed 98s: logic: AlphaTests/testOne(), BetaTests/testTwo()"),
+            ("tests/test_cli.py exited 1: and/or", "failed 98s: tests/test_cli.py exited 1: and/or"),
+        ):
+            self.assertEqual(poller.classify_verdict(98, {"state": "failure", "detail": detail}, 1)[1], shown)
         long = poller.classify_verdict(98, {"state": "failure", "detail": "x" * 400}, 1)[1]
         self.assertEqual(len(long), 140)
 

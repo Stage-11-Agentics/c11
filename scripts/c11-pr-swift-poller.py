@@ -567,6 +567,11 @@ def warm_argv(worktree, derived, result_path):
     ]
 
 
+def public_text(text):
+    """A status is public. Absolute paths name this machine's user and folders, so only the file name stays."""
+    return re.sub(r"(?<![\w.:])(?:~|/[\w.@+-]+)(?:/[\w.@+-]+)*/(?=[\w.@+-])", "", text)
+
+
 def classify_verdict(seconds, verdict, exit_code):
     """(state, description) from the gate's verdict.json. No verdict is an error, never a failure."""
     whole = int(seconds)
@@ -575,7 +580,7 @@ def classify_verdict(seconds, verdict, exit_code):
     state = verdict["state"]
     if state == "success" and exit_code != 0:
         return "error", "gate exited %s after a pass %ss" % (exit_code, whole)
-    detail = " ".join(str(verdict.get("detail") or "").split())
+    detail = public_text(" ".join(str(verdict.get("detail") or "").split()))
     if state == "success":
         mode = verdict.get("mode")
         note = "nothing reaches the app" if mode == "none" else (

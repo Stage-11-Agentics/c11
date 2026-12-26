@@ -887,7 +887,6 @@ enum MailboxHookFormat: String, CaseIterable {
 enum MailboxHookEvent: String {
     case promptSubmit = "prompt-submit"
     case stop
-    case postToolUse = "post-tool-use"
 
     /// Accepts the CLI spelling (`prompt-submit`, `stop`) and every harness's
     /// event name: Claude/Codex `UserPromptSubmit`/`Stop` in `hook_event_name`,
@@ -896,7 +895,6 @@ enum MailboxHookEvent: String {
         switch name.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "") {
         case "promptsubmit", "userpromptsubmit": self = .promptSubmit
         case "stop": self = .stop
-        case "posttooluse": self = .postToolUse
         default: return nil
         }
     }
@@ -911,16 +909,11 @@ struct MailboxHookInput: Equatable {
     /// Grok's Stop `reason`; only exactly `end_turn` is a real turn end (a
     /// second Stop fires at session teardown).
     var stopReason: String?
-    /// Claude's `agent_id`: the tool call was a subagent's. What its hook
-    /// prints goes to that subagent, never to the panel's own agent.
-    var fromSubagent: Bool
 
-    init(event: MailboxHookEvent? = nil, stopHookActive: Bool = false, stopReason: String? = nil,
-         fromSubagent: Bool = false) {
+    init(event: MailboxHookEvent? = nil, stopHookActive: Bool = false, stopReason: String? = nil) {
         self.event = event
         self.stopHookActive = stopHookActive
         self.stopReason = stopReason
-        self.fromSubagent = fromSubagent
     }
 
     static func parse(_ data: Data) -> MailboxHookInput {
@@ -941,8 +934,6 @@ struct MailboxHookInput: Equatable {
             }
         }
         input.stopReason = object["reason"] as? String
-        // Any value but null or an empty string: an id c11 cannot read is still a subagent's.
-        if let agent = object["agent_id"], !(agent is NSNull) { input.fromSubagent = (agent as? String) != "" }
         return input
     }
 }
@@ -974,9 +965,6 @@ enum MailboxHookOutput {
     /// - Prompt-submit never drains, for any harness: mail added to a turn the
     ///   operator started is treated as non-operator input and not acted on
     ///   (and Grok discards that output outright). It waits for the Stop.
-    /// - Post-tool-use drains for Claude only, and only for the panel's own
-    ///   agent: mail that lands in a long turn arrives beside the next tool
-    ///   result. A subagent's tool call leaves it for that agent's next one.
     static func shouldDrain(format: MailboxHookFormat, input: MailboxHookInput) -> Bool {
         switch input.event {
         case .promptSubmit:
@@ -990,8 +978,6 @@ enum MailboxHookOutput {
             // real turn end, and a missing or unknown reason is not one.
             if format == .grok { return input.stopReason == "end_turn" }
             return true
-        case .postToolUse:
-            return format == .claude && !input.fromSubagent
         case nil:
             return false
         }
@@ -1003,16 +989,15 @@ enum MailboxHookOutput {
         MailboxDelivery.text(messages, remaining: remaining)
     }
 
-    /// Hook stdout JSON for a hook that delivered mail. Claude's documented
-    /// `additionalContext` shape keeps the turn going at a Stop, without
-    /// presenting designed delivery as a hook error, and sits beside the tool
-    /// result after a tool call. Codex and Grok still use the blocking reason
-    /// shape their hooks consume.
-    static func payload(context: String, format: MailboxHookFormat, event: MailboxHookEvent? = .stop) -> [String: Any] {
+    /// Hook stdout JSON for a Stop that delivered mail. Claude's documented
+    /// `additionalContext` shape keeps the turn going without presenting
+    /// designed delivery as a hook error. Codex and Grok still use the
+    /// blocking reason shape their hooks consume.
+    static func payload(context: String, format: MailboxHookFormat) -> [String: Any] {
         if format == .claude {
             return [
                 "hookSpecificOutput": [
-                    "hookEventName": event == .postToolUse ? "PostToolUse" : "Stop",
+                    "hookEventName": "Stop",
                     "additionalContext": context
                 ]
             ]

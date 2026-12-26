@@ -315,40 +315,6 @@ final class MailboxHoldNoticeTests: XCTestCase {
         )
     }
 
-    /// C11-774: the cell's help and the drawer say why mail waits, in one line, from the doorbell's own reason.
-    func testCellAndDrawerSayWhyMailWaits() {
-        let now = Date()
-        let since = now.addingTimeInterval(-60)
-        let at = MailboxReceiptStatus.Clock(now: now, timeZone: .current).short(since)
-        func line(_ code: String, since: Date? = nil, draft: Int = 0, unread: Int = 1) -> String {
-            MailboxHoldCopy.drawerLine(unread: unread, heldBehindDraft: draft, wait: .init(code: code, since: since), now: now)
-        }
-        XCTAssertEqual(line("journal_turn", since: since), "Waiting: the agent is mid-turn (since \(at))")
-        XCTAssertEqual(line("working_edge"), "Waiting: the agent is mid-turn")
-        XCTAssertEqual(line("draft"), "Waiting: unsent text is in the agent's input box")
-        XCTAssertEqual(line("dialog", since: since), "Waiting: a question is open")
-        XCTAssertEqual(line("draft", draft: 2), "2 messages held behind your draft", "one line, the counted one")
-        XCTAssertEqual(line("operator_active"), MailboxReceiptStatus.waitText(
-            code: "operator_active", since: nil, clock: .init(now: now, timeZone: .current)))
-        XCTAssertEqual(line("journal_turn", unread: 0), "No mail waiting")
-        XCTAssertEqual(MailboxHoldCopy.drawerLine(unread: 1, heldBehindDraft: 0), "Unread: the agent has not taken it yet")
-        XCTAssertEqual(MailboxHoldCopy.cellHelp(linesBeforeHold: ["1 received"], heldBehindDraft: 0,
-                                                wait: .init(code: "dialog", since: nil), now: now),
-                       ["1 received", "Waiting: a question is open"])
-
-        // The cell shows a reason recorded before it existed, and taking the last unread mail ends it.
-        let store = MailboxBadgeStore(mailboxesRoot: { _ in nil })
-        let panel = UUID()
-        store.setWait(panelId: panel, .init(code: "dialog", since: nil))
-        let model = store.modelForPanel(panel)
-        XCTAssertEqual(model.wait?.code, "dialog")
-        model.apply(MailboxPanelMail.Summary(unread: 1, received: 1), now: now)
-        store.setWait(panelId: panel, .init(code: "journal_turn", since: since))
-        XCTAssertEqual(model.wait?.code, "journal_turn")
-        model.apply(.empty, now: now)
-        XCTAssertNil(model.wait)
-    }
-
     /// Draft, then the operator submits and the agent is working, then recv.
     /// A closed gate and a receipt of the last unread message clear the hold.
     /// A quiet-window defer is not a look, so it leaves the hold alone.

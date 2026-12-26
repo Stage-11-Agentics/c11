@@ -180,7 +180,7 @@ struct MailboxCellView: View {
         }
         lines.append(String(localized: "mailbox.cell.help.received", defaultValue: "\(received) received"))
         lines = MailboxHoldCopy.cellHelp(linesBeforeHold: lines, heldBehindDraft: model.heldBehindDraft,
-                                         heldTurnUnknown: model.heldTurnUnknown, wait: model.wait)
+                                         heldTurnUnknown: model.heldTurnUnknown)
         lines.append(String(localized: "mailbox.cell.help.open", defaultValue: "Click to read"))
         return lines.joined(separator: "\n")
     }
@@ -190,8 +190,7 @@ struct MailboxCellView: View {
             unread: unread,
             received: received,
             heldBehindDraft: model.heldBehindDraft,
-            heldTurnUnknown: model.heldTurnUnknown,
-            wait: model.wait
+            heldTurnUnknown: model.heldTurnUnknown
         )
     }
 }
@@ -278,7 +277,19 @@ struct MailboxDrawerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            waitRow
+            if let held = MailboxHoldCopy.drawerBanner(heldBehindDraft: model.heldBehindDraft,
+                                                       heldTurnUnknown: model.heldTurnUnknown) {
+                // Two rows: in a narrow panel one row cuts the line off before it says what c11 did.
+                Text(held)
+                    .font(metaFont)
+                    .foregroundColor(Color(nsColor: .systemOrange))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(held)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+                    .accessibilityIdentifier("mailbox-draft-hold")
+            }
             tabBar
             Rectangle().fill(style.border).frame(height: 1)
             content
@@ -336,30 +347,6 @@ struct MailboxDrawerView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             if linkNoticeGeneration == generation { linkNotice = nil }
         }
-    }
-
-    /// Why the waiting mail is still waiting. Always two rows tall, whatever it says: in a narrow panel one
-    /// row cuts a long reason off, and nothing under it may move when a hold starts or ends.
-    private var waitRow: some View {
-        let unread = model.summary.unread
-        let line = MailboxHoldCopy.drawerLine(unread: unread, heldBehindDraft: model.heldBehindDraft,
-                                              heldTurnUnknown: model.heldTurnUnknown, wait: model.wait)
-        return Text(verbatim: " \n ")
-            .font(metaFont)
-            .lineLimit(2)
-            .hidden()
-            .accessibilityHidden(true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .topLeading) {
-                Text(line)
-                    .font(metaFont.monospacedDigit())
-                    .foregroundColor(unread > 0 ? Color(nsColor: .systemOrange) : style.secondary)
-                    .lineLimit(2)
-                    .help(line)
-                    .accessibilityIdentifier("mailbox-draft-hold")
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
     }
 
     private var tabPicker: some View {

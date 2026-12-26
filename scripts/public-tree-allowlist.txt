@@ -59,7 +59,6 @@ scripts/host_test_quarantine.py	SCOPE_ALIASES = {"all": "all", "remote": "remote
 scripts/launchd/com.stage11.c11-pr-swift-poller.plist.in	<string>@HOME@/c11-poller/bin/c11-pr-swift-poller.py</string>	the build host's installed folder, a load-bearing path default
 scripts/launchd/com.stage11.c11-pr-swift-poller.plist.in	<string>@HOME@/c11-poller</string>	the build host's installed folder, a load-bearing path default
 scripts/launchd/com.stage11.c11-pr-swift-poller.plist.in	<string>@HOME@/c11-poller/state/supervisor.log</string>	the build host's installed folder, a load-bearing path default
-tests/test_claude_mailbox_bridge.py	base = Path(os.environ.get("C11_TEST_ROOT", str(Path.home() / "c11h-run/evidence/C11H-8")))	a 1.x evidence or artifact folder default, overridable by its variable
 tests/test_hc_admission_cli.py	base = Path(os.environ.get("C11_TEST_ROOT", str(Path.home() / "c11h-run/evidence/C11H-8")))	a 1.x evidence or artifact folder default, overridable by its variable
 tests/test_mailbox_native.mjs	const base = process.env.C11_TEST_ROOT || `${process.env.HOME}/c11h-run/evidence/C11H-8`;	a 1.x evidence or artifact folder default, overridable by its variable
 tools/c11-guest/claude-env.sh	evidence="${EVIDENCE_DIR:-$HOME/c11h-run/evidence}"	a 1.x evidence or artifact folder default, overridable by its variable

@@ -542,6 +542,31 @@ class GoOn(unittest.TestCase):
         self.assertEqual(lane.read_jsonl(root / "records" / "runs.jsonl"), [])  # the next wake tries this tip again
 
 
+class HeldHost(unittest.TestCase):
+    def test_a_built_run_starts_no_guest_while_another_project_holds_the_host(self):
+        root, worktree, stub = T / "held", HERE.parent, T / "held-stub"
+        (root / "products" / "Debug").mkdir(parents=True)
+        stub.mkdir()
+        (stub / "hold.json").write_text(json.dumps({"project": "neighbour", "until": time.time() + 600}))
+        fake_tart({})
+        booted = []
+        given = {"RESERVE_STUB": str(stub), "C11_BUILD_HOST_RESERVE": str(worktree / "tests/fixtures/reserve_tool.py"),
+                 "C11_RESERVE_POLL_SECONDS": "0"}
+        with patch.multiple(lane, prepare_worktree=lambda *_: (worktree, A), prune=lambda _: None,
+                            link_ghosttykit=lambda _: None, quarantine_skips=lambda _: [], GUEST_WAIT_S=0.2,
+                            build_for_testing=lambda *_: {"ok": True, "products": str(root / "products")},
+                            sandbox_activity_age=lambda: None, load_average=lambda: 1.0, free_gib=lambda _: 200.0), \
+                patch.object(lane.time, "sleep", lambda _: time.monotonic()), patch.dict(os.environ, given), \
+                patch.object(lane, "run_guest", lambda *a, **k: booted.append(a)):
+            self.assertEqual(lane.run(root, "main", False, False), 0)
+        self.assertEqual(booted, [])
+        wait, deferred = lane.read_jsonl(root / "state" / "events.jsonl")[-2:]
+        self.assertEqual((wait["event"], wait["job"], wait["need"], wait["holder"], wait["outcome"]),
+                         ("reserve-wait", "host-tests-guest", 4, "neighbour", "gave-up"))
+        self.assertEqual(deferred["event"], "deferred")
+        self.assertIn("build host: neighbour holds it", deferred["reason"])
+
+
 class Yield(unittest.TestCase):
     def test_yield_request_deletes_the_lane_guest(self):
         guest = lane.Guest("20261115T010000-abcdef", T, {})

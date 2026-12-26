@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -239,7 +240,8 @@ if os.environ.get('C11_TEST_SCHEME') == 'c11-logic':
         slots = self.root / "slots"
         env = m.poller.build_env()
         env.update(C11_ATLAS_SLOTS_DIR=str(slots), C11_ATLAS_LOAD_LIMIT="9999", C11_ATLAS_SLOT_POLL_SECONDS="0.1",
-                   C11_ATLAS_ADMISSION_LOG=str(self.root / "admission.jsonl"))
+                   C11_ATLAS_ADMISSION_LOG=str(self.root / "admission.jsonl"),
+                   C11_BUILD_HOST_RESERVE=str(self.root / "no-tool"))
         self.fixture_env = env
         driver = self.root / "child.py"
         driver.write_text('''import importlib.util, pathlib, sys, time
@@ -290,6 +292,26 @@ sys.exit(m.main())
             with patch.object(m, "LANE_WAIT", 0):
                 self.assertEqual(m.cycle(self.root, force=True), "deferred")
             self.assertFalse((self.root / "started").exists())
+
+    def test_another_projects_hold_defers_it_and_says_so(self):
+        self.cycle_fixture()
+        stub = self.root / "reserve"
+        stub.mkdir()
+        hold = stub / "hold.json"
+        hold.write_text(json.dumps({"project": "neighbour", "until": time.time() + 600}))
+        self.fixture_env.update(RESERVE_STUB=str(stub), C11_RESERVE_POLL_SECONDS="0.1",
+                                C11_BUILD_HOST_RESERVE=str(SCRIPT.parents[1] / "tests/fixtures/reserve_tool.py"))
+        with patch.object(m, "LANE_WAIT", 1):
+            self.assertEqual(m.cycle(self.root), "deferred")
+        self.assertFalse((self.root / "started").exists())
+        rows = [json.loads(line) for line in (self.root / "state/events.jsonl").read_text().splitlines()]
+        wait, = [row for row in rows if row["event"] == "reserve-wait"]
+        deferred = rows[-1]
+        self.assertEqual((wait["event"], wait["job"], wait["holder"], wait["outcome"]),
+                         ("reserve-wait", "main-backstop", "neighbour", "gave-up"))
+        self.assertIn("neighbour holds it", deferred["reason"])
+        hold.unlink()
+        self.assertEqual(m.cycle(self.root), "success")
 
     def board(self, *results, rows=(), fail=(), shown="", clock=None):
         """Report each result in turn, then keep delivering; returns every lattice call made."""

@@ -301,7 +301,8 @@ class SandboxLanePreempt(unittest.TestCase):
         self.claim(second, self.sleeper())
         out, elapsed = self.run_up("spent", FAKE_TART_HANG_STOP="30", FAKE_TART_HANG_DELETE="30",
                                    FAKE_TART_HANG_LIST="0")
-        self.assertLess(elapsed, YIELD_S + 0.5, out.stderr)
+        # The run asks for the host (scripts/atlas_build_slots.py --reserve) before the budget starts.
+        self.assertLess(elapsed, YIELD_S + 0.8, out.stderr)
 
     def test_a_claim_whose_pid_now_runs_something_else_does_not_hold_up_the_owner(self):
         sleeper = self.sleeper()

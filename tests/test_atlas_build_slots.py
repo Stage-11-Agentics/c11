@@ -35,6 +35,8 @@ class SlotsTests(unittest.TestCase):
                         C11_ATLAS_SLOT_POLL_SECONDS="0.02", C11_BUILD_LOCK_TIMEOUT="3",
                         C11_ATLAS_ADMISSION_LOG=str(self.stats))
         self.env.pop("C11_BUILD_LOCK", None)
+        # Never the real tool, even when this runs on the build host: test_build_host_reservation.py covers it.
+        self.env["C11_BUILD_HOST_RESERVE"] = str(self.base / "no-tool")
         self.load = self.base / "load"
         self.load.write_text("0")
         self.env["C11_ATLAS_LOAD_FILE"] = str(self.load)

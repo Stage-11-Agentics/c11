@@ -278,7 +278,7 @@ def clear_leftovers(ht, root: Path, events: Path) -> None:
         ht.sweep_orphans(events)
 
 
-def take_guest_turn(ht, events: Path):
+def take_guest_turn(ht, events: Path, host=None):
     """(lock, None) once no guest runs and the other lane is idle, else (None, reason) after the wait.
     The lock is the host-app lane's own run lock: while it is held that lane starts nothing, and it
     is let go between looks, so waiting here never keeps that lane from its turn."""
@@ -293,10 +293,14 @@ def take_guest_turn(ht, events: Path):
         else:
             ht.sweep_orphans(events)
             reason = ht.guest_gate(ht.running_vms(), ht.sandbox_activity_age(), ht.load_average(), ht.free_gib(ht.vm_folder()))
+            if reason is None and host is not None and host.look() is not None:
+                reason = f"build host: {host.waiting}"
             if reason is None:
                 return lock, None
         lock.close()
         if time.monotonic() >= deadline:
+            if host is not None:
+                host.give_up()
             return None, reason
         time.sleep(min(GUEST_POLL_S, max(0.1, deadline - time.monotonic())))
 
@@ -377,6 +381,7 @@ def run_once(root: Path, state: Path, ref: str, force: bool, dry_run: bool) -> i
             row.update(state="failure", reason="this release needs a newer Node than a guest gets", failures=[str(refusal)], counts={})
             return ht.finish(root, row, records, records_path, dry_run)
         ht.link_ghosttykit(worktree)
+        os.environ["C11_RESERVE_JOB"] = "dsh-lane-build"  # the shared builder's wait, in this lane's name
         build = ht.build_for_testing(root, worktree, run_dir, live)
         row.update({k: build.get(k) for k in ("slot_wait_seconds", "build_seconds")})
         if build.get("deferred"):
@@ -390,7 +395,7 @@ def run_once(root: Path, state: Path, ref: str, force: bool, dry_run: bool) -> i
         if not (products / APP).is_dir():
             raise RuntimeError(f"the build left no {APP}")
         waited = time.monotonic()
-        turn, reason = take_guest_turn(ht, events)
+        turn, reason = take_guest_turn(ht, events, ht.guest_reservation(worktree, "dsh-lane-guest", events))
         if turn is None:
             return event("deferred", dsh=dsh, tip=tip, reason=reason, after="build")
         row["guest_wait_seconds"] = round(time.monotonic() - waited, 1)

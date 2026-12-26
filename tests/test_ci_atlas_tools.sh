@@ -33,6 +33,7 @@ EOF
 chmod +x "$TMP_DIR/bin/probe"
 printf '0\n' > "$TMP_DIR/load"
 export C11_ATLAS_ADMISSION_LOG="$TMP_DIR/admission.jsonl"
+export C11_BUILD_HOST_RESERVE="$TMP_DIR/no-tool"  # never the real reservation tool
 PROBE_OUTPUT="$TMP_DIR/probe" \
   C11_ATLAS_BUILD_SLUG=fixture \
   C11_ATLAS_SLOTS_DIR="$TMP_DIR/slots" \

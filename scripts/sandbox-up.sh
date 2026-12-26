@@ -81,6 +81,28 @@ EOF
   fi
 }
 
+# The guest's turn on the shared build host, once the request is known to be good and before anything is
+# uploaded or cloned. While another
+# project holds the host for a release this waits, and says so; too few free cores is a refusal. The
+# host runs this checkout's atlas_build_slots.py from stdin. A host without the reservation tool, or an
+# answer that can't be read, stops nothing.
+reserve_host() {
+  local host code=0 cores="${C11_RESERVE_NEED:-4}"   # a guest has four virtual CPUs
+  host="$(sandbox_host_name)" || exit 2
+  if [[ "$host" == local ]]; then
+    python3 "$SCRIPT_DIR/atlas_build_slots.py" --reserve sandbox-guest "$cores" || code=$?
+  else
+    ssh -o BatchMode=yes -o ConnectTimeout=25 -o ServerAliveInterval=15 -o LogLevel=ERROR "$host" \
+      "python3 - --reserve sandbox-guest $(printf '%q' "$cores")" <"$SCRIPT_DIR/atlas_build_slots.py" || code=$?
+  fi
+  case "$code" in
+    0) ;;
+    4) sandbox_die "the build host is short of cores for a guest (above). Try again when the work on it ends." ;;
+    75) sandbox_die "another project still holds the build host (above). Try again when its release ends." ;;
+    *) echo "reservation gate skipped: exit $code" >&2 ;;
+  esac
+}
+
 # local-app: copy a bundle from this machine into the host staging directory.
 stage_local_app() {
   local app="$1" rel="$2"
@@ -88,6 +110,7 @@ stage_local_app() {
   [[ "$app" == *.app ]] || sandbox_die "expected a .app bundle: $app"
   [[ -f "$app/Contents/Info.plist" ]] || sandbox_die "not an app bundle: $app"
   refuse_existing_clone "$run_id"
+  reserve_host >&2
   app="$(cd "$(dirname "$app")" && pwd)/$(basename "$app")"
   local app_base ssh_host
   app_base="$(basename "$app")"
@@ -107,6 +130,7 @@ stage_host_app() {
   local app="$1" rel="$2"
   [[ "$app" == /*.app || "$app" == "~/"*.app ]] || sandbox_die "--host-app takes an absolute (or ~/) path of a .app on the Tart host: $app"
   refuse_existing_clone "$run_id"
+  reserve_host >&2
   sandbox_on_host <<EOF || sandbox_die "could not stage $app on the Tart host"
 set -eu
 $(sandbox_host_prelude)
@@ -214,6 +238,7 @@ case "$app_source" in
   none)
     require_goldens_stopped
     refuse_existing_clone "$run_id"
+    reserve_host >&2
     ;;
   atlas-build)
     sandbox_die "app source atlas-build is not implemented. It will build a branch on the Tart host and leave the .app in ${rel}. This script does not install Xcode and does not wait for it. Pass a local .app path."

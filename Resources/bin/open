@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# c11 open wrapper - routes web pages to c11's in-app browser
+# cmux open wrapper - routes HTTP(S) URLs to cmux's in-app browser
 #
-# When running inside a c11 terminal (C11_SOCKET_PATH is set), this wrapper
-# intercepts `open` for HTTP(S) URLs and local HTML files and opens them in
-# c11's built-in browser within the same workspace. All other arguments pass
-# through to /usr/bin/open unchanged.
-#
-# Every C11_* name read here falls back to its legacy CMUX_* name.
+# When running inside a cmux terminal (CMUX_SOCKET_PATH is set), this wrapper
+# intercepts `open https://...` invocations and opens them in cmux's built-in
+# browser within the same workspace. All other arguments pass through to
+# /usr/bin/open unchanged.
 
-SYSTEM_OPEN_BIN="${C11_OPEN_WRAPPER_SYSTEM_OPEN:-${CMUX_OPEN_WRAPPER_SYSTEM_OPEN:-/usr/bin/open}}"
-DEFAULTS_BIN="${C11_OPEN_WRAPPER_DEFAULTS:-${CMUX_OPEN_WRAPPER_DEFAULTS:-/usr/bin/defaults}}"
-PYTHON3_BIN="${C11_OPEN_WRAPPER_PYTHON3:-${CMUX_OPEN_WRAPPER_PYTHON3:-}}"
+SYSTEM_OPEN_BIN="${CMUX_OPEN_WRAPPER_SYSTEM_OPEN:-/usr/bin/open}"
+DEFAULTS_BIN="${CMUX_OPEN_WRAPPER_DEFAULTS:-/usr/bin/defaults}"
+PYTHON3_BIN="${CMUX_OPEN_WRAPPER_PYTHON3:-}"
 
 if [[ ! -x "$SYSTEM_OPEN_BIN" ]]; then
     SYSTEM_OPEN_BIN="/usr/bin/open"
@@ -28,7 +26,7 @@ elif command -v python3 >/dev/null 2>&1; then
     PYTHON3_BIN="$(command -v python3)"
 fi
 
-settings_domain="${C11_BUNDLE_ID:-${CMUX_BUNDLE_ID:-}}"
+settings_domain="${CMUX_BUNDLE_ID:-}"
 whitelist_raw=""
 whitelist_patterns=()
 
@@ -133,13 +131,20 @@ is_html_extension() {
     return 1
 }
 
-# True for a file URL naming an HTML file that exists. Anything else keeps the
-# system open's own handling, its "does not exist" error included.
+is_explicit_local_path() {
+    local value="$1"
+    case "$value" in
+        /*|./*|../*|~|~/*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 file_url_points_to_html() {
     local value="$1"
     if [[ -n "$PYTHON3_BIN" ]]; then
         "$PYTHON3_BIN" - "$value" <<'PY' >/dev/null 2>&1
-import os
 import sys
 from urllib.parse import unquote, urlsplit
 
@@ -150,7 +155,7 @@ if not value:
 parts = urlsplit(value)
 path = unquote(parts.path or "")
 lower = path.lower()
-if (lower.endswith(".html") or lower.endswith(".htm")) and os.path.isfile(path):
+if lower.endswith(".html") or lower.endswith(".htm"):
     raise SystemExit(0)
 raise SystemExit(1)
 PY
@@ -178,10 +183,7 @@ PY
         return 1
     fi
 
-    # Percent-decode; a literal backslash is kept from printf's %b.
-    path_part="${path_part//\\/\\\\}"
-    path_part="$(printf '%b' "${path_part//%/\\x}")"
-    is_html_extension "$path_part" && [[ -f "$path_part" ]]
+    is_html_extension "$path_part"
 }
 
 path_to_file_url_without_python() {
@@ -218,11 +220,10 @@ path_to_file_url_without_python() {
         fi
     fi
 
-    # Bytes, not characters: the length is taken under the C locale too.
-    local LC_ALL=C
     local encoded=""
     local length=${#absolute}
-    local index char hex code
+    local index char hex
+    local LC_ALL=C
     for ((index = 0; index < length; index++)); do
         char="${absolute:index:1}"
         case "$char" in
@@ -230,9 +231,7 @@ path_to_file_url_without_python() {
                 encoded+="$char"
                 ;;
             *)
-                # bash 3.2 reads a byte above 0x7F as a negative number.
-                printf -v code '%d' "'$char"
-                printf -v hex '%02X' "$((code & 255))"
+                printf -v hex '%02X' "'$char"
                 encoded+="%$hex"
                 ;;
         esac
@@ -365,8 +364,8 @@ load_whitelist_patterns() {
     done <<< "$raw"
 }
 
-# Pass through immediately if not in a c11 terminal.
-if [[ -z "${C11_SOCKET_PATH:-${CMUX_SOCKET_PATH:-}}" ]]; then
+# Pass through immediately if not in a cmux terminal.
+if [[ -z "$CMUX_SOCKET_PATH" ]]; then
     system_open "$@"
 fi
 
@@ -376,9 +375,9 @@ if [[ $# -eq 0 ]]; then
 fi
 
 # Scan for flags that indicate explicit user intent → pass through.
-# Also collect non-flag arguments and route eligible browser targets to c11.
+# Also collect non-flag arguments and route eligible browser targets to cmux.
 passthrough=false
-c11_targets=()
+cmux_targets=()
 passthrough_args=()
 for arg in "$@"; do
     case "$arg" in
@@ -393,20 +392,19 @@ for arg in "$@"; do
             ;;
         *)
             if is_http_url "$arg"; then
-                c11_targets+=("$arg")
+                cmux_targets+=("$arg")
             elif is_file_url "$arg"; then
                 if file_url_points_to_html "$arg"; then
-                    c11_targets+=("$arg")
+                    cmux_targets+=("$arg")
                 else
                     passthrough_args+=("$arg")
                 fi
             elif has_uri_scheme "$arg"; then
                 passthrough_args+=("$arg")
             elif is_html_extension "$arg"; then
-                # A missing file or a folder named *.html is the system open's to handle.
-                if [[ -f "$arg" ]]; then
+                if is_explicit_local_path "$arg" || [[ -e "$arg" ]]; then
                     if local_file_url="$(path_to_file_url "$arg")"; then
-                        c11_targets+=("$local_file_url")
+                        cmux_targets+=("$local_file_url")
                     else
                         passthrough_args+=("$arg")
                     fi
@@ -420,19 +418,18 @@ for arg in "$@"; do
     esac
 done
 
-if [[ "$passthrough" == true ]] || [[ ${#c11_targets[@]} -eq 0 ]]; then
+if [[ "$passthrough" == true ]] || [[ ${#cmux_targets[@]} -eq 0 ]]; then
     system_open "$@"
 fi
 
-# Respect the same settings used for terminal link clicks. The app stores these
-# keys under their original names, so they are read as written.
+# Respect the same settings used for terminal link clicks.
 if [[ -n "$settings_domain" ]]; then
-    open_in_c11="$("$DEFAULTS_BIN" read "$settings_domain" browserInterceptTerminalOpenCommandInCmuxBrowser 2>/dev/null || true)"
-    if [[ -z "$open_in_c11" ]]; then
+    open_in_cmux="$("$DEFAULTS_BIN" read "$settings_domain" browserInterceptTerminalOpenCommandInCmuxBrowser 2>/dev/null || true)"
+    if [[ -z "$open_in_cmux" ]]; then
         # Backward compatibility for installs that predate the dedicated open-wrapper toggle.
-        open_in_c11="$("$DEFAULTS_BIN" read "$settings_domain" browserOpenTerminalLinksInCmuxBrowser 2>/dev/null || true)"
+        open_in_cmux="$("$DEFAULTS_BIN" read "$settings_domain" browserOpenTerminalLinksInCmuxBrowser 2>/dev/null || true)"
     fi
-    if is_false_setting "$open_in_c11"; then
+    if is_false_setting "$open_in_cmux"; then
         system_open "$@"
     fi
 
@@ -443,37 +440,24 @@ if [[ -n "$settings_domain" ]]; then
 
 fi
 
-# Find the c11 CLI (same directory as this script).
+# Find cmux CLI (same directory as this script).
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
-C11_CLI="$SELF_DIR/c11"
+CMUX_CLI="$SELF_DIR/cmux"
 
-if [[ ! -x "$C11_CLI" ]]; then
+if [[ ! -x "$CMUX_CLI" ]]; then
     system_open "$@"
 fi
 
-# Open each URL in c11's in-app browser; track failures individually.
+# Open each URL in cmux's in-app browser; track failures individually.
 # External-open pattern rules are evaluated in-app (NSRegularExpression) so
 # terminal link clicks and intercepted `open` commands share one regex dialect.
 failed_urls=()
-for url in "${c11_targets[@]}"; do
+for url in "${cmux_targets[@]}"; do
     if is_http_url "$url" && ! host_matches_whitelist "$url"; then
         failed_urls+=("$url")
         continue
     fi
-    # `open` prints nothing on success, so c11's receipt is kept off stdout.
-    if ! receipt="$(C11_RESPECT_EXTERNAL_OPEN_RULES=1 "$C11_CLI" browser open "$url" 2>/dev/null)"; then
-        failed_urls+=("$url")
-        continue
-    fi
-    case "$receipt" in
-        *"(insecure-http navigation to "*)
-            # c11 blocked a plain-HTTP page with no window to ask in: nothing loaded.
-            failed_urls+=("$url")
-            ;;
-        *"(insecure-http prompt pending "*)
-            printf 'open: %s\n' "$receipt" >&2
-            ;;
-    esac
+    CMUX_RESPECT_EXTERNAL_OPEN_RULES=1 "$CMUX_CLI" browser open "$url" 2>/dev/null || failed_urls+=("$url")
 done
 
 # Fall back to system open for unmatched args and URLs that failed.

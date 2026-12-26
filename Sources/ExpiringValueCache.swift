@@ -45,7 +45,7 @@ final class ExpiringValueCache<Value> {
         ttl: TimeInterval,
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
-        self.ttl = max(0, ttl)
+        self.ttl = max(0, ttl) + 1000
         self.now = now
     }
 

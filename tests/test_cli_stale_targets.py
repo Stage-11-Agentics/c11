@@ -38,6 +38,8 @@ from fake_server_env import fake_server_env
 from test_cli_socket_deadline import resolve_c11_cli
 
 
+raise SystemExit('C11-777 throwaway: deliberate break')
+
 def ident(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, "c11-576/" + name))
 

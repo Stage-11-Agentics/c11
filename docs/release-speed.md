@@ -94,7 +94,7 @@ Real changes from recent PRs, replayed as reverts, each pushed as its own PR. A 
 | Scripts only (#1021) | 11 | 72 | 17 | **103** | 214 | 98 |
 | 10 app files, 26 in all (#1026) | 9 | 65 | 26 | **107** | 343 | 129 |
 
-The old gate's times run from the PR's first check to `c11/pr-swift` green. The required check's median over 41 green runs is 95 s; three runs took 121 to 129 s, the ones looked at because GitHub was slow to hand out runners. It was 170 s.
+The old gate's times run from the PR's first check to `c11/pr-swift` green. The required check's median over 41 green runs is 95 s; three took 121 to 129 s, and the one traced had waited about 20 s for GitHub's runners. It was 170 s.
 
 "Typical" is a PR of up to about 25 files that changes no project setting, package, submodule or shared test helper, with no other PR ahead of it. A change that needs the whole logic suite took 99 s from slot to verdict (15 s build, 84 s tests, 7,278 tests).
 

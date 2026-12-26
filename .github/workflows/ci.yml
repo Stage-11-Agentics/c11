@@ -35,103 +35,134 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: ./scripts/ci-pr-scope.sh scope
 
+  # Every guard and runtime script stands alone, so the groups run side by side. They are cut
+  # by measured time (docs/release-speed.md, PR gate): keep each group under 50 s.
   workflow-guards:
     needs: scope
     if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [slots, builds, rest]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate build-host admission helpers
+        if: matrix.group == 'slots'
         run: ./tests/test_ci_atlas_tools.sh
 
-      - name: Validate create-dmg version pinning
-        run: ./tests/test_ci_create_dmg_pinned.sh
-
-      - name: Validate c11 scheme test configuration
-        run: ./tests/test_ci_scheme_testaction_debug.sh
-
-      - name: Validate the native backstop's target and skip selection
-        run: ./tests/test_ci_backstop_target.sh
-
-      - name: Validate PR scope and the required-check verdict
-        run: ./tests/test_ci_pr_scope.sh
-
-      - name: Validate the backstop CLI test step
-        run: ruby tests/test_ci_python_cli_step.rb
-
-      - name: Validate completed-attempt timing
-        run: python3 tests/test_ci_workflow_timing.py
-
-      - name: Validate build-host performance lane
-        run: python3 scripts/c11-perf-lane-test.py
-
       - name: Validate build-host main backstop
+        if: matrix.group == 'slots'
         timeout-minutes: 2
         run: python3 scripts/c11-main-backstop-test.py
 
+      - name: Validate the build lock serializes builds
+        if: matrix.group == 'slots'
+        run: ./tests/test_with_build_lock.sh
+
+      - name: Validate remote build test routing
+        if: matrix.group == 'builds'
+        run: python3 tests/test_remote_build_routing.py
+
+      - name: Validate unpublished signing producer with synthetic tools
+        if: matrix.group == 'builds'
+        run: python3 tests/test_sign_artifact.py
+
+      # Stub tools only: no keychain, no signing, no secret.
+      - name: Validate the friend-zip signer takes the keychain only through its lease
+        if: matrix.group == 'builds'
+        run: python3 tests/test_c11_release_keychain_lease.py
+
+      - name: Validate create-dmg version pinning
+        if: matrix.group == 'rest'
+        run: ./tests/test_ci_create_dmg_pinned.sh
+
+      - name: Validate c11 scheme test configuration
+        if: matrix.group == 'rest'
+        run: ./tests/test_ci_scheme_testaction_debug.sh
+
+      - name: Validate the native backstop's target and skip selection
+        if: matrix.group == 'rest'
+        run: ./tests/test_ci_backstop_target.sh
+
+      - name: Validate PR scope and the required-check verdict
+        if: matrix.group == 'rest'
+        run: ./tests/test_ci_pr_scope.sh
+
+      - name: Validate the backstop CLI test step
+        if: matrix.group == 'rest'
+        run: ruby tests/test_ci_python_cli_step.rb
+
+      - name: Validate completed-attempt timing
+        if: matrix.group == 'rest'
+        run: python3 tests/test_ci_workflow_timing.py
+
+      - name: Validate build-host performance lane
+        if: matrix.group == 'rest'
+        run: python3 scripts/c11-perf-lane-test.py
+
       - name: Validate parallel logic and backstop fan-out
+        if: matrix.group == 'rest'
         run: |
           set -euo pipefail
           ruby tests/test_ci_logic_parallelism.rb
           ruby tests/test_ci_backstop_split.rb
 
-      - name: Validate remote build test routing
-        run: python3 tests/test_remote_build_routing.py
-
       - name: Validate GhosttyKit checksum verification
+        if: matrix.group == 'rest'
         run: ./tests/test_ci_ghosttykit_checksum_verification.sh
 
       - name: Validate local GhosttyKit SHA guard
+        if: matrix.group == 'rest'
         run: ./tests/test_ghosttykit_guard.sh
 
       - name: Validate release asset guard
+        if: matrix.group == 'rest'
         run: node scripts/release_asset_guard.test.js
 
-      - name: Validate unpublished signing producer with synthetic tools
-        run: python3 tests/test_sign_artifact.py
-
-      # Stub tools only: no keychain, no signing, no secret.
-      - name: Validate the friend-zip signer takes the keychain only through its lease
-        run: python3 tests/test_c11_release_keychain_lease.py
-
-      - name: Validate the build lock serializes builds
-        run: ./tests/test_with_build_lock.sh
-
       - name: Validate sandbox staging replaces an earlier copy
+        if: matrix.group == 'rest'
         run: python3 tests/test_sandbox_stage_tar.py
 
       - name: Validate current GhosttyKit checksum pin
+        if: matrix.group == 'rest'
         run: ./tests/test_ci_ghosttykit_checksum_present.sh
 
       - name: Run drawbridge gate tests
+        if: matrix.group == 'rest'
         run: python3 tests/drawbridge/test_gates.py
 
       # Offline, no token: exercises the alarm paths of the Sentry recurrence
       # detector, which are otherwise only reachable by actually exhausting a
       # quota or silencing a real client.
       - name: Validate Sentry recurrence checks
+        if: matrix.group == 'rest'
         run: ./scripts/telemetry/sentry-position.py --self-test
 
   agent-runtime-tests:
     needs: scope
     if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [wrappers, grok, plugins]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Synthetic binaries and temporary sockets only; runs for fork PRs too.
       - name: Validate agent wrapper lifecycle and resume
+        if: matrix.group == 'wrappers'
         run: |
           set -euo pipefail
           python3 tests/test_codex_wrapper_resume.py
           python3 tests/test_codex_wrapper_hooks.py
           python3 tests/test_claude_wrapper_hooks.py
-          python3 tests/test_grok_wrapper_leader.py
           python3 tests/test_opencode_wrapper_hooks.py
           python3 tests/test_pi_wrapper_hooks.py
           python3 tests/test_omp_wrapper_hooks.py
@@ -143,12 +174,19 @@ jobs:
           # Full sweep is the hourly python job. This is the incident pair only.
           python3 tests/test_socket_guard_canary.py --smoke
 
+      # 45 s of real waits for leaders to start, die and be reaped, so it has its own runner.
+      - name: Validate the Grok wrapper's leader
+        if: matrix.group == 'grok'
+        run: python3 tests/test_grok_wrapper_leader.py
+
       # The OpenCode plugin, and the Pi and omp extensions (TypeScript, which
       # Bun runs as is), driven through fake hosts: no harness, no network.
       - name: Setup Bun for runtime plugin tests
+        if: matrix.group == 'plugins'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Validate runtime plugin lifecycle and prompt cache reports
+        if: matrix.group == 'plugins'
         run: |
           set -euo pipefail
           node tests/test_opencode_plugin_lifecycle.mjs

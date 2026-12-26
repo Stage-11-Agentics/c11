@@ -129,23 +129,6 @@ extension CMUXCLI {
             return
         }
 
-        // C11-774: mail that landed while the agent works, handed over beside
-        // the tool result it just got. Claimed as at a Stop, and nothing else:
-        // the tool call's own observation is `post-tool-use`. The event comes
-        // from Claude's JSON, so input c11 cannot read claims nothing.
-        if subcommand == "tool-mail" {
-            if let drain = prepareMailboxHookDrain(
-                format: .claude,
-                input: MailboxHookInput.parse(Data(parsedInput.rawInput.utf8)),
-                acknowledged: true,
-                resolveMovedPanelWorkspace: true,
-                client: client
-            ), deliverMailboxHookDrain(drain, client: client) {
-                telemetry.breadcrumb("claude-hook.tool-mail.delivered")
-            }
-            return
-        }
-
         let fallbackWorkspaceId: String
         do {
             fallbackWorkspaceId = try resolveWorkspaceIdForClaudeHook(workspaceArg, client: client)
@@ -816,7 +799,7 @@ extension CMUXCLI {
             telemetry.breadcrumb("claude-hook.help")
             print(
                 """
-                c11 claude-hook <session-start|stop|session-end|notification|prompt-submit|pre-tool-use|post-tool-use|tool-mail|stop-failure|permission-request|subagent-start|subagent-stop|pre-compact> [--workspace <id|index>] [--panel <id|index>]
+                c11 claude-hook <session-start|stop|session-end|notification|prompt-submit|pre-tool-use|post-tool-use|stop-failure|permission-request|subagent-start|subagent-stop|pre-compact> [--workspace <id|index>] [--panel <id|index>]
                 """
             )
 

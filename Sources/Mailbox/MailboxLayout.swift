@@ -419,77 +419,34 @@ enum MailboxHoldNotice {
 
 }
 
-/// The words the mailbox cell and the drawer show for waiting mail: a draft, mail that has waited past the
-/// doorbell's ceiling on an agent c11 cannot tell is idle (C11-712), or any other reason c11 has not handed it
-/// over yet (C11-774), from the same codes `mailbox status` names.
+/// The words the mailbox cell and the drawer show for a hold: a draft, or (C11-712) mail that has waited past
+/// the doorbell's ceiling on an agent c11 cannot tell is idle.
 /// Both surfaces call this, so a test fails when a sentence is removed.
 enum MailboxHoldCopy {
-    /// Why the panel's waiting mail is not rung, as `Workspace.mailboxWaitByPanel` has it.
-    struct Wait: Equatable {
-        let code: String
-        let since: Date?
-    }
-
-    static func cellAccessibility(unread: Int, received: Int, heldBehindDraft: Int, heldTurnUnknown: Int = 0,
-                                  wait: Wait? = nil, now: Date = Date()) -> String {
+    static func cellAccessibility(unread: Int, received: Int, heldBehindDraft: Int, heldTurnUnknown: Int = 0) -> String {
         var text = String(
             localized: "mailbox.cell.accessibility",
             defaultValue: "Mailbox, \(unread) unread, \(received) received"
         )
-        for held in holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown, wait: wait, now: now) {
+        for held in holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown) {
             text += ". " + held
         }
         return text
     }
 
     /// The hold sentences are inserted after the count lines and before "Click to read".
-    static func cellHelp(linesBeforeHold: [String], heldBehindDraft: Int, heldTurnUnknown: Int = 0,
-                         wait: Wait? = nil, now: Date = Date()) -> [String] {
-        linesBeforeHold + holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown, wait: wait, now: now)
+    static func cellHelp(linesBeforeHold: [String], heldBehindDraft: Int, heldTurnUnknown: Int = 0) -> [String] {
+        linesBeforeHold + holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown)
     }
 
     /// One line. A draft hold is named first: it is the operator's own text.
-    static func drawerBanner(heldBehindDraft: Int, heldTurnUnknown: Int = 0,
-                             wait: Wait? = nil, now: Date = Date()) -> String? {
-        holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown, wait: wait, now: now).first
+    static func drawerBanner(heldBehindDraft: Int, heldTurnUnknown: Int = 0) -> String? {
+        holdLines(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown).first
     }
 
-    /// The drawer's line is always there, so a hold that starts or ends moves nothing under it.
-    static func drawerLine(unread: Int, heldBehindDraft: Int, heldTurnUnknown: Int = 0,
-                           wait: Wait? = nil, now: Date = Date()) -> String {
-        guard unread > 0 else {
-            return String(localized: "mailbox.wait.none", defaultValue: "No mail waiting")
-        }
-        return drawerBanner(heldBehindDraft: heldBehindDraft, heldTurnUnknown: heldTurnUnknown, wait: wait, now: now)
-            ?? String(localized: "mailbox.wait.handed", defaultValue: "Unread: the agent has not taken it yet")
-    }
-
-    private static func holdLines(heldBehindDraft: Int, heldTurnUnknown: Int, wait: Wait?, now: Date) -> [String] {
-        let counted = [MailboxHoldNotice.panelLine(count: heldBehindDraft),
-                       MailboxHoldNotice.turnUnknownLine(count: heldTurnUnknown)].compactMap { $0 }
-        guard counted.isEmpty, let wait else { return counted }
-        return [waitLine(wait, now: now)]
-    }
-
-    private static func waitLine(_ wait: Wait, now: Date) -> String {
-        let clock = MailboxReceiptStatus.Clock(now: now, timeZone: .current)
-        switch wait.code {
-        case "journal_turn", "working_edge", "core_working":
-            guard let since = wait.since else {
-                return String(localized: "mailbox.wait.midTurn", defaultValue: "Waiting: the agent is mid-turn")
-            }
-            let at = clock.short(since)
-            return String(localized: "mailbox.wait.midTurnSince", defaultValue: "Waiting: the agent is mid-turn (since \(at))")
-        case "draft":
-            return String(localized: "mailbox.wait.draft", defaultValue: "Waiting: unsent text is in the agent's input box")
-        case "dialog":
-            return String(localized: "mailbox.wait.dialog", defaultValue: "Waiting: a question is open")
-        case "turn_unknown":
-            return String(localized: "mailbox.wait.turnUnknown",
-                          defaultValue: "Waiting: c11 cannot tell yet whether the agent is working")
-        default:
-            return MailboxReceiptStatus.waitText(code: wait.code, since: wait.since, clock: clock)
-        }
+    private static func holdLines(heldBehindDraft: Int, heldTurnUnknown: Int) -> [String] {
+        [MailboxHoldNotice.panelLine(count: heldBehindDraft),
+         MailboxHoldNotice.turnUnknownLine(count: heldTurnUnknown)].compactMap { $0 }
     }
 }
 

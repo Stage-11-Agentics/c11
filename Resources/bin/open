@@ -7,6 +7,9 @@
 # through to /usr/bin/open unchanged.
 #
 # Every C11_* name read here falls back to its legacy CMUX_* name.
+#
+# C11_OPEN_WRAPPER_ASK=1 opens nothing and exits 0 when the pages named would go to c11's browser, by
+# this terminal and the operator's settings. The dsh wrapper asks it.
 
 SYSTEM_OPEN_BIN="${C11_OPEN_WRAPPER_SYSTEM_OPEN:-${CMUX_OPEN_WRAPPER_SYSTEM_OPEN:-/usr/bin/open}}"
 DEFAULTS_BIN="${C11_OPEN_WRAPPER_DEFAULTS:-${CMUX_OPEN_WRAPPER_DEFAULTS:-/usr/bin/defaults}}"
@@ -33,6 +36,7 @@ whitelist_raw=""
 whitelist_patterns=()
 
 system_open() {
+    [[ "${C11_OPEN_WRAPPER_ASK:-}" != 1 ]] || exit 1
     exec "$SYSTEM_OPEN_BIN" "$@"
 }
 
@@ -460,6 +464,7 @@ for url in "${c11_targets[@]}"; do
         failed_urls+=("$url")
         continue
     fi
+    [[ "${C11_OPEN_WRAPPER_ASK:-}" != 1 ]] || continue
     # `open` prints nothing on success, so c11's receipt is kept off stdout.
     if ! receipt="$(C11_RESPECT_EXTERNAL_OPEN_RULES=1 "$C11_CLI" browser open "$url" 2>/dev/null)"; then
         failed_urls+=("$url")

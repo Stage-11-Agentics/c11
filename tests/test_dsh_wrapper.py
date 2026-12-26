@@ -145,6 +145,24 @@ class DshWrapper(unittest.TestCase):
         self.assertIn(f"conversation claim --kind dsh --cwd {self.home}", (self.tmp / "c11.log").read_text())
         self.assertFalse((self.home / ".dsh").exists(), "nothing is written to the dsh home")
 
+    def test_a_page_dsh_would_open_goes_to_the_plugin_when_c11_shows_links(self) -> None:
+        shutil.copy2(BIN / "open", self.bundle / "open")
+        executable(self.tmp / "defaults", '#!/bin/sh\n[ -n "$INTERCEPT" ] && [ "$3" = browserInterceptTerminalOpenCommandInCmuxBrowser ] && echo "$INTERCEPT"\n')
+        executable(self.tmp / "system-open", '#!/bin/sh\necho "$@" >> "$C11_LOG.opened"\n')
+        given = {"C11_BUNDLE_ID": "test", "C11_OPEN_WRAPPER_DEFAULTS": str(self.tmp / "defaults"),
+                 "C11_OPEN_WRAPPER_SYSTEM_OPEN": str(self.tmp / "system-open")}
+        ours = [(argv, given) for argv in (["web"], ["--profile", "web", "--port", "8080"], ["web", "--host", "127.0.0.1"])]
+        dshs = [(["web"], {**given, "INTERCEPT": "0"}), (["web", "--no-open"], given), (["web", "--host", "10.0.0.7"], given),
+                (["web", "--host=10.0.0.7"], given), (["web"], {**given, "SSH_TTY": "/dev/x"}), (["web"], {**given, "C11_EXIT": "1"}),
+                (["web"], {**given, **self.relay_terminal(), "CMUX_SURFACE_ID": ""})]
+        for (argv, env), seen in zip(ours + dshs, self.launch_all(ours + dshs)):
+            with self.subTest(argv=argv, env=env):
+                taken = (argv, env) in ours
+                self.assertEqual(seen["argv"][-1] == "--no-open", taken or "--no-open" in argv)
+                self.assertEqual(seen["env"].get("C11_DSH_OPEN_WEB"), "1" if taken else None)
+        self.assertFalse((self.tmp / "c11.log.opened").exists(), "asking opened something")
+        self.assertNotIn("browser open", (self.tmp / "c11.log").read_text())
+
     def relay_terminal(self) -> dict:
         """What c11 gives a terminal on another machine: a c11 that goes through the link, and no socket."""
         relay = self.home / ".local/share/c11/relay/c11/bin"

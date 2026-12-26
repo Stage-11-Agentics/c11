@@ -381,6 +381,19 @@ const tests = {
     assert.ok(!dsh.term.bytes.includes('SECRET'), 'token reached the terminal')
   },
 
+  async 'a dsh that would open its page opens it once, as /web does'() {
+    const dsh = await boot({ cols: 200, env: { C11_DSH_OPEN_WEB: '1' } })
+    await until('the page', () => dsh.term.text.includes('is open beside this panel, signed in'))
+    assert.equal(process.env.C11_DSH_OPEN_WEB, undefined, 'a dsh the agent starts would inherit it')
+    assert.equal(dsh.web().length, 1)
+    assert.ok(dsh.web()[0].args.includes('--operator-only') && !dsh.web()[0].args.includes('--if-open'))
+    assert.ok(dsh.web()[0].args.includes('dsh.sessions.current={"sessionId":"session-new"}'), 'not on its session')
+    await dsh.start()
+    await until('the look after a restart', () => dsh.kinds().filter(kind => kind === 'agent-hook idle').length === 2)
+    assert.equal(dsh.web().filter(({ args }) => !args.includes('--if-open')).length, 1, 'opened again')
+    dsh.stop()
+  },
+
   async '/web hands c11 the address on stdin and the bound session by id'() {
     const dsh = await boot({ cols: 200 })
     await until('the session', () => dsh.kinds().includes('agent-hook idle'))

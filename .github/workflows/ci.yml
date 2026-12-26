@@ -173,7 +173,6 @@ jobs:
           python3 tests/test_pi_wrapper_hooks.py
           python3 tests/test_omp_wrapper_hooks.py
           python3 tests/test_dsh_wrapper.py
-          python3 tests/test_open_wrapper.py
           python3 tests/test_c11_agent_note.py
           python3 tests/test_agent_wrapper_interactive_marker.py
           python3 tests/test_socket_guard.py

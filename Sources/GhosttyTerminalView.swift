@@ -3310,6 +3310,15 @@ final class TerminalSurface: Identifiable, ObservableObject {
                 if live == nil {
                     runtime.recordAttachmentProgress(phase: "headless", outcome: "waiting", started: started)
                 }
+                // C11-779: a creation hc never answered is settled once waited out, but only when asked, and a quiet
+                // inventory never asks for a hidden panel again. Ask a few times, then leave it to the next event.
+                for _ in 0..<HCHeadless.unansweredRechecks {
+                    guard case .unresolved = runtime.lifecycle, runtime.identity.key == nil,
+                          runtime.identity.creationID != nil else { return }
+                    try? await Task.sleep(nanoseconds: HCHeadless.unansweredRecheckNanoseconds)
+                    guard self.hcSession === runtime, self.portalLifecycleState == .live else { return }
+                    runtime.beginHiddenResolution()
+                }
             }
         case .afterGrace:
             guard hcHeadlessGraceTask == nil else { return }

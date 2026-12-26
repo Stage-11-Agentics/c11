@@ -2298,12 +2298,31 @@ extension HCSessionTests {
     /// The same order on a replacement claimed but not yet sent: the panel
     /// keeps the old, finished key under the new creation. The close ends the
     /// old key, waits on the replacement, and kills it once its run lands.
+    ///
+    /// The kill and the creation's last look at its terminal race, and both
+    /// orders are right, so each is forced here (C11-759). A look before the
+    /// kill binds; one after it finds the terminal already ended, which a
+    /// creation answers as pending. Either way the close ends the replacement.
     func testAReplacementClosedWhileItsClaimIsHeldLaunchesAndItsCloseEndsIt() async throws {
+        try await closeAReplacementWhileItsClaimIsHeld(killLandsFirst: false)
+        try await closeAReplacementWhileItsClaimIsHeld(killLandsFirst: true)
+    }
+
+    private func closeAReplacementWhileItsClaimIsHeld(killLandsFirst: Bool) async throws {
         let panel = UUID(), first = UUID(), replacement = UUID(), claim = HCClaimHold()
-        let (session, log, _, inventory) = try await sharedConnection(persist: claim.persist) { request, inventory in
+        // `killed`: the replacement's run answers only after the kill. `answered`: the kill lands only after the creation's answer.
+        let killed = HCTestConnectGate(), answered = HCTestConnectGate()
+        let (session, log, _, inventory) = try await sharedConnection(persist: claim.persist, kill: { request, inventory in
+            if !killLandsFirst { await answered.pause() }
+            await inventory.finish(address: request.params["terminal"].string ?? "")
+            await killed.release()
+            return .object([:])
+        }) { request, inventory in
             try Task.checkCancellation()
-            let address = request.params["labels"]["c11.creation"].string == replacement.uuidString ? "t3" : "t1"
-            return try await Self.listedRun(request, inventory, address: address)
+            let isReplacement = request.params["labels"]["c11.creation"].string == replacement.uuidString
+            let result = try await Self.listedRun(request, inventory, address: isReplacement ? "t3" : "t1")
+            if isReplacement, killLandsFirst { await killed.pause() }
+            return result
         }
         guard case .bound(let old) = await session.create(HCCreateRequest(identity: HCPanelIdentity(panelID: panel, origin: .fresh),
                                                                           creationID: first, argv: ["sh"])) else {
@@ -2323,7 +2342,12 @@ extension HCSessionTests {
         replacing.cancel()
         claim.release()
         let outcome = await replacing.value
-        guard case .bound = outcome else { return XCTFail("the replacement runs to its own answer; got \(outcome)") }
+        await answered.release()
+        switch outcome {
+        case .bound where !killLandsFirst: break
+        case .unresolved(_, .creationPending) where killLandsFirst: break
+        default: XCTFail("the replacement runs to its own answer (kill first: \(killLandsFirst)); got \(outcome)")
+        }
         let closed = await closeOutcome(coordinator, panel: panel, session: session)
         XCTAssertEqual(closed, .ended, "the close must settle")
         let survivors = await liveTerminals(of: panel, session)

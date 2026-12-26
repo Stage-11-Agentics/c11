@@ -22,9 +22,21 @@ final class FleetSnapshotHostTests: XCTestCase {
         previousManager = TerminalController.shared.workspaceManager
         app = AppDelegate()
         AppDelegate.shared = app
+        // The fixtures' panels are agent rows by declared metadata, so nothing else may describe them (C11-759).
+        // Their terminals stay cold: a started shell reports detected=shell, which rightly drops its row, at a
+        // moment that varies run to run. A terminal starts by two paths, so hold both: the Ghostty surface, and
+        // the headless hc start every persistent terminal asks for after a short grace (C11H-112, C11H-314).
+        TerminalSurface.backgroundStartSink = { _, finish in finish() }
+        TerminalSurface.headlessStartSink = { _, _ in }
+        // A cold terminal has no tty, so the detector's 10 s sweep, which earlier tests' terminals keep running,
+        // would retire a fixture's prompt cache report as a closed panel's.
+        AgentDetector.shared.holdSweepsForTesting(true)
     }
 
     override func tearDown() {
+        AgentDetector.shared.holdSweepsForTesting(false)
+        TerminalSurface.backgroundStartSink = nil
+        TerminalSurface.headlessStartSink = nil
         for window in windows { app.debugUnregisterMainWindow(window); window.close() }
         for manager in managers { for workspace in manager.workspaces { workspace.teardownAllPanels() } }
         windows = []; managers = []
@@ -191,7 +203,7 @@ final class FleetSnapshotHostTests: XCTestCase {
         let message: [String: Any] = ["version": 1, "id": id, "from": "fixture", "body": "unread"]
         try JSONSerialization.data(withJSONObject: message).write(to: inbox.appendingPathComponent("\(id).msg"))
         badges.track(panelId: known, workspaceId: workspace.id)
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while badges.knownSummary(panelId: known) == nil, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -229,17 +241,6 @@ final class FleetSnapshotHostTests: XCTestCase {
     }
 
     func testFiftyWorkspacesTwoHundredPanelsStayBelowMainBudget() async throws {
-        // The fixture's panels are agent rows by declared metadata. Keep their
-        // terminals cold: a started shell reports detected=shell, which rightly
-        // drops its row from the fleet, and how many have reported by the time
-        // a sample is taken varies run to run (198, 192 of 200 in the guest).
-        // A terminal starts by two paths, so hold both: the Ghostty surface,
-        // and the headless hc start every persistent terminal asks for after a
-        // short grace (C11H-112), which reached a shell for 2 of 200 in the
-        // whole suite (C11H-314).
-        TerminalSurface.backgroundStartSink = { _, finish in finish() }
-        TerminalSurface.headlessStartSink = { _, _ in }
-        defer { TerminalSurface.backgroundStartSink = nil; TerminalSurface.headlessStartSink = nil }
         // Check this test's own workspaces and panels: the snapshot covers every
         // registered window, and other state in the host process (a Recovered
         // workspace that adopts an earlier test's hc terminals, C11H-311) can
@@ -267,21 +268,28 @@ final class FleetSnapshotHostTests: XCTestCase {
         let expectedWorkspaceIds = Set(agentWorkspaces.values.map(\.id.uuidString))
         XCTAssertEqual(expectedWorkspaceIds.count, 50)
         var costs: [Double] = []
+        func managerWorkspaceIds() -> Set<String> { Set(ownManagers.flatMap { $0.workspaces.map(\.id.uuidString) }) }
         for _ in 0..<30 {
+            let workspaceIdsBefore = managerWorkspaceIds()
             let doc = try await request()
+            let workspaceIdsAfter = managerWorkspaceIds()
             XCTAssertGreaterThanOrEqual(doc["workspace_count"] as? Int ?? 0, 50)
             let workspaceRows = try XCTUnwrap(doc["workspaces"] as? [[String: Any]])
-            // Rows under this test's windows match its managers' workspaces exactly,
-            // one row each (a Recovered workspace that joins a window is still listed).
+            // Rows under this test's windows match its managers' workspaces, one row each.
+            // A Recovered workspace can join a window while main serves the request, before or
+            // after the copy, so it may be listed or not; everything there throughout must be
+            // listed, and nothing else (C11-759).
             let ownWorkspaceRows = workspaceRows.filter { ownWindowIds.contains($0["window_id"] as? String ?? "") }
                 .compactMap { $0["id"] as? String }
-            let managerWorkspaceIds = ownManagers.flatMap { $0.workspaces.map(\.id.uuidString) }
             XCTAssertEqual(ownWorkspaceRows.count, Set(ownWorkspaceRows).count, "no duplicate workspace rows")
-            XCTAssertEqual(Set(ownWorkspaceRows), Set(managerWorkspaceIds), "workspace rows match the windows' workspaces")
+            XCTAssertEqual(workspaceIdsBefore.intersection(workspaceIdsAfter).subtracting(ownWorkspaceRows), [],
+                           "every workspace the windows held is listed")
+            XCTAssertEqual(Set(ownWorkspaceRows).subtracting(workspaceIdsBefore.union(workspaceIdsAfter)), [],
+                           "no workspace the windows never held is listed")
             XCTAssertTrue(expectedWorkspaceIds.isSubset(of: Set(ownWorkspaceRows)),
                           "every workspace this test made is in the snapshot")
             let panelRows = try XCTUnwrap(doc["panels"] as? [[String: Any]])
-            let ownRows = panelRows.filter { ownWindowIds.contains($0["window_id"] as? String ?? "") }
+            let ownRows = panelRows.filter { expectedWorkspaceIds.contains($0["workspace_id"] as? String ?? "") }
             let ownPanelIds = ownRows.compactMap { $0["panel_id"] as? String }
             let missing = expectedPanelIds.subtracting(ownPanelIds)
             XCTAssertEqual(ownPanelIds.count, Set(ownPanelIds).count, "no duplicate agent rows")

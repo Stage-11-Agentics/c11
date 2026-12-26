@@ -200,7 +200,19 @@ final class AgentDetector: @unchecked Sendable {
         timer.resume()
     }
 
+    #if DEBUG
+    private var sweepsHeldForTesting = false
+    /// For tests: hold (or resume) this detector's periodic sweeps. Returns once
+    /// a sweep already running has finished, so none retires a fixture's state.
+    func holdSweepsForTesting(_ held: Bool) {
+        queue.sync { sweepsHeldForTesting = held }
+    }
+    #endif
+
     private func periodicSweep() {
+        #if DEBUG
+        if sweepsHeldForTesting { return }
+        #endif
         guard !ttyNames.isEmpty || !remoteKinds.isEmpty else {
             sweepTimer?.cancel()
             sweepTimer = nil

@@ -48,7 +48,10 @@ SKIP = {
 # stdin is DEVNULL, so Ctrl+interactive finishes after its 10s signal wait.
 # Browser stability gives the missing socket 5s. OpenCode's wrapper suite is
 # the long pole, about 80s locally. A timeout is failed coverage, not a pass.
-PER_TEST_TIMEOUT_S = 120
+# The limit catches a hang, not a slow file: eight files share a runner's three
+# cores, and a 60s file has taken over 120s there (C11-759). Both phases with
+# one hung file each still fit the CI step's 15 minutes.
+PER_TEST_TIMEOUT_S = 240
 
 WORKERS = 8
 

@@ -213,7 +213,7 @@ class World:
 
     def main_statuses(self, sha):
         state = self.head_status(sha)
-        return [{"context": poller.STATUS_CONTEXT, "state": state}] if state else []
+        return [{"context": poller.WHOLE_SUITE_CONTEXT, "state": state}] if state else []
 
     def head_status(self, sha):
         return self.reported.get(sha)
@@ -501,6 +501,7 @@ class ReleaseReuseTests(unittest.TestCase):
         cases = [
             ([{"context": "CI main (macOS)", "state": "success"}], True),
             ([{"context": "c11/main-atlas", "state": "success"}], False),
+            ([{"context": poller.STATUS_CONTEXT, "state": "success"}], False),  # only the tests near a change
             ([], False),
         ]
         for bad in ("pending", "failure", "error"):

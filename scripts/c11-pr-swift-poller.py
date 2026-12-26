@@ -50,7 +50,8 @@ BONSPLIT_URL = "https://github.com/Stage-11-Agentics/bonsplit.git"
 PINNED_URLS = frozenset((PARENT_URL, GHOSTTY_URL, BONSPLIT_URL))
 GITLINKS = (("ghostty", GHOSTTY_URL), ("vendor/bonsplit", BONSPLIT_URL))
 STATUS_CONTEXT = "c11/pr-swift"
-REUSE_CONTEXTS = (STATUS_CONTEXT, "CI main (macOS)")
+WHOLE_SUITE_CONTEXT = "CI main (macOS)"
+REUSE_CONTEXTS = (STATUS_CONTEXT, WHOLE_SUITE_CONTEXT)  # either one not green blocks reuse
 SLUG = "fu-371r"
 LABEL = "com.stage11.c11-pr-swift-poller"
 # Half the build host's 24 cores: a deciding lane keeps normal priority and leaves the rest to
@@ -417,7 +418,10 @@ def release_head(item):
 
 
 def successful_reuse_context(statuses):
-    """Combined status has the latest entry per context; any non-green blocks reuse."""
+    """The context that proves the whole suite passed, or None; any non-green blocks reuse.
+
+    A `c11/pr-swift` pass covers only the tests near one change, so it never proves a release.
+    """
     if type(statuses) is not list:
         return None
     states = {}
@@ -429,9 +433,9 @@ def successful_reuse_context(statuses):
             if context in states:  # An ambiguous response is not a proof.
                 return None
             states[context] = item.get("state")
-    if not states or any(state != "success" for state in states.values()):
+    if WHOLE_SUITE_CONTEXT not in states or any(state != "success" for state in states.values()):
         return None
-    return next(context for context in REUSE_CONTEXTS if context in states)
+    return WHOLE_SUITE_CONTEXT
 
 
 def complete_commit_statuses(response, sha):

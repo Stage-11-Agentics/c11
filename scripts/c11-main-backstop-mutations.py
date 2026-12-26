@@ -39,6 +39,7 @@ POLLER_MUTANTS = (
     ("poller-warm-stale-module", '                    self._wipe_derived(item["deps"])\n                    return self._warmed(item)', '                    return "warm-failed"', "test_a_stale_module_during_a_warm_build_empties_the_cache_and_does_not_loop"),
     ("poller-slot-not-taken", "if exit_code == SLOT_NOT_TAKEN:", "if False:", "test_a_slot_nobody_gave_leaves_the_head_queued_and_unposted"),
     ("poller-public-paths", 'detail = public_text(', "detail = str(", "test_verdicts_become_statuses"),
+    ("poller-reuse-near", "if WHOLE_SUITE_CONTEXT not in states or any(", "if not states or any(", "test_main_backstop_success_reuses_and_other_contexts_or_conflicts_build"),
     ("poller-warm-loop", 'tip[0] == self.warmed:', "False:", "test_an_idle_poller_warms_main_once_and_posts_nothing"),
     ("poller-dry-run", "        if self.dry_run:\n            append_event", "        if False:\n            append_event", "test_a_dry_run_posts_no_status_and_leaves_slot_1_alone"),
     ("poller-dry-run-pending", 'if current.get("dry_run") is not False:', "if False:", "test_a_dry_run_child_posts_no_pending"),

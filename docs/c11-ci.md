@@ -70,7 +70,7 @@ The build host runs other workloads beside c11's, so every c11 compile there eit
 
 ## Release heads
 
-A `release/*` head may reuse a successful main `c11/pr-swift` or `CI main (macOS)` result only when Git trees differ solely in numeric project version values, `CHANGELOG.md`, and Markdown under `docs/` or `skills/`. Any non-success in either accepted context blocks reuse, and the reused status cites the exact main commit and context.
+A `release/*` head may reuse a successful main `CI main (macOS)` result (never a `c11/pr-swift` one, which covers only the tests near a change) only when Git trees differ solely in numeric project version values, `CHANGELOG.md`, and Markdown under `docs/` or `skills/`. Any non-success in either context blocks reuse, and the reused status cites the exact main commit and context.
 
 ## Quarantined tests
 

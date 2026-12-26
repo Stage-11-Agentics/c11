@@ -72,7 +72,7 @@ There is no outbox. Each status POST gets three tries, waiting `Retry-After` whe
 
 ## Release validation reuse
 
-For `release/*` only, the poller fetches the pinned repository's current `main` and captured release SHA without checking them out. It examines at most 100 commits on main's first-parent history. A candidate must have a current `c11/pr-swift` or `CI main (macOS)` success for that exact commit. A present non-success in either accepted context blocks reuse, including pending, failure or error; `c11/main-atlas` is not accepted. The returned status SHA must match the queried commit. The lookup requests at most 100 status contexts and refuses partial evidence: `total_count` must equal the returned list length, with no next-page link. The two Git trees may differ only in:
+For `release/*` only, the poller fetches the pinned repository's current `main` and captured release SHA without checking them out. It examines at most 100 commits on main's first-parent history. A candidate must have a current `CI main (macOS)` success for that exact commit; a `c11/pr-swift` success covers only the tests near a change and does not count. A present non-success in either accepted context blocks reuse, including pending, failure or error; `c11/main-atlas` is not accepted. The returned status SHA must match the queried commit. The lookup requests at most 100 status contexts and refuses partial evidence: `total_count` must equal the returned list length, with no next-page link. The two Git trees may differ only in:
 
 - `CHANGELOG.md`;
 - Markdown files under `docs/` or `skills/` (including `skills/release/SKILL.md`);

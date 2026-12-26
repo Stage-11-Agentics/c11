@@ -584,9 +584,7 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
         // A preflight that found the panel's terminal live binds to it: that is not a creation that never ran.
         if !claimed, case .bound = result { return result }
         Self.auditRemoteLaunch(request, result: result, sent: claimed)
-        // C11-779: at quit the store is left as it is: a record would stand in for the end of the terminal a
-        // replacement replaces, and lose its resume. The next launch settles the creation itself.
-        if !claimed, !holdsCreationsForQuit { await writeNeverRun(request) }
+        if !claimed { await writeNeverRun(request) }
         return result
     }
 
@@ -764,6 +762,10 @@ actor HCManagedSession: HCShardSession, HCCreationSettling, HCCarrierReleaseRepo
     private func writeNeverRun(_ request: HCCreateRequest, unanswered: Bool = false) async {
         let core = (runtime ?? lastVerifiedRuntime)?.verified.identity
         let panel = request.identity.panelID.uuidString, creation = request.creationID.uuidString
+        // C11-779: a creation only the quit stopped leaves the store as it is: a record would stand in for the
+        // end of the terminal a replacement replaces, and lose its resume. The next launch settles it. One whose
+        // panel was closed is recorded: that panel is not saved, and its close waits on this.
+        if holdsCreationsForQuit, !creationSettlements.isDeclined(request.creationID) { return }
         guard !activeCreations.contains(request.identity.panelID) else {
             Self.logger.info("hc_creation_never_run_deferred panel=\(panel, privacy: .public) creation=\(creation, privacy: .public)")
             return

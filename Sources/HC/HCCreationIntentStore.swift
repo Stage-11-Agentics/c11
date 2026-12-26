@@ -138,7 +138,8 @@ final class HCCreationIntentStore: Sendable {
             let evidence = HCEndEvidence(id: UUID(), creationID: request.creationID, revision: revision, kind: .createRejected)
             if var prior = document.active[panel.uuidString] {
                 if prior.creationID == request.creationID {
-                    let waitedOut = unanswered && prior.key == nil && (prior.phase == .transmitted || prior.phase == .uncertain)
+                    let waitedOut = unanswered && prior.key == nil && prior.machine == nil
+                        && (prior.phase == .transmitted || prior.phase == .uncertain)
                     guard prior.phase == .prepared || waitedOut else { return false }
                     prior.phase = .ended
                     prior.endEvidence = evidence

@@ -1346,11 +1346,12 @@ final class HCShardPoolTests: XCTestCase {
     private enum QuitPoint: CaseIterable { case named, claimed, transmitted }
 
     /// A panel saved with a creation that reached `point`, and its shard 0 store.
-    private func quit(at point: QuitPoint, panel: UUID, creation: UUID) async throws -> HCCreationIntentStore {
+    private func quit(at point: QuitPoint, panel: UUID, creation: UUID, machine: String? = nil) async throws -> HCCreationIntentStore {
         let session = try HCLaunchPolicy.configuration(home: home, tag: nil, shard: 0, inherited: [:]).session
         let store = HCCreationIntentStore(directory: temporary.appendingPathComponent(session))
         if point != .named {
-            _ = try await store.claim(HCCreateRequest(identity: HCPanelIdentity(panelID: panel, origin: .fresh), creationID: creation, argv: []),
+            _ = try await store.claim(HCCreateRequest(identity: HCPanelIdentity(panelID: panel, origin: .fresh), creationID: creation, argv: [],
+                                                      machine: machine),
                                       coreID: "core-0", process: HCProcessIdentity(pid: 100, startTimeMicroseconds: 1))
         }
         if point == .transmitted { try await store.markTransmitted(panelID: panel, creationID: creation) }
@@ -1421,14 +1422,16 @@ final class HCShardPoolTests: XCTestCase {
     }
 
     /// A creation marked sent that hc never answered (c11 crashed as it sent it) is retired once waited out:
-    /// never while hc lists its terminal, even one still starting, and never on another machine.
+    /// never while hc lists its terminal, even one still starting, and never on another machine, whether the
+    /// panel's placement or only the creation's own record says so.
     func testASentCreationHCNeverAnsweredIsRetiredOnlyOnceWaitedOut() async throws {
-        for (listed, machine) in [(false, nil), (true, nil), (false, "studio")] as [(Bool, String?)] {
+        for (listed, machine, placed) in [(false, nil, false), (true, nil, false), (false, "studio", true),
+                                          (false, "studio", false)] as [(Bool, String?, Bool)] {
             let shards = fakes()
             let (panel, creation) = (UUID(), UUID())
-            let store = try await quit(at: .transmitted, panel: panel, creation: creation)
+            let store = try await quit(at: .transmitted, panel: panel, creation: creation, machine: machine)
             await shards[0].use(store: store)
-            if let machine {
+            if let machine, placed {
                 HCPanelPlacements.shared.set(.machine(machine), for: panel)
                 await shards[0].setMachines([machine: .connected])
             }
@@ -1443,7 +1446,7 @@ final class HCShardPoolTests: XCTestCase {
             let phase = try await store.read(panelID: panel)?.phase
             if listed || machine != nil {
                 guard case .unresolved = lifecycle else { XCTFail("must keep waiting, got \(lifecycle)"); continue }
-                XCTAssertEqual(phase, .transmitted, "listed=\(listed) machine=\(machine ?? "-")")
+                XCTAssertEqual(phase, .transmitted, "listed=\(listed) machine=\(machine ?? "-") placed=\(placed)")
             } else {
                 guard case .ended(let proof) = lifecycle, proof.creationID == creation else {
                     XCTFail("must be retired, got \(lifecycle)"); continue

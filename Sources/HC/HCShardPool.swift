@@ -794,12 +794,13 @@ final class HCShardPool: HCSession, HCInventorySource, @unchecked Sendable {
     /// crash; a quit waits for it, `finishSendingCreationsForQuit`). It is given
     /// `creationResolutionSeconds` (30) from this run's first look, three times
     /// the `spawnMilliseconds` (10 s) after which hc itself gives up on a spawn
-    /// (`waitedOut`). Then a fresh listing without it settles it too, on this Mac
+    /// (`waitedOut`). Then a ready listing without it settles it too, on this Mac
     /// only: another machine's hc runs its own clock.
     private func settleUnansweredCreation(_ identity: HCPanelIdentity, in shard: HCShard, waitedOut: Bool) async -> HCLifecycle? {
         guard identity.origin == .restored, identity.key == nil, let creation = identity.creationID,
               inheritedCreation(creation), readEveryStore(for: identity.panelID) else { return nil }
-        let snapshot = waitedOut ? await shard.session.refresh() : await shard.session.snapshot()
+        // The event-fed listing, never a refresh: that publishes a revision, which asks this again, without end.
+        let snapshot = await shard.session.snapshot()
         guard case .ready = snapshot.readiness, !snapshot.records.values.contains(where: {
             $0.labels["c11.creation"]?.lowercased() == creation.uuidString.lowercased()
         }) else { return nil }

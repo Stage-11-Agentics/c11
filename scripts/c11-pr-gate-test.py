@@ -424,7 +424,15 @@ class RunTests(GateCase):
             if sig == signal.SIGTERM:
                 with self.assertRaises(ProcessLookupError):
                     os.kill(build, 0)
-                fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                deadline = time.monotonic() + 5  # a leak would hold it for the build's whole minute
+                while True:
+                    try:
+                        fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.05)
             else:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)

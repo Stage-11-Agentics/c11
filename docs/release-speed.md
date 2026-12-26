@@ -58,7 +58,7 @@ The budget is 2 minutes from push to every required check green.
 | Compile | 129 | 277 | 558 | next table |
 | Tests, whole suite, 8 workers | 71 | 141 | 222 | 7,317 cases, 650 s of test time; `C11MigrationTests` is one class of 40 to 128 s and one class never splits across workers |
 | xcodebuild around them | 24 | | 63 | package resolution, launch, writing the bundle |
-| **Push to `c11/pr-swift` green** | **401** | 1386 | 2015 | 0 of 31 heads were inside 120 s; the fastest took 173 |
+| **Push to `c11/pr-swift` green** (31 heads) | **401** | 1386 | 2015 | 0 of 31 heads were inside 120 s; the fastest took 173 |
 
 | Inside the compile | Median s | Worst s | Why |
 |---|---:|---:|---|
@@ -81,6 +81,47 @@ GitHub's jobs, 25 heads, run time (queue is 6 to 7 s each):
 | `Mailbox parity` | 9 | 11 | 16 |
 
 `agent-runtime-tests` runs 18 scripts one after another: 86 s of wrapper tests, then 43 s of plugin tests.
+
+### After (2026-12-25, throwaway PRs opened one at a time and closed)
+
+Real changes from recent PRs, replayed as reverts on top of the new gate, each pushed as its own PR. The build host was in use by other seats (one-minute load 11 to 35).
+
+| Change | Push to build start s | Compile s | Tests s | **Push to `c11/pr-swift` green s** | Push to required check green s |
+|---|---:|---:|---:|---:|---:|
+| 4 app files (#1025) | 9 | 38 | 31 | **83** | 117 |
+| One test file (#1030) | 9 | 39 | 29 | **84** | 91 |
+| Scripts only (#1021) | 8 | 49 | 30 | **94** | red: a flaky test, fixed here |
+| 10 app files, 26 in all (#1026) | 9 | 50 | 30 | **95** | 105 |
+| 1 app file | 36 | 60 | 29 | **128** | 95 |
+
+The last one waited 27 s behind another seat's PR. For the same PRs the old gate took 243 to 413 s from push to green. The required check's median over 20 green runs is 93 s, the slowest 121 s; it was 170 s.
+
+"Typical" is a PR of up to about 25 files that changes no project setting, package, submodule or shared test helper, at the build host's usual load. A change that needs the whole logic suite took 99 s from slot to verdict (15 s build, 84 s tests, 7,278 tests).
+
+A broken PR is red in the same budget:
+
+| Deliberate break | Push to red s |
+|---|---:|
+| Compile error in the app | 17 |
+| Compile error in a `c11Tests` class | 35 |
+| Broken CLI script | 82 |
+@@BREAKS@@
+
+What bought the time, largest first:
+
+| Change | Saves |
+|---|---|
+| The Ghostty CLI helper is kept by commit (`~/.cache/c11/ghostty-helper`) | 68 s of every build |
+| No waiting for guests or the main backstop, and a poll every 10 s | 23 s at the median, up to 20 min |
+| No second full build after a red one, or after a flake | the whole gate again |
+| Tests near the change, on 12 workers | about 40 s, and up to 190 s |
+| `WorkspaceRowView.body` split in three, so its 12 s type check no longer holds the app target | about 60 s when `ContentView.swift` recompiles |
+| `C11MigrationTests` split in four | the floor of the test stage falls from 40-128 s to 29-52 s |
+| `workflow-guards` and `agent-runtime-tests` as three jobs each | 77 s of the required check |
+
+**What limits it now.** PRs pushed together queue in one lane, about 80 to 100 s each. The slowest GitHub groups are the OpenCode wrapper test (43 s of real probe timeouts) and the plugin tests (45 s).
+
+**To re-measure:** the poller's `result` rows (`state/decisions.jsonl`) carry the stage seconds, `gate-start` the queue time, and `ci-timing.yml` the GitHub jobs.
 
 ## Plan, ranked by minutes saved per unit of effort
 

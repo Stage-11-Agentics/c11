@@ -212,11 +212,10 @@ def touched_types(text, spans):
 
 
 def changed_scopes(repo, base, head, path):
-    """What a file's change touches: (types, members, names that count on their own).
+    """What a file's change touches: (types, members, top-level names, functions on changed lines).
 
     Members are the functions around the changed lines and everything declared on them.
-    The last set is top-level functions and globals, which no type stands for, and any
-    function declared on a changed line.
+    Top-level names are the functions and globals that no type stands for.
     """
     diff = git(repo, "diff", "-U0", base, head, "--", path)
     old, new = [], []
@@ -231,9 +230,8 @@ def changed_scopes(repo, base, head, path):
     functions = touched(now, new, FUNC) + touched(before, old, FUNC)
     changed = "\n".join(line[1:] for line in diff.splitlines()
                         if line[:1] in "+-" and not line.startswith(("+++", "---")))
-    alone = {name for name, indent in functions if not indent} | set(GLOBAL.findall(changed))
-    return (types, set(MEMBER.findall(changed)) | {name for name, _indent in functions},
-            alone | set(FUNCTION.findall(changed)))
+    top = {name for name, indent in functions if not indent} | set(GLOBAL.findall(changed))
+    return types, set(MEMBER.findall(changed)) | {name for name, _indent in functions}, top, set(FUNCTION.findall(changed))
 
 
 def named_scripts(repo, roots, texts):
@@ -380,8 +378,9 @@ def choose(repo, base, head, times):
     shared = [path for path in paths if path.startswith("c11Tests/") and path in texts]
     for path in shared:
         # A test file can also hold helpers other files use; its own classes are picked below.
-        types, _members, alone = changed_scopes(repo, base, head, path)
-        for name in (types - set(classes.get(path, ()))) | alone:
+        types, _members, top, _functions = changed_scopes(repo, base, head, path)
+        hidden = set(re.findall(r"^(?:file)?private\s.*?\b(?:func|let|var|class|struct|enum)\s+(\w+)", texts[path], re.M))
+        for name in ((types - set(classes.get(path, ()))) | top) - hidden:
             if name == "XCTestCase":
                 return full("%s changes every test case" % path)
             for other in texts:
@@ -390,8 +389,8 @@ def choose(repo, base, head, times):
 
     mentions, declared = {}, set()
     for path in swift:
-        types, members, changed = changed_scopes(repo, base, head, path)
-        declared |= changed
+        types, members, top, functions = changed_scopes(repo, base, head, path)
+        declared |= top | functions
         for name in types:
             mentions.setdefault(name, set()).update(members)
     for name, members in mentions.items():
@@ -556,6 +555,8 @@ def test_argv(derived, products, target, classes, skips, result, workers=None):
     argv += ["-skip-testing:" + item for item in skips if item.startswith(target + "/")]
     if workers:
         argv += ["-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", workers]
+    # Each crashed test otherwise costs about 30 s of system diagnostics that nobody reads.
+    argv += ["-collect-test-diagnostics", "never"]
     return argv + ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "60",
                    "-maximum-test-execution-time-allowance", "60"]
 

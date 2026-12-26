@@ -246,6 +246,16 @@ class PlanTests(GateCase):
         plan = self.plan({"c11Tests/AlphaTests.swift": case("AlphaTests") + shared.replace("= 1", "= 2")})
         self.assertEqual(plan["logic"], ["AlphaTests", "BetaTests", "HealthFlagsTests"])
 
+    def test_a_test_files_own_helpers_pull_in_nothing_else(self):
+        def own(value):
+            return ("final class AlphaTests: XCTestCase {\n    func manifest() -> Int { %s }\n    func testOne() {}\n}\n"
+                    "private func fixtureOf() -> Int {\n    %s\n}\n" % (value, value))
+        self.files({"c11Tests/AlphaTests.swift": own(1),
+                    "c11Tests/BetaTests.swift": case("BetaTests", "let manifest = fixtureOf")})
+        self.base = self.commit()
+        plan = self.plan({"c11Tests/AlphaTests.swift": own(2)})
+        self.assertEqual(plan["logic"], ["AlphaTests", "HealthFlagsTests"])
+
     def test_a_resource_is_found_by_its_folder_and_an_unnamed_one_runs_everything(self):
         self.files({"c11Tests/AlphaTests.swift": case("AlphaTests", 'load("Resources/themes-x")')})
         self.base = self.commit()

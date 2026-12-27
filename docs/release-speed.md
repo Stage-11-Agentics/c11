@@ -11,6 +11,7 @@ One row per release, newest last. **Cut** is when the release branch is made and
 | Tag | Cut | Published | Cut to published | Stage (build) | Check: matrix, legs, guests | Publish | Lost |
 |---|---|---|---:|---:|---|---:|---|
 | v2.0.8 | 15:25 | 16:42 | 77 | 12 (10) | 53: full, 8, 1 | 3 | 9: Linux CLI built after the cut |
+| v2.0.9 | 16:50 | 19:16 | 146 | 11 (9) | 8: full, 7, 2 | 18: 2 of work, 16 waiting for the build host | 108: about 95 the Mac running the cut asleep, the rest the report and the go |
 
 ## Release, tag to published (`release.yml`, free `macos-15`, one serial job)
 
@@ -182,6 +183,7 @@ Releases through `release-local.sh` on the build host, from `build-release-local
 | v2.0.6 | 676 (578), `--stage` | 126 | 117 | 80 (41 + 39) | 11 | 2 |
 | v2.0.7 | 741 (636), `--stage` | 128 | 119 | 78 (41 + 37) | 14 | 2 |
 | v2.0.8 | 703 (594), `--stage` | 139 | 130 | 80 (42 + 38) | 26 | 1 |
+| v2.0.9 | 685 (568), `--stage` | 128 | 119 | 79 (41 + 38) | 13 | 2 |
 
 v2.0.2's run before the tag was `release-local.sh --stage` (#424): the real run's signing, app and DMG notarization (33 + 39 s) and appcast signing, nothing published, so its first column includes notarization; guests then took the staged update through Sparkle before the tag. The real run after the tag signed and notarized the same build again.
 
@@ -196,6 +198,8 @@ v2.0.6's run before the tag was a `--stage` run (app and DMG notarization 34 + 3
 v2.0.7's run before the tag was a `--stage` run (app and DMG notarization 42 + 38 s); its build step took 636 s. The real run followed an hour and a quarter later.
 
 v2.0.8's run before the tag was a `--stage` run (app and DMG notarization 43 + 38 s); its build step took 594 s, the first cut built at normal priority with `-jobs 12` (#1023). The real run started 67 minutes after it; publishing took 26 s, where v2.0.7's took 14.
+
+v2.0.9's run before the tag was a `--stage` run (app and DMG notarization 42 + 47 s); its build step took 568 s. It is the first cut through `scripts/release_hold.py` and the first real `scripts/release-check.py` run. From the cut to every guest check passed took 20 minutes, 8.3 of them guests, where v2.0.8's guests took 53. The work, without the waits, comes to about 22 minutes. Two things to fix: the Mac driving the cut slept for about 95 minutes, and another project held the build host when the tag went out, so the tag was public for 18 minutes before its release. Asking for the host before pushing the tag would have kept the two together.
 
 End-to-end rehearsal (#815 proof, 2026-10-31, nothing published): scratch release branch to would-publish in 8 min 52 s. Cheap CI was green at 1:57, `c11/pr-swift` at 3:45 (166 s), the build-host dry run finished at 7:10, and notarization at 8:52. With the build done during the staging smoke, tag to published is about 2.5 min. Each run appends its step seconds to `build-release-local/timings.jsonl`; add a row to the release table above.
 

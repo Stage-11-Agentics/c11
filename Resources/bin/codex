@@ -76,6 +76,9 @@ fi
 # before any exec so a parent's marker is never passed on. The `__c11-notify`
 # callback above runs before this on purpose: it is a child of the
 # interactive Codex and must report that Codex's own marker.
+# C11-796: an agent that started this run stays named, so a claude started from it
+# is not taken for its panel's conversation (Resources/bin/claude).
+[[ -z "${C11_AGENT_INTERACTIVE_PID:-}" ]] || export C11_AGENT_PARENT_PID="$C11_AGENT_INTERACTIVE_PID"
 unset C11_AGENT_INTERACTIVE_PID
 
 # Find the real codex binary, skipping our own directory.

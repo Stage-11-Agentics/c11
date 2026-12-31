@@ -59,6 +59,7 @@ def run(wrapper: str, argv: list[str], *, tty_stdout: bool, in_c11: bool = True)
         make_executable(
             real_dir / wrapper,
             '#!/usr/bin/env bash\n# stands in for @deepseek-ai/dsh and the others\nprintf "%s %s\\n" "${C11_AGENT_INTERACTIVE_PID-__UNSET__}" "$$" > "$FAKE_LOG"\n'
+            'printf "%s" "${C11_AGENT_PARENT_PID-}" > "$FAKE_LOG.parent"\n'
             'printf "%s\\n" "$@" > "$FAKE_LOG.args"\n',
         )
         # Fake c11: answers ping, accepts everything else, and records the
@@ -116,6 +117,9 @@ def run(wrapper: str, argv: list[str], *, tty_stdout: bool, in_c11: bool = True)
                 f"{wrapper} {argv}: real binary not reached (rc={returncode}, {err_path.read_text()!r})"
             )
         marker, pid = log.read_text().split()
+        # C11-796: a launch that is not its panel's agent still names the agent it runs under.
+        if marker == "__UNSET__" and (tmp / "real.log.parent").read_text() != INHERITED:
+            raise AssertionError(f"{wrapper} {argv}: dropped the agent it was started under")
         ARGS[(wrapper, tuple(argv), tty_stdout, in_c11)] = (tmp / "real.log.args").read_text().split("\n")
         return marker, pid
 

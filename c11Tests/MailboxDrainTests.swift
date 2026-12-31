@@ -1770,6 +1770,125 @@ final class MailboxAdmissionCLITests: XCTestCase {
         XCTAssertGreaterThan(lastConnectionCount, 0, "control: with mail it asks c11 where the panel is")
     }
 
+    // MARK: claude-hook compaction (C11-796)
+
+    /// One panel whose journal and session follow what the real hook command sends, as the app's handlers do.
+    private final class HookedPanel {
+        let main = "79679679-0000-4000-8000-000000000001", other = "79679679-0000-4000-8000-000000000002"
+        let panel: UUID, workspace: UUID
+        let journal: JournalCoordinator
+        let sessions = ConversationStore()
+
+        init(panel: UUID, workspace: UUID, directory: URL) throws {
+            (self.panel, self.workspace) = (panel, workspace)
+            journal = JournalCoordinator(store: try JournalStore(layout: JournalStorageLayout(directory: directory)))
+            journal.register(panelID: panel, workspaceID: workspace)
+            journal.start { _, _, _, _ in }
+            journal.startupSeedReady()
+            journal.startupPanelsReady()
+            journal.synchronizeRuntimeForTesting()
+        }
+
+        func take(_ requests: [(method: String, params: [String: Any])]) async throws {
+            for request in requests {
+                switch request.method {
+                case "conversation.push":
+                    let id = try XCTUnwrap(request.params["id"] as? String)
+                    let ref = await sessions.push(surfaceId: panel.uuidString, kind: "claude-code", id: id, source: .hook)
+                    let owner = ref.flatMap { $0.isEligibleCausalOwner
+                        ? JournalOwner(panelID: panel, agentKind: $0.kind, sessionID: $0.id) : nil }
+                    journal.setOwner(panelID: panel, owner: owner)
+                    journal.synchronizeRuntimeForTesting()
+                case "agent.event.append":
+                    let event = try JSONSerialization.data(withJSONObject: try XCTUnwrap(request.params["event"]))
+                    _ = try journal.append(try JournalDraft.decode(event))
+                default: break
+                }
+            }
+        }
+
+        var snapshot: JournalSnapshot? { journal.snapshot(panelID: panel) }
+
+        /// What a mail that lands now does, ten minutes after the last working edge, on a screen that shows the
+        /// agent idle or one that shows its live turn.
+        func ring(screen: MailboxIdleScreen.Verdict) -> MailboxDoorbell.Decision {
+            let state = MailboxStdinBufferStore(), now = Date()
+            state.buffer.noteAgentTurn(surfaceId: panel, atPrompt: false, at: now.addingTimeInterval(-600))
+            return MailboxStdinDelivery.typedDecision(state: state, surfaceId: panel,
+                gate: .init(ownsTerminal: true, journalTurnOpen: MailboxStdinDelivery.journalTurnOpen(snapshot), now: now),
+                input: .init(inFlight: true, prompt: .empty, idleScreen: screen))
+        }
+    }
+
+    /// One Claude hook through the bundled command, and what it asked of c11 through the panel's own stores.
+    private func hook(_ event: String, _ session: String, turn: String? = nil, source: String? = nil,
+                      in panel: HookedPanel) async throws {
+        var input: [String: Any] = ["session_id": session]
+        if let turn { input["prompt_id"] = turn }
+        if let source { input["source"] = source }
+        if event == "pre-tool-use" || event == "post-tool-use" { input["tool_name"] = "Bash"; input["tool_use_id"] = "t1" }
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
+        let result = try run(["claude-hook", event], stdin: text, extraEnvironment: seatEnvironment(), answer: [:])
+        XCTAssertEqual(result.status, 0, "\(event): \(result.stderr)")
+        try await panel.take(lastRequests)
+    }
+
+    /// The main session is mid-turn when a second, short session reports itself as the panel's.
+    private func panelTakenMidTurn(_ name: String) async throws -> HookedPanel {
+        let panel = try HookedPanel(panel: caller, workspace: workspace, directory: home.appendingPathComponent(name))
+        try await hook("session-start", panel.main, source: "startup", in: panel)
+        try await hook("prompt-submit", panel.main, turn: "a", in: panel)
+        XCTAssertEqual(panel.snapshot?.phase, .working)
+        try await hook("session-start", panel.other, source: "startup", in: panel)
+        try await hook("prompt-submit", panel.other, turn: "x", in: panel)
+        try await hook("stop", panel.other, turn: "x", in: panel)
+        XCTAssertEqual(panel.snapshot?.owner.sessionID, panel.other)
+        return panel
+    }
+
+    /// A compaction while idle names its session again. The panel then shows where that session is, not the
+    /// turn it was in when another session took the panel, and mail rings.
+    func testACompactionWhileIdleLeavesTheAgentIdleAndMailRings() async throws {
+        let plain = try HookedPanel(panel: caller, workspace: workspace, directory: home.appendingPathComponent("plain"))
+        try await hook("session-start", plain.main, source: "startup", in: plain)
+        try await hook("prompt-submit", plain.main, turn: "a", in: plain)
+        try await hook("stop", plain.main, turn: "a", in: plain)
+        let taken = try await panelTakenMidTurn("taken")
+        try await hook("post-tool-use", taken.main, turn: "a", in: taken)
+        try await hook("stop", taken.main, turn: "a", in: taken)
+        XCTAssertEqual(taken.snapshot?.turnID, "x", "the main session's hooks move nothing while another holds the panel")
+
+        for (name, panel) in [("one session", plain), ("a panel another session took", taken)] {
+            try await hook("pre-compact", panel.main, in: panel)
+            try await hook("session-start", panel.main, source: "compact", in: panel)
+            XCTAssertEqual(panel.snapshot?.owner.sessionID, panel.main, name)
+            XCTAssertEqual(panel.snapshot?.phase, .idle, name)
+            XCTAssertEqual(panel.ring(screen: .idle), .ring, name)
+            try await hook("prompt-submit", panel.main, turn: "b", in: panel)
+            XCTAssertEqual(panel.snapshot?.phase, .working, "\(name): the next prompt still opens a turn")
+        }
+    }
+
+    /// A compaction in the middle of a turn keeps the agent working, and its mail waits for the turn's end.
+    func testACompactionMidTurnKeepsTheAgentWorking() async throws {
+        let plain = try HookedPanel(panel: caller, workspace: workspace, directory: home.appendingPathComponent("plain"))
+        try await hook("session-start", plain.main, source: "startup", in: plain)
+        try await hook("prompt-submit", plain.main, turn: "a", in: plain)
+        let taken = try await panelTakenMidTurn("taken")
+        for (name, panel) in [("one session", plain), ("a panel another session took", taken)] {
+            try await hook("post-tool-use", panel.main, turn: "a", in: panel)
+            try await hook("pre-compact", panel.main, turn: "a", in: panel)
+            try await hook("session-start", panel.main, turn: "a", source: "compact", in: panel)
+            XCTAssertEqual(panel.snapshot?.phase, .working, name)
+            XCTAssertEqual(panel.ring(screen: .idle), .skip(reason: "gate_closed"), "\(name): not even on an idle screen")
+            try await hook("post-tool-use", panel.main, turn: "a", in: panel)
+            XCTAssertEqual(panel.snapshot?.phase, .working, name)
+            try await hook("stop", panel.main, turn: "a", in: panel)
+            XCTAssertEqual(panel.snapshot?.phase, .idle, name)
+            XCTAssertEqual(panel.ring(screen: .idle), .ring, name)
+        }
+    }
+
     // Exercise the bundled send command, not just the decision helper. Every
     // failure must leave even the sender's fallback outbox absent.
     func testCaptainSendFailuresCreateNoOutbox() throws {
@@ -1894,13 +2013,19 @@ final class MailboxAdmissionCLITests: XCTestCase {
 
     /// How many connections the last `run` made to the fake app.
     private var lastConnectionCount = 0
+    /// What the last `run` asked of the fake app, in order.
+    private var lastRequests: [(method: String, params: [String: Any])] = []
 
     /// `appDown` runs the CLI against a socket path nothing listens on.
     private func run(_ args: [String], stdin: String = "", extraEnvironment: [String: String] = [:],
                      stamped: Bool = true, appDown: Bool = false,
                      answer: [String: Answer]) throws -> (status: Int32, stdout: String, stderr: String) {
         let socket = appDown ? nil : try FakeAppSocket(answers: answer)
-        defer { lastConnectionCount = socket?.connectionCount ?? 0; socket?.stop() }
+        defer {
+            lastConnectionCount = socket?.connectionCount ?? 0
+            lastRequests = socket?.requests ?? []
+            socket?.stop()
+        }
         let process = Process()
         process.executableURL = try Self.bundledCLI()
         process.arguments = ["--socket", socket?.path ?? "/tmp/c11h40-\(UUID().uuidString.prefix(8)).sock"] + args
@@ -1960,6 +2085,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
         private let lock = NSLock()
         private var stopped = false
         private var accepted = 0
+        private var received: [(method: String, params: [String: Any])] = []
 
         init(answers: [String: Answer]) throws {
             self.answers = answers
@@ -1991,6 +2117,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
         }
 
         var connectionCount: Int { lock.lock(); defer { lock.unlock() }; return accepted }
+        var requests: [(method: String, params: [String: Any])] { lock.lock(); defer { lock.unlock() }; return received }
 
         private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
@@ -2034,6 +2161,7 @@ final class MailboxAdmissionCLITests: XCTestCase {
             guard let request = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return "OK" }
             let id = request["id"] ?? NSNull()
             let method = request["method"] as? String ?? ""
+            lock.lock(); received.append((method, request["params"] as? [String: Any] ?? [:])); lock.unlock()
             let response: [String: Any]
             switch answers[method] {
             case .refuse?:

@@ -71,6 +71,9 @@
 	<string>A program running within c11 would like to access your Reminders.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>A program running within c11 would like to discover devices on your local network.</string>
+	<!-- macOS 26 offers codes from Messages and Mail at any text cursor. In a terminal that popup takes the keyboard. -->
+	<key>NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac</key>
+	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>A program running within c11 would like to control other applications via AppleScript.</string>
 	<key>CFBundleURLTypes</key>

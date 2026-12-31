@@ -8,7 +8,7 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ### Fixed
 
-- **A sign-in code arriving in Messages or Mail no longer interrupts a terminal.** macOS 26 offers such a code in a small popup at the text cursor of any app, and in c11 it appeared over the terminal and held the keyboard until it was dismissed. c11 now tells macOS not to offer codes. This covers the whole app, so a sign-in page in a c11 browser panel does not offer them either; type or paste the code there.
+- **A sign-in code arriving in Messages or Mail no longer interrupts a terminal.** macOS 26 offers such a code in a small popup at the text cursor of any app, and in c11 it appeared over the terminal and held the keyboard until it was dismissed. c11 now tells macOS not to offer codes. This covers the whole app, so a sign-in page in a c11 browser panel may not offer them either; type or paste the code there.
 
 ## [2.0.9] - 2026-12-26
 

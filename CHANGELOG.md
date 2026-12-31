@@ -6,6 +6,10 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Fixed
+
+- **A sign-in code arriving in Messages or Mail no longer interrupts a terminal.** macOS 26 offers such a code in a small popup at the text cursor of any app, and in c11 it appeared over the terminal and held the keyboard until it was dismissed. c11 now tells macOS not to offer codes. This covers the whole app, so a sign-in page in a c11 browser panel may not offer them either; type or paste the code there.
+
 ## [2.0.9] - 2026-12-26
 
 Headline: **c11 2.0.9. Mail reaches your agents sooner: a Claude Code agent gets it while it works, and an idle agent gets it in a workspace you are not viewing; a panel says why its mail is waiting; a `dsh web` you type opens its page for you alone; and terminals no longer come back stuck on Reconnecting after you quit during a launch.**

@@ -76,14 +76,10 @@ fi
 # before any exec so a parent's marker is never passed on. The `__c11-notify`
 # callback above runs before this on purpose: it is a child of the
 # interactive Codex and must report that Codex's own marker.
-# C11-796: a run that does not read its terminal keeps the name of the agent that
-# started it, so a claude started from it is not taken for its panel's conversation
-# (Resources/bin/claude). A launch that reads its terminal is its own agent.
-if [[ -t 0 && -t 1 ]]; then
-    unset C11_AGENT_PARENT_PID
-elif [[ -n "${C11_AGENT_INTERACTIVE_PID:-}" ]]; then
-    export C11_AGENT_PARENT_PID="$C11_AGENT_INTERACTIVE_PID"
-fi
+# C11-796: the agent that started this run stays named, so a claude started from it
+# is not taken for its panel's conversation (Resources/bin/claude). An interactive
+# launch is its own agent and drops the name where it sets the marker below.
+[[ -z "${C11_AGENT_INTERACTIVE_PID:-}" ]] || export C11_AGENT_PARENT_PID="$C11_AGENT_INTERACTIVE_PID"
 unset C11_AGENT_INTERACTIVE_PID
 
 # Find the real codex binary, skipping our own directory.
@@ -109,6 +105,8 @@ find_real_codex() {
 if [[ -n "${C11_CODEX_WRAPPER_REENTRY:-}" ]]; then
     REAL_CODEX="$(find_real_codex)" || { echo "Error: codex not found in PATH" >&2; exit 127; }
     unset C11_CODEX_WRAPPER_REENTRY
+    # The panel's own Codex, back here through the operator's shim, names itself.
+    [[ -t 0 && -t 1 ]] && unset C11_AGENT_PARENT_PID
     exec "$REAL_CODEX" "$@"
 fi
 
@@ -162,6 +160,7 @@ esac
 # process group owns the terminal.
 if [[ -t 0 && -t 1 ]]; then
     export C11_AGENT_INTERACTIVE_PID=$$
+    unset C11_AGENT_PARENT_PID
 fi
 
 # Resolve the c11 binary (bundle-relative first, fall back to PATH so a

@@ -117,10 +117,9 @@ def run(wrapper: str, argv: list[str], *, tty_stdout: bool, in_c11: bool = True)
                 f"{wrapper} {argv}: real binary not reached (rc={returncode}, {err_path.read_text()!r})"
             )
         marker, pid = log.read_text().split()
-        # C11-796: a run that does not read its terminal names the agent it was started under; the panel's own
-        # agent names none.
+        # C11-796: a run that is not its panel's agent names the agent it was started under; that agent names none.
         parent = (tmp / "real.log.parent").read_text()
-        if parent != ("" if marker != "__UNSET__" else INHERITED) and (marker != "__UNSET__" or not tty_stdout):
+        if parent != (INHERITED if marker == "__UNSET__" else ""):
             raise AssertionError(f"{wrapper} {argv}: parent marker {parent!r} with interactive marker {marker}")
         ARGS[(wrapper, tuple(argv), tty_stdout, in_c11)] = (tmp / "real.log.args").read_text().split("\n")
         return marker, pid

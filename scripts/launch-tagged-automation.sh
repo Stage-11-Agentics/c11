@@ -193,6 +193,7 @@ OPEN_ENV=(
   # every Claude seat there a child of the launcher (no transcript).
   -u C11_CLAUDE_WRAPPER_REENTRY
   -u C11_AGENT_INTERACTIVE_PID
+  -u C11_AGENT_PARENT_PID
   -u CMUX_CLAUDE_PID
   -u CLAUDECODE
   -u CLAUDE_PID

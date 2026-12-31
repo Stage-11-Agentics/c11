@@ -1778,6 +1778,8 @@ final class MailboxAdmissionCLITests: XCTestCase {
         let panel: UUID, workspace: UUID
         let journal: JournalCoordinator
         let sessions = ConversationStore()
+        /// Session reports are ten seconds apart: the store takes two within half a second for one.
+        private var reportedAt = Date()
 
         init(panel: UUID, workspace: UUID, directory: URL) throws {
             (self.panel, self.workspace) = (panel, workspace)
@@ -1794,7 +1796,9 @@ final class MailboxAdmissionCLITests: XCTestCase {
                 switch request.method {
                 case "conversation.push":
                     let id = try XCTUnwrap(request.params["id"] as? String)
-                    let ref = await sessions.push(surfaceId: panel.uuidString, kind: "claude-code", id: id, source: .hook)
+                    reportedAt.addTimeInterval(10)
+                    let ref = await sessions.push(surfaceId: panel.uuidString, kind: "claude-code", id: id, source: .hook,
+                                                  capturedAt: reportedAt)
                     let owner = ref.flatMap { $0.isEligibleCausalOwner
                         ? JournalOwner(panelID: panel, agentKind: $0.kind, sessionID: $0.id) : nil }
                     journal.setOwner(panelID: panel, owner: owner)
@@ -1867,6 +1871,35 @@ final class MailboxAdmissionCLITests: XCTestCase {
             try await hook("prompt-submit", panel.main, turn: "b", in: panel)
             XCTAssertEqual(panel.snapshot?.phase, .working, "\(name): the next prompt still opens a turn")
         }
+    }
+
+    /// The main session's turn ends with a prompt queued in it while another session holds the panel. Claude is
+    /// then in the queued prompt's turn with no hook to say so. When the session comes back, the gate the other
+    /// session left open closes: mail rings only once the screen shows the agent idle.
+    func testAPromptQueuedWhileAnotherSessionHeldThePanelStillHoldsTheMail() async throws {
+        let panel = try await panelTakenMidTurn("queued")
+        try await hook("prompt-submit", panel.main, turn: "a", in: panel)
+        try await hook("stop", panel.main, turn: "a", in: panel)
+        let other = panel.snapshot?.owner
+        try await hook("session-start", panel.main, source: "compact", in: panel)
+        let back = try XCTUnwrap(panel.snapshot)
+        XCTAssertEqual(back.phase, .idle)
+
+        let state = MailboxStdinBufferStore(), now = Date()
+        state.buffer.noteAgentTurn(surfaceId: caller, atPrompt: true, at: now.addingTimeInterval(-600))
+        func ring(after seconds: TimeInterval, screen: MailboxIdleScreen.Verdict) -> MailboxDoorbell.Decision {
+            MailboxStdinDelivery.typedDecision(state: state, surfaceId: caller,
+                gate: .init(ownsTerminal: true, now: now.addingTimeInterval(seconds)),
+                input: .init(inFlight: true, prompt: .empty, idleScreen: screen))
+        }
+        XCTAssertEqual(ring(after: 0, screen: .liveTurn), .ring, "control: the other session's turn end opened the gate")
+        XCTAssertFalse(MailboxStdinDelivery.applyQueuedEndOnReturn(state: state, surfaceId: caller,
+                                                                   previous: back.owner, snapshot: back))
+        XCTAssertTrue(MailboxStdinDelivery.applyQueuedEndOnReturn(state: state, surfaceId: caller,
+                                                                  previous: other, snapshot: back))
+        XCTAssertEqual(ring(after: 1, screen: .idle), .skip(reason: "gate_closed"))
+        XCTAssertEqual(ring(after: 600, screen: .liveTurn), .skip(reason: MailboxIdleScreen.hold))
+        XCTAssertEqual(ring(after: 600, screen: .idle), .ring)
     }
 
     /// A compaction in the middle of a turn keeps the agent working, and its mail waits for the turn's end.

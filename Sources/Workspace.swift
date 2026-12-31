@@ -6952,6 +6952,8 @@ final class Workspace: Identifiable, ObservableObject {
     private var hcRemoteMailboxStatus: [UUID: String] = [:]
     /// C11-751: the panels whose journal held a dialog open at its last projection.
     private var mailboxJournalAskOpen: Set<UUID> = []
+    /// C11-796: whose journal row the mail gate last saw, per panel (`MailboxStdinDelivery.applyQueuedEndOnReturn`).
+    private var mailboxJournalOwner: [UUID: JournalOwner] = [:]
     /// C11H-237: when c11 recorded each remote terminal's current word.
     private var hcRemoteMailboxStatusSince: [UUID: Date] = [:]
     @Published private(set) var pinnedPanelIds: Set<UUID> = []
@@ -11097,9 +11099,15 @@ final class Workspace: Identifiable, ObservableObject {
         let askOpen = MailboxStdinDelivery.journalAskOpen(snapshot)
         let askChanged = mailboxJournalAskOpen.contains(panelID) != askOpen
         if askOpen { mailboxJournalAskOpen.insert(panelID) } else { mailboxJournalAskOpen.remove(panelID) }
+        let mailboxOwner = mailboxJournalOwner[panelID]
+        mailboxJournalOwner[panelID] = snapshot?.owner
         var idleApplied = false
         if let boundary {
             idleApplied = noteMailboxBoundary(boundary, panelID: panelID)
+        } else if panels[panelID] != nil, MailboxStdinDelivery.applyQueuedEndOnReturn(
+            state: mailboxStdinState, surfaceId: panelID, previous: mailboxOwner, snapshot: snapshot) {
+            ringMailboxDoorbellIfStillBuffered(surfaceId: panelID)
+            idleApplied = true
         } else if let snapshot, [.working, .blocked].contains(snapshot.phase) {
             noteMailboxAgentLifecycle(surfaceId: panelID, source: .reported,
                 activity: .working, at: Date(timeIntervalSince1970: Double(snapshot.observedAtMs) / 1000))
@@ -18887,6 +18895,7 @@ extension Workspace: BonsplitDelegate {
         mailboxJournalTurnOpenSince.removeValue(forKey: panelId)
         mailboxJournalTurnEndedAt.removeValue(forKey: panelId)
         mailboxJournalAskOpen.remove(panelId)
+        mailboxJournalOwner.removeValue(forKey: panelId)
         mailboxWaitByPanel.removeValue(forKey: panelId)
         claudeEscapeChecks.removeValue(forKey: panelId)
         mailboxTurnUnknownClock.removeValue(forKey: panelId)

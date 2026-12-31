@@ -38,6 +38,10 @@
 set -uo pipefail
 
 # The positive interactive-agent marker is set below only for a launch that reads its terminal.
+# C11-796: the agent that started this run stays named, so a claude started from it
+# is not taken for its panel's conversation (Resources/bin/claude). An interactive
+# launch is its own agent and drops the name where it sets the marker below.
+[[ -z "${C11_AGENT_INTERACTIVE_PID:-}" ]] || export C11_AGENT_PARENT_PID="$C11_AGENT_INTERACTIVE_PID"
 unset C11_AGENT_INTERACTIVE_PID
 
 self_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -229,6 +233,7 @@ if [[ "${C11_AGENT_NOTE_DISABLED:-}" != "1" && -r "$self_dir/c11-agent-note.sh" 
 fi
 
 export C11_AGENT_INTERACTIVE_PID=$$
+unset C11_AGENT_PARENT_PID
 export C11_DSH_OWNER_PID=$$
 export C11_AGENT_HOOK_CLI="$c11_bin"
 

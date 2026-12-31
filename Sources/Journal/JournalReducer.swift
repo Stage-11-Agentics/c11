@@ -20,6 +20,18 @@ enum JournalReducer {
         guard !d.isChild, ![.childSpawned, .childCompleted, .childFailed].contains(d.kind) else {
             return unchanged(.child, "child_evidence")
         }
+        // C11-796: while another session holds the panel, a session the journal already knows keeps its own
+        // record current. The event stays unattributed, so it moves nothing the panel shows. Without this the
+        // session's turn end is lost, and the panel reads its old `working` when it switches back (Claude names
+        // its session again after a compaction, also an idle one).
+        if !context.eligible, context.displaced, previous != nil {
+            var own = context
+            own.eligible = true
+            let folded = fold(previous: previous, draft: d, sequence: sequence, committedAtMs: now, tick: tick,
+                              instanceID: instanceID, context: own)
+            return JournalFoldResult(snapshot: folded.snapshot, effect: .unattributed, reason: "session_not_current",
+                                     fromPhase: nil, fromSinceMs: nil)
+        }
         guard context.eligible, let owner = d.owner else { return unchanged(.unattributed, "owner_unavailable") }
         guard d.adapter != .hcStatus || context.hcStatusEvidence else {
             return unchanged(.advisory, "unverified_hc_status")

@@ -376,6 +376,9 @@ final class JournalCoordinator: @unchecked Sendable {
             if !historical { context.verifiedRuntimeIdentity = verifiedRuntimeIdentity }
             if !historical { context.sessionEndRootExit = sessionEndRootExit }
             context.hcStatusEvidence = hcStatusEvidence && draft.adapter == .hcStatus
+            // C11-796: the panel is open here and the event is its own, but another session is its current one.
+            context.displaced = !eligible && !historical && (draft.source == .hook || draft.source == .plugin)
+                && draft.panelID.flatMap(target(panelID:)) == draft.workspaceID && draft.workspaceID != nil
             let result = try storage().append(
                 draft: draft,
                 context: context

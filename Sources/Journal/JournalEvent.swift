@@ -344,6 +344,8 @@ struct JournalSnapshot: Codable, Equatable {
 
 struct JournalContext {
     var eligible: Bool
+    /// C11-796: a live hook of a session that is not its panel's current one. Set only by the coordinator.
+    var displaced = false
     /// Only the inventory consumer sets this. Socket/spool drafts cannot assert it.
     var hcStatusEvidence = false
     var historical = false

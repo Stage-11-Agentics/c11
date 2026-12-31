@@ -713,6 +713,19 @@ enum MailboxStdinDelivery {
         return snapshot.reason == .question || snapshot.reason == .planReview
     }
 
+    /// C11-796: a session comes back to its panel with its turn ended and a prompt queued in it
+    /// (`ClaudeQueuedPrompt`). Its end was recorded while another session held the panel, so no boundary carried
+    /// it to the gate, and that other session's own turn end may have left the gate open. The end applies now,
+    /// once: Claude may already be in the queued prompt's turn. True when it was applied.
+    static func applyQueuedEndOnReturn(state: MailboxStdinBufferStore, surfaceId: UUID,
+                                       previous: JournalOwner?, snapshot: JournalSnapshot?) -> Bool {
+        guard let snapshot, !snapshot.isHistorical, snapshot.phase == .idle, previous != snapshot.owner,
+              let queuedAt = ClaudeQueuedPrompt.queuedAt(snapshot) else { return false }
+        state.buffer.noteTurnEndedWithQueuedPrompt(surfaceId: surfaceId, queuedAt: queuedAt,
+            endedAt: Date(timeIntervalSince1970: Double(snapshot.sinceMs) / 1000))
+        return true
+    }
+
     /// Codex can publish `turn_aborted` and the following `task_started` as
     /// separate events. Hold a doorbell through that brief idle transition.
     static func journalInterruptionSettling(_ snapshot: JournalSnapshot?, now: Date) -> Bool {

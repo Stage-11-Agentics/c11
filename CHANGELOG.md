@@ -8,6 +8,8 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ### Fixed
 
+- **An agent that compacts while idle no longer looks busy, and its mail arrives.** Claude Code now compacts an idle session before its prompt cache expires. If a second Claude had run in the same panel during the agent's last turn, that compaction made c11 show the agent as working until someone typed to it, and its mail waited just as long. c11 now remembers that the turn had ended. (C11-796)
+- **A Claude that an agent's own `claude -p` starts no longer takes over the agent's panel.** c11 already kept a `claude -p` run by an agent apart from that agent; one started a level further down, or through Codex, Grok, OpenCode, Pi or omp, became the panel's session, so the panel showed the wrong agent's state. It starts with the agent's next launch or resume. (C11-796)
 - **A sign-in code arriving in Messages or Mail no longer interrupts a terminal.** macOS 26 offers such a code in a small popup at the text cursor of any app, and in c11 it appeared over the terminal and held the keyboard until it was dismissed. c11 now tells macOS not to offer codes. This covers the whole app, so a sign-in page in a c11 browser panel may not offer them either; type or paste the code there.
 
 ## [2.0.9] - 2026-12-26

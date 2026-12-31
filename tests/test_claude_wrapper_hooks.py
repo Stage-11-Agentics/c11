@@ -454,6 +454,11 @@ def test_a_run_started_under_an_agent_names_that_agent(failures: list[str]) -> N
     env = agent_env(["-p", "hello"], False, {})
     expect(env.get("parent") == "" and env.get("interactive") == "",
            f"a print run in a plain shell names no agent: {env}", failures)
+    # C11-796: the first run under a seat bypasses c11's hooks, but a claude it starts does not.
+    reentry = {"C11_AGENT_INTERACTIVE_PID": "4100", "C11_CLAUDE_WRAPPER_REENTRY": "1"}
+    env = agent_env(["-p", "hello"], False, reentry)
+    expect(env.get("parent") == "4100" and env.get("interactive") == "",
+           f"a run that bypasses the hooks must still name the agent above it: {env}", failures)
     env = agent_env(["-p", "hello"], False, {"C11_AGENT_INTERACTIVE_PID": "not-a-pid"})
     expect(env.get("parent") == "", f"a marker that is not a PID names no agent: {env}", failures)
 

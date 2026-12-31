@@ -49,9 +49,12 @@
 # C11_AGENT_INTERACTIVE_PID is the positive interactive-agent marker (set
 # below only for a launch that reads its terminal). Clear any inherited value
 # first so no early exec passes a parent's marker on. An inherited value names
-# the agent this launch was started under (C11_AGENT_PARENT_PID below).
-c11_parent_agent_pid="${C11_AGENT_INTERACTIVE_PID:-${C11_AGENT_PARENT_PID:-}}"
-unset C11_AGENT_INTERACTIVE_PID C11_AGENT_PARENT_PID
+# the agent this launch was started under: it becomes C11_AGENT_PARENT_PID, on
+# every path out of this script but an interactive launch (below). A run that
+# bypasses c11's hooks keeps it too: a claude that run starts comes through the
+# whole wrapper again, and would report itself as the panel's conversation (C11-796).
+[[ -z "${C11_AGENT_INTERACTIVE_PID:-}" ]] || export C11_AGENT_PARENT_PID="$C11_AGENT_INTERACTIVE_PID"
+unset C11_AGENT_INTERACTIVE_PID
 
 # Keep c11 membership available to both the early reentry and normal paths.
 # A terminal an older build opened carries the retired names (hidden fallbacks).
@@ -262,16 +265,16 @@ for arg in "$@"; do
 done
 # C11H-134: through the relay this PID would name a process on the wrong
 # machine, so a relayed launch carries none (the relay drops it as well).
+c11_started_by_agent="${C11_AGENT_PARENT_PID:+1}"
 if [[ "$claude_interactive" == "1" && "$C11_RELAY_MODE" == "0" ]]; then
     export C11_AGENT_INTERACTIVE_PID=$$
-elif [[ "$claude_interactive" == "0" && "$c11_parent_agent_pid" =~ ^[0-9]+$ ]]; then
-    # C11-586: a run an agent started from its own tools (`claude -p` under
-    # another agent's seat). Its hooks say so, so its session is not reported
-    # as the conversation of the panel that agent runs in.
-    export C11_AGENT_PARENT_PID="$c11_parent_agent_pid"
 fi
-c11_started_by_agent="${c11_parent_agent_pid:+1}"
-unset c11_parent_agent_pid
+# C11-586: a run an agent started from its own tools (`claude -p` under
+# another agent's seat) keeps C11_AGENT_PARENT_PID. Its hooks say so, so its
+# session is not reported as the conversation of the panel that agent runs in.
+if [[ "$claude_interactive" == "1" || ! "${C11_AGENT_PARENT_PID:-}" =~ ^[0-9]+$ ]]; then
+    unset C11_AGENT_PARENT_PID
+fi
 
 # Declare agent identity via `c11 set-agent` (source=declare). Runs in the
 # background so startup latency is unaffected. Precedence at the store level

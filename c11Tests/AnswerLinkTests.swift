@@ -201,9 +201,8 @@ final class AnswerLinkTests: XCTestCase {
     // MARK: The ask he saw
 
     private func flag(_ reason: String?, at seconds: TimeInterval = 1_798_779_653.1236, kind: PanelFlagKind? = nil) -> PanelAttentionSnapshot {
-        PanelAttentionSnapshot(workspaceId: UUID(), surfaceId: id, flagReason: reason,
-                               flagRaisedAt: reason == nil ? nil : Date(timeIntervalSince1970: seconds),
-                               flagKind: kind, suppressed: false)
+        PanelAttentionSnapshot(workspaceId: UUID(), surfaceId: id, flagReason: reason, flagKind: kind,
+                               flagRaisedAt: reason == nil ? nil : Date(timeIntervalSince1970: seconds), suppressed: false)
     }
 
     func testARaisedTimeMatchesOnlyItsOwnFlag() {

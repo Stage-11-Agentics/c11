@@ -311,7 +311,7 @@ selected workspace, so it is gated on native operator input:
   and a matching native mouse-up (within 2 points) or Return recorded by the
   web view within one second. A recent input alone never grants navigation.
   Known fail-closed gap: the listener's pattern
-  (`PanelLinkActivation.swift:550`) matches `c11://` but not the `c11h://`
+  (`PanelLinkActivation.swift:560`) matches `c11://` but not the `c11h://`
   alias, so a `c11h://` anchor in a web view never activates and its
   navigation is cancelled like any other panel link.
 - Browser origins are limited to main-frame `file://` pages, HTTP(S) on
@@ -734,7 +734,7 @@ Sources/Panels/BrowserPanel.swift                      (browser substrate; websi
 Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
 Sources/Panels/BrowserPanel.swift:1784-1798            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
-Sources/PanelLinkActivation.swift:550                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
+Sources/PanelLinkActivation.swift:560                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
 Sources/PanelLinkActivation.swift                      (C11-735: PanelLinkOriginSettings, allowsListed, PanelLinkWebClick verdict)
 Sources/AnswerLink.swift                               (answer links: parser, press verdict, downloaded-file check, repeat guard, receipt)
 Sources/SocketHandlers/FeedHandlers.swift              (answerFromLink and feed.answer: one guarded submission)
@@ -2199,7 +2199,7 @@ Sources/Panels/MarkdownWebRenderer.swift:612           (no local base URL)
 Sources/Panels/MarkdownWebRenderer.swift:97-99         (no Services in its menu)
 Sources/Panels/MarkdownWebRenderer.swift:1097-1100     (no panel links, no force-click preview)
 Sources/Panels/BrowserPanel.swift:3351-3354            (no panel links in a linked machine's browser viewer)
-Sources/PanelLinkActivation.swift:504-505              (admits: a refusing viewer admits no origin)
+Sources/PanelLinkActivation.swift:512-513              (admits: a refusing viewer admits no origin)
 Sources/Panels/MarkdownPanel.swift:221                 (a linked machine's markdown navigates nowhere)
 Sources/Panels/MarkdownPanel.swift:649                 (a show address is never a local path)
 Sources/Panels/CmuxWebView.swift:1035                  (no force-click preview in a fenced viewer)

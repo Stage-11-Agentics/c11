@@ -6,8 +6,14 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ## [Unreleased]
 
+### Added
+
+- **One press on a page's button answers the agent that asked.** A page on your Mac, open in a c11 browser panel, can carry answer buttons: links such as `c11://answer/<panel>?text=Yes`. Click one, or press Return on it, and c11 types that line into the agent's empty prompt, sends it and lowers its flag, without leaving the page. A notice says what was sent, or why nothing was and whether pressing again is safe. It refuses a prompt with unsent text, an open dialog, a closed panel and a question that has since changed. Only your own click counts, and only on a local file or a localhost page: no script, frame, website or downloaded file can answer for you. `c11 capabilities --json` lists it as `links.answer`. (C11-798)
+
 ### Fixed
 
+- **`c11 raise-flag` no longer refuses a reason that ends in a space.** It trims spaces and line breaks around the reason and raises the flag; an empty reason is still refused. `launch-agent --flag` does the same. (C11-799)
+- **`c11 feed answer` refuses every control character.** It already refused the common ones, escape included; it now refuses the 8-bit ones too. (C11-798)
 - **An agent that compacts while idle no longer looks busy, and its mail arrives.** Claude Code now compacts an idle session before its prompt cache expires. If a second Claude had run in the same panel during the agent's last turn, that compaction made c11 show the agent as working until someone typed to it, and its mail waited just as long. c11 now remembers that the turn had ended. (C11-796)
 - **A Claude that an agent's own `claude -p` starts no longer takes over the agent's panel.** c11 already kept a `claude -p` run by an agent apart from that agent; one started a level further down, or through Codex, Grok, OpenCode, Pi or omp, became the panel's session, so the panel showed the wrong agent's state. It starts with the agent's next launch or resume. (C11-796)
 - **A sign-in code arriving in Messages or Mail no longer interrupts a terminal.** macOS 26 offers such a code in a small popup at the text cursor of any app, and in c11 it appeared over the terminal and held the keyboard until it was dismissed. c11 now tells macOS not to offer codes. This covers the whole app, so a sign-in page in a c11 browser panel may not offer them either; type or paste the code there.

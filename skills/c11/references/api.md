@@ -1766,7 +1766,7 @@ no blocking ask, or a `turn_end` row. A blocking question, plan, or permission
 remains ineligible even when that panel is flagged. Before pasting, it uses the
 C11-267 complete prompt-region inspection and accepts only `empty` or `suggestion`;
 `draft`, `dialog`, `unknown`, and `unavailable` return `input_guard_refused`.
-The text is limited to 16 KiB of UTF-8 and must be prose (control bytes are refused).
+The text is limited to 16 KiB of UTF-8 and must be prose (any control character is refused as `not_prose`).
 c11 1.0 accepts single-line answers only. Any newline returns the machine-readable
 `multiline_unsupported` refusal before target lookup or paste, with `delivered: false`,
 `submitted: false`, `retry: "safe"`, and `nothing_was_sent: true`. The message directs

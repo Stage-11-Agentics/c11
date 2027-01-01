@@ -361,16 +361,6 @@ struct FeedDisplayNote: Equatable {
 /// time alone cannot tell the new question from the old one. Anything else a
 /// flag comes to say to the operator (choices, say) belongs in the digest too.
 enum FeedAskID {
-    /// The question a panel asks now, read from the live flag and journal and
-    /// never from the projection, which can be a moment behind.
-    static func current(attention: PanelAttentionSnapshot, turnEndedAtMs: Int64?) -> String? {
-        if let reason = attention.flagReason {
-            let raisedAt = attention.flagRaisedAt.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
-            return flag(panelID: attention.surfaceId, raisedAtMs: raisedAt, kindID: attention.flagKind?.id, reason: reason)
-        }
-        return turnEndedAtMs.map { turn(panelID: attention.surfaceId, endedAtMs: $0) }
-    }
-
     static func flag(panelID: UUID, raisedAtMs: Int64?, kindID: String?, reason: String) -> String {
         digest(["flag", panelID.uuidString, raisedAtMs.map(String.init) ?? "", kindID ?? "", reason])
     }

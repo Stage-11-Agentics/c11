@@ -87,11 +87,11 @@ def page(script):
     return call('browser.eval', panel_id=SOURCE, workspace_id=A, script=script)['value']
 
 
-def navigate(url, ready=True):
+def navigate(url, ready=True, settle=.8):
     call('browser.navigate', workspace_id=A, panel_id=SOURCE, url=url, allow_insecure_http=True)
     if ready:
         wait_for(lambda: page('document.readyState') == 'complete', 'page load ' + url, 20)
-        time.sleep(.3)
+        time.sleep(settle)
 
 
 def point(selector):
@@ -101,7 +101,7 @@ def point(selector):
     return left + width - w - 1 + x, top + height - h - 1 + y
 
 
-def click(selector='#answer', count=1):
+def click(selector='#answer', count=1, at=None):
     class Point(ctypes.Structure):
         _fields_ = [('x', ctypes.c_double), ('y', ctypes.c_double)]
     cg = ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
@@ -109,7 +109,7 @@ def click(selector='#answer', count=1):
     cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
     cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     cg.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
-    at = Point(*point(selector))
+    at = Point(*(at or point(selector)))
     for state in range(1, count + 1):
         for kind in (1, 2):  # left down, left up
             event = cg.CGEventCreateMouseEvent(None, kind, at, 0)
@@ -141,15 +141,15 @@ def raise_flag(reason='Merge it?'):
     call('flag.raise', workspace_id=B, panel_id=SEAT, caller_panel_id=SEAT, reason=reason)
     row = wait_for(lambda: (feed_row() or {}).get('flag') and feed_row(), 'flag row')
     time.sleep(.3)
-    return row['flag']['raised_at_ms']
+    return dict(ask=row['ask_id'], raised=row['flag']['raised_at_ms'])
 
 
 def notice():
     return json.loads(subprocess.check_output(['osascript', '-l', 'JavaScript', '-e', NOTICE, str(PID)], text=True, timeout=20))
 
 
-def link(text='Yes, merge it', raised=None, panel=None):
-    href = f'c11://answer/{panel or SEAT}?text={quote(text, safe="")}' + (f'&raised={raised}' if raised else '')
+def link(text='Yes, merge it', bound=None, panel=None):
+    href = f'c11://answer/{panel or SEAT}?text={quote(text, safe="")}' + ''.join(f'&{k}={v}' for k, v in (bound or {}).items())
     page(f'document.querySelector("#answer").href={json.dumps(href)}')
     return href
 
@@ -204,29 +204,29 @@ wait_for(lambda: page('document.readyState') == 'complete', 'page load')
 time.sleep(.5)
 
 # The press that answers, and every press around it that must not send twice.
-raised = raise_flag()
-link(raised=raised)
+asked = raise_flag()
+link(bound=asked)
 expect('click answers', click, 'answer_sent', typed='Yes, merge it', flag_up=False)
 expect('press again at once', click, 'answer_repeat_ignored', flag_up=False)
 time.sleep(3.2)
 expect('press again later', click, 'answer_notWaiting', flag_up=False)
-raised = raise_flag('Second question?')
-link('double', raised)
+asked = raise_flag('Second question?')
+link('double', asked)
 expect('double-click sends once', lambda: click(count=2), 'answer_sent', typed='double', flag_up=False)
 time.sleep(3.2)
-raised = raise_flag('Return?')
-link('by Return', raised)
+asked = raise_flag('Return?')
+link('by Return', asked)
 page('document.querySelector("#answer").focus()')
 expect('Return on the focused link', lambda: osa('key code 36'), 'answer_sent', typed='by Return', flag_up=False)
 time.sleep(3.2)
 
 # Everything below runs against a flag that stays up.
-raised = raise_flag('Still waiting?')
-link(raised=raised)
+asked = raise_flag('Still waiting?')
+link(bound=asked)
 expect('page script click', lambda: page('document.querySelector("#answer").click()'), 'untrusted_event', flag_up=True)
 expect('socket browser click', lambda: call('browser.click', workspace_id=A, panel_id=SOURCE, selector='#answer'),
        'untrusted_event', flag_up=True)
-href = link(raised=raised)
+href = link(bound=asked)
 expect('script location change', lambda: page(f'location.href={json.dumps(href)}'), 'navigation_cancelled', flag_up=True)
 expect('script location right after a real click', lambda: (click('#blank'), page(f'location.href={json.dumps(href)}')),
        'navigation_cancelled', flag_up=True)
@@ -236,15 +236,21 @@ page('document.querySelector("#answer").target="_blank"')
 expect('target blank', click, 'unsupported_activation', flag_up=True)
 page('document.querySelector("#answer").removeAttribute("target")')
 
-link('one\ntwo', raised)
+link('one\ntwo', asked)
 expect('multiline text', click, 'invalid_answer_text', flag_up=True)
-link('\x1b[31mred', raised)
+link('\x1b[31mred', asked)
 expect('escape sequence', click, 'invalid_answer_text', flag_up=True)
-link('x' * 501, raised)
+link('x' * 501, asked)
 expect('over 500 characters', click, 'invalid_answer_tooLong', flag_up=True)
-link(raised=raised - 60_000)
+link(bound=dict(raised=asked['raised'] - 60_000))
 expect('stale raised', click, 'answer_changed', flag_up=True)
-link(raised=raised)
+link()
+expect('no question named while a flag is up', click, 'answer_changed', flag_up=True)
+old, asked = asked, raise_flag('Reworded: delete it?')
+assert old['raised'] == asked['raised'] and old['ask'] != asked['ask'], (old, asked)
+link(bound=old)
+expect('question reworded in place', click, 'answer_changed', flag_up=True)
+href = link(bound=asked)
 call('panel.send_text', workspace_id=A, panel_id=SEAT, text='half a thou')
 time.sleep(.6)
 expect('half-typed draft', click, 'answer_draft', flag_up=True)
@@ -305,6 +311,11 @@ assert denied.returncode != 0 and 'operator_activation_required' in denied.stder
 print('PASS the CLI refuses to open an answer link', flush=True)
 
 navigate(base + '/')
+at = point('#answer')
+page('setTimeout(() => location.reload(), 300)')
+time.sleep(.55)
+expect('page that only just appeared', lambda: click(at=at), 'page_just_appeared', flag_up=True)
+time.sleep(1)
 expect('localhost page answers', click, 'answer_sent', typed='Yes, merge it', flag_up=False)
 server.shutdown()
 

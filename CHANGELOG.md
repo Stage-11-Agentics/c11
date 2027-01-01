@@ -8,7 +8,7 @@ Note: historical entries below pre-date the `c11mux` → `c11` rename and refere
 
 ### Added
 
-- **One press on a page's button answers the agent that asked.** A page on your Mac, open in a c11 browser panel, can carry answer buttons: links such as `c11://answer/<panel>?text=Yes`. Click one, or press Return on it, and c11 types that line into the agent's empty prompt, sends it and lowers its flag, without leaving the page. A notice says what was sent, or why nothing was and whether pressing again is safe. It refuses a prompt with unsent text, an open dialog, a closed panel and a question that has since changed. Only your own click counts, and only on a local file or a localhost page: no script, frame, website or downloaded file can answer for you. `c11 capabilities --json` lists it as `links.answer`. (C11-798)
+- **One press on a page's button answers the agent that asked.** A page on your Mac, open in a c11 browser panel, can carry answer buttons: links such as `c11://answer/<panel>?text=Yes`. Click one, or press Return on it, and c11 types that line into the agent's empty prompt, sends it and lowers its flag, without leaving the page. A notice says what was sent, or why nothing was and whether pressing again is safe. It refuses a prompt with unsent text, an open dialog, a closed panel and a question that has since been answered, replaced or reworded. Only your own click counts, and only on a local file or a localhost page: no script, frame, website or downloaded file can answer for you. `c11 capabilities --json` lists it as `links.answer`, and each `c11 feed list --json` row names its question in `ask_id` for the link to carry. (C11-798)
 
 ### Fixed
 

@@ -1810,7 +1810,8 @@ gap, or `log.dropped` prints `{"continuity":"unavailable"}` and a fresh snapshot
 JSON rows use `workspace_id`, `panel_id`, `kind` (`question`, `plan`, `permission`,
 `turn_end`, or null for a flag-only row), `state` (`open` for a blocking ask,
 otherwise null), `source`, `source_rank`, `opened_at_ms`, `request_id`,
-`confirmation`, `blocking`, and `flag` when one is set. `prompt` and `options`
+`confirmation`, `blocking`, `ask_id` (names this flag in these words, or this finished turn, for an
+answer link, [links.md](links.md); null on other rows), and `flag` when one is set. `prompt` and `options`
 appear only in this process's live list/watch JSON. They are not written to the
 journal, the event log, or `ask.opened` / `ask.closed`. After restart,
 `prompt` is null and `prompt_available` is false. Null means unknown. An empty

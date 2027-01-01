@@ -8,8 +8,8 @@ private struct FeedAnswerPrepared {
     let identity: FeedAnswerIdentity
     let projectedRow: FeedAnswerProjectionRow
     let operatorInputAt: Date?
-    /// C11-798: the flag an answer link was drawn for; nil accepts any.
-    let expectedRaisedAtMs: Int64?
+    /// C11-798: the question an answer link was drawn for; nil takes any.
+    let expectation: FeedAnswerExpectation?
 }
 
 /// The feed methods name their panel by `panel_id`. C11-337: `tab_id` and
@@ -161,8 +161,7 @@ extension TerminalController {
         if Self.trimmingTrailingNewlines(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v2FeedAnswerOpen(workspaceID: workspaceID, panelID: panelID)
         }
-        return submitFeedAnswer(workspaceID: workspaceID, panelID: panelID, text: text, actor: actor,
-                                expectedRaisedAtMs: nil)
+        return submitFeedAnswer(workspaceID: workspaceID, panelID: panelID, text: text, actor: actor, expectation: nil)
     }
 
     /// C11-798: the operator's press on an answer link. `AnswerLinkDelivery`
@@ -176,13 +175,12 @@ extension TerminalController {
                                    data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe"))
         }
         return submitFeedAnswer(workspaceID: workspaceID, panelID: link.panelID, text: link.text, actor: .operator,
-                                expectedRaisedAtMs: link.raisedAtMs)
+                                expectation: link.expectation)
     }
 
     private nonisolated func feedAnswerTextRefusal(_ text: String) -> V2CallResult? {
-        switch FeedAnswerTextPolicy.refusalCode(for: text) {
-        case nil: break
-        case "multiline_unsupported"?:
+        let refusalCode = FeedAnswerTextPolicy.refusalCode(for: text)
+        if refusalCode == "multiline_unsupported" {
             var data = feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
             data["nothing_was_sent"] = true
             data["guidance"] = "c11 feed open"
@@ -194,11 +192,6 @@ extension TerminalController {
                 ),
                 data: data
             )
-        case let code?:
-            return feedAnswerError(
-                code: code,
-                data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
-            )
         }
         guard text.utf8.count <= 16 * 1024 else {
             return feedAnswerError(
@@ -206,13 +199,15 @@ extension TerminalController {
                 data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
             )
         }
-        return nil
+        return refusalCode.map {
+            feedAnswerError(code: $0, data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe"))
+        }
     }
 
     /// The one guarded submission behind `feed.answer` and an answer link.
     /// Worker-only: each step waits for main.
     private nonisolated func submitFeedAnswer(
-        workspaceID: UUID, panelID: UUID, text: String, actor: PanelAttentionActor, expectedRaisedAtMs: Int64?
+        workspaceID: UUID, panelID: UUID, text: String, actor: PanelAttentionActor, expectation: FeedAnswerExpectation?
     ) -> V2CallResult {
         let body = Self.trimmingTrailingNewlines(text)
         guard FeedAnswerInFlight.begin(panelID: panelID) else {
@@ -229,8 +224,7 @@ extension TerminalController {
         )
         Task { @MainActor in
             defer { phaseASema.signal() }
-            preparation = prepareFeedAnswer(workspaceID: workspaceID, panelID: panelID,
-                                            expectedRaisedAtMs: expectedRaisedAtMs)
+            preparation = prepareFeedAnswer(workspaceID: workspaceID, panelID: panelID, expectation: expectation)
         }
         phaseASema.wait()
         let prepared: FeedAnswerPrepared
@@ -342,7 +336,7 @@ extension TerminalController {
     private func prepareFeedAnswer(
         workspaceID: UUID,
         panelID: UUID,
-        expectedRaisedAtMs: Int64?
+        expectation: FeedAnswerExpectation?
     ) -> FeedAnswerPreparation {
         switch resolveSurfaceSendTargets(params: [
             "workspace_id": workspaceID.uuidString,
@@ -379,9 +373,9 @@ extension TerminalController {
             let owner = JournalCoordinator.shared.exactOwner(panelID: panelID)
             let snapshot = JournalCoordinator.shared.snapshot(panelID: panelID)
             let attention = PanelMetadataStore.shared.attentionSnapshot(workspaceId: workspaceID, surfaceId: panelID)
-            guard FeedAnswerEligibility.isExpectedFlag(expectedRaisedAtMs, flagRaisedAt: attention.flagRaisedAt) else {
+            guard expectation?.accepts(attention: attention, turnEndedAtMs: snapshot?.sinceMs) != false else {
                 return .error(feedAnswerError(
-                    code: attention.isFlagged ? "flag_changed" : "ineligible",
+                    code: attention.isFlagged ? "ask_changed" : "ineligible",
                     data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
                 ))
             }
@@ -422,7 +416,7 @@ extension TerminalController {
                 identity: identity,
                 projectedRow: projectedRow,
                 operatorInputAt: terminalSurface.lastOperatorInputAt,
-                expectedRaisedAtMs: expectedRaisedAtMs
+                expectation: expectation
             ))
         }
     }
@@ -647,8 +641,10 @@ extension TerminalController {
             workspaceId: identity.workspaceID,
             surfaceId: identity.panelID
         )
-        return FeedAnswerEligibility.isExpectedFlag(prepared.expectedRaisedAtMs, flagRaisedAt: attention.flagRaisedAt)
-            && FeedAnswerEligibility.stillEligible(
+        guard prepared.expectation?.accepts(attention: attention, turnEndedAtMs: snapshot?.sinceMs) != false else {
+            return false
+        }
+        return FeedAnswerEligibility.stillEligible(
             identity,
             targetWorkspaceID: JournalCoordinator.shared.target(panelID: identity.panelID),
             owner: owner,

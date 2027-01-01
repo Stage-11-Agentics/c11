@@ -62,20 +62,23 @@ A page the operator keeps on this Mac can answer a waiting agent in one press. C
 `links.answer` version 1 in `c11 capabilities --json` first, and draw no button without it.
 
 ```html
-<a href="c11://answer/01234567-89AB-CDEF-0123-456789ABCDEF?text=Yes%2C%20merge%20it&raised=1798779653123">Yes, merge it</a>
+<a href="c11://answer/01234567-89AB-CDEF-0123-456789ABCDEF?text=Yes%2C%20merge%20it&ask=5f0c1d2e3a4b5c6d">Yes, merge it</a>
 ```
 
 - The path is the panel's full UUID. `text` is one line of at most 500 characters, encoded with
   `encodeURIComponent` (not `URLSearchParams`: a raw `+` is refused). Any other parameter is refused.
-- `raised` is the flag's `raised_at_ms` from `c11 feed list --json`. Always send it for a flag: the press
-  is then refused once that question is gone or replaced. Leave it out only to answer a finished turn.
+- `ask` is the row's `ask_id` from `c11 feed list --json` (`--scope all` adds finished turns). Always send it:
+  the press is then refused once that question is answered, replaced or reworded, or that turn is no longer
+  the latest. `raised`, the flag's `raised_at_ms`, is accepted alone or beside it, but does not notice a flag
+  reworded in place. A link with neither never answers a flag.
 - It sends what `c11 feed answer --by operator` would: a flag or a finished turn, into an empty or
   suggestion prompt, then lowers the flag. A draft, a dialog, a blocking question or a closed panel is refused.
-- Only the operator's plain click, or Return on the focused link, works, and only in the top document of a
+- Only the operator's single plain click, or Return on the focused link, works, and only in the top document of a
   `file://` or localhost page in a c11 browser panel. A downloaded (quarantined) file, a listed https
   origin, a frame, a script, markdown, a terminal and the CLI are all refused.
 - A notice on the page says what was sent and to whom, or why nothing was and whether pressing again is
-  safe. A second press within three seconds does nothing. The selected workspace never changes.
+  safe. After an answer was typed, a second press for that panel within three seconds does nothing. A press in
+  the first half second of a page is refused, so update buttons in place rather than reload. The selected workspace never changes.
 - Label the button with the text it sends. To offer choices, draw one link for each.
 
 ## Where links work

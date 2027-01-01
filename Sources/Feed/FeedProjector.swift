@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Pure feed projection. No I/O, no app types. Compiled into the app and the CLI.
@@ -355,6 +356,23 @@ struct FeedDisplayNote: Equatable {
     var options: [String]?
 }
 
+/// C11-798: one flag as raised and worded, or one finished turn. A flag keeps
+/// its raise time when its reason or kind is edited, so the time alone cannot
+/// tell the new question from the old one.
+enum FeedAskID {
+    static func flag(panelID: UUID, raisedAtMs: Int64?, kindID: String?, reason: String) -> String {
+        digest(["flag", panelID.uuidString, raisedAtMs.map(String.init) ?? "", kindID ?? "", reason])
+    }
+
+    static func turn(panelID: UUID, endedAtMs: Int64) -> String {
+        digest(["turn", panelID.uuidString, String(endedAtMs)])
+    }
+
+    private static func digest(_ parts: [String]) -> String {
+        SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 struct FeedRow: Equatable {
     var workspaceID: UUID
     var panelID: UUID
@@ -372,6 +390,14 @@ struct FeedRow: Equatable {
     var flag: FeedFlagFact?
     var usageLimit: JournalUsageLimitKind? = nil
 
+    /// Names the question this row asks, for an answer link's `ask`.
+    var askID: String? {
+        if let flag {
+            return FeedAskID.flag(panelID: panelID, raisedAtMs: flag.raisedAtMs, kindID: flag.kind?.id, reason: flag.reason)
+        }
+        return kind == .turnEnd ? openedAtMs.map { FeedAskID.turn(panelID: panelID, endedAtMs: $0) } : nil
+    }
+
     func jsonObject() -> [String: Any] {
         var object: [String: Any] = [
             "workspace_id": workspaceID.uuidString,
@@ -388,6 +414,7 @@ struct FeedRow: Equatable {
             "confirmation": confirmation ?? NSNull(),
             "blocking": blocking ?? NSNull(),
             "usage_limit": usageLimit?.rawValue ?? NSNull(),
+            "ask_id": askID ?? NSNull(),
         ]
         if let flag {
             object["flag"] = [

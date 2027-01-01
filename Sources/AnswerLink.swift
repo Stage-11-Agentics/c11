@@ -1,7 +1,7 @@
 import Foundation
 
-/// C11-798: `c11://answer/<panel-uuid>?text=<one percent-encoded line>` with an
-/// optional `&raised=<raised_at_ms>`. One press on such a link, on a local page
+/// C11-798: `c11://answer/<panel-uuid>?text=<one percent-encoded line>` with
+/// `&ask=<ask_id>`, `&raised=<raised_at_ms>` or both. One press on such a link, on a local page
 /// in a browser panel, types the text into that panel through the same guarded
 /// path as `c11 feed answer`. `PanelLinkTarget` refuses the spelling, so every
 /// other route a c11 link can take (a terminal, markdown, mail, the address bar,
@@ -9,7 +9,7 @@ import Foundation
 struct AnswerLink: Equatable {
     enum Failure: Error, Equatable {
         case malformed
-        /// Empty, more than one line, or holding a control character.
+        /// Empty, more than one line, or holding a control or invisible character.
         case text
         case tooLong
     }
@@ -22,7 +22,7 @@ struct AnswerLink: Equatable {
 
     let panelID: UUID
     let text: String
-    let raisedAtMs: Int64?
+    let expectation: FeedAnswerExpectation
 
     /// Whether `href` is meant as an answer link, well formed or not.
     static func claims(_ href: String) -> Bool {
@@ -32,7 +32,7 @@ struct AnswerLink: Equatable {
     }
 
     /// Reads the wire spelling, never a normalized URL: one UUID path, `text`
-    /// once, `raised` at most once, nothing else. A raw `+` is refused, because
+    /// once, `ask` and `raised` at most once each, nothing else. A raw `+` is refused, because
     /// form encoding means a space by it and percent encoding a plus.
     static func parse(_ href: String) -> Result<AnswerLink, Failure> {
         guard href.utf8.count <= maximumHrefBytes else { return .failure(.tooLong) }
@@ -46,7 +46,7 @@ struct AnswerLink: Equatable {
             return .failure(.malformed)
         }
         var text: String?
-        var raisedAtMs: Int64?
+        var expectation = FeedAnswerExpectation()
         for pair in href[href.index(after: mark)...].split(separator: "&", omittingEmptySubsequences: false) {
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2 else { return .failure(.malformed) }
@@ -57,18 +57,31 @@ struct AnswerLink: Equatable {
                 }
                 text = decoded
             case "raised":
-                guard raisedAtMs == nil, parts[1].allSatisfy(\.isNumber),
+                guard expectation.raisedAtMs == nil, parts[1].allSatisfy(\.isNumber),
                       let value = Int64(parts[1]), value > 0 else { return .failure(.malformed) }
-                raisedAtMs = value
+                expectation.raisedAtMs = value
+            case "ask":
+                guard expectation.askID == nil, parts[1].count == 16, parts[1].allSatisfy(\.isHexDigit) else {
+                    return .failure(.malformed)
+                }
+                expectation.askID = parts[1].lowercased()
             default:
                 return .failure(.malformed)
             }
         }
         guard let text else { return .failure(.malformed) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              FeedAnswerTextPolicy.refusalCode(for: text) == nil else { return .failure(.text) }
+              FeedAnswerTextPolicy.refusalCode(for: text) == nil,
+              !text.unicodeScalars.contains(where: isInvisible) else { return .failure(.text) }
         guard text.unicodeScalars.count <= maximumTextScalars else { return .failure(.tooLong) }
-        return .success(AnswerLink(panelID: panelID, text: text, raisedAtMs: raisedAtMs))
+        return .success(AnswerLink(panelID: panelID, text: text, expectation: expectation))
+    }
+
+    /// A character the receipt could not show, or that reorders what it shows.
+    /// Joiners and emoji presentation belong to ordinary language.
+    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        if [0x200C, 0x200D, 0xFE0E, 0xFE0F].contains(scalar.value) { return false }
+        return scalar.properties.generalCategory == .format || scalar.properties.isDefaultIgnorableCodePoint
     }
 
     /// Whether macOS marked this page's file as downloaded from elsewhere
@@ -81,6 +94,23 @@ struct AnswerLink: Equatable {
     }
 }
 
+/// What the listener adds for an answer link, from its own content world.
+struct AnswerLinkPress {
+    /// A keydown whose focus was the link itself, not something inside it.
+    var isKeydownOnLink: Bool
+    /// Milliseconds since this document appeared, or came back from history.
+    var pageAgeMs: Double?
+
+    init(isKeydownOnLink: Bool, pageAgeMs: Double?) {
+        self.isKeydownOnLink = isKeydownOnLink
+        self.pageAgeMs = pageAgeMs
+    }
+
+    init(_ body: [String: Any]) {
+        self.init(isKeydownOnLink: body["keydownOnLink"] as? Bool == true, pageAgeMs: body["pageAge"] as? Double)
+    }
+}
+
 extension PanelLinkWebClick {
     /// What a press on an answer link is judged on: the native input policy a
     /// panel link gets, then stricter rules, because this press types.
@@ -89,15 +119,21 @@ extension PanelLinkWebClick {
     /// - The page is a local file or a localhost page, and the web view shows
     ///   that same page. The operator's listed https origins, the markdown
     ///   renderer and a linked machine's viewer open panels but never answer.
-    func answerVerdict(isMarkdownRenderer: Bool, refusesPanelLinks: Bool, isKeydown: Bool) -> Verdict {
+    /// - One single click, on a page that has been up for a double-click's
+    ///   length. Otherwise a website could ask for a double-click, swap in a
+    ///   local page on the first click and have the second land on its button.
+    func answerVerdict(isMarkdownRenderer: Bool, refusesPanelLinks: Bool, press: AnswerLinkPress,
+                       settleInterval: TimeInterval) -> Verdict {
         if let reason = policy.refusalReason(kind: kind, intent: intent, point: point, now: now) {
             return .refused(reason)
         }
         guard let kind else { return .refused("invalid_activation_kind") }
-        guard (kind == .keyboard) == isKeydown else { return .refused("return_not_on_link") }
+        guard (kind == .keyboard) == press.isKeydownOnLink else { return .refused("return_not_on_link") }
         guard !isMarkdownRenderer, !refusesPanelLinks,
               PanelLinkOriginPolicy.allows(scheme: originScheme, host: originHost, isMainFrame: policy.isMainFrame),
               showsItsOwnOrigin else { return .originRefused(kind) }
+        guard let age = press.pageAgeMs, age >= settleInterval * 1000 else { return .refused("page_just_appeared") }
+        guard kind == .keyboard || intent?.clickCount == 1 else { return .refused("multiple_click") }
         return .admitted(kind)
     }
 
@@ -127,6 +163,11 @@ struct AnswerLinkRepeatGuard {
         return sending.insert(panelID).inserted
     }
 
+    /// Whether the last press for this panel still has its receipt to show.
+    func isSettling(_ panelID: UUID, now: TimeInterval) -> Bool {
+        sending.contains(panelID) || typedAt[panelID].map { now - $0 < Self.cooldown } == true
+    }
+
     mutating func finish(_ panelID: UUID, typed: Bool, now: TimeInterval) {
         sending.remove(panelID)
         if typed { typedAt[panelID] = now }
@@ -148,7 +189,7 @@ enum AnswerLinkReceipt: Equatable {
         case "unavailable": self = .closed
         case "not_ready": self = .notReady
         case "ineligible": self = .notWaiting
-        case "flag_changed": self = .changed
+        case "ask_changed": self = .changed
         case "submit_pending": self = .busy
         case "input_guard_refused":
             switch fields["reason"] as? String {
@@ -191,7 +232,7 @@ enum AnswerLinkReceipt: Equatable {
 }
 
 enum AnswerLinkNotice {
-    case malformed, text, tooLong, localOnly, downloaded, activation
+    case malformed, text, tooLong, localOnly, downloaded, pageJustAppeared, activation
 
     init(_ failure: AnswerLink.Failure) {
         switch failure {
@@ -213,8 +254,10 @@ enum AnswerLinkNotice {
             return String(localized: "answerLink.notice.localOnly", defaultValue: "Not sent: answer links work only on local files and localhost pages.")
         case .downloaded:
             return String(localized: "answerLink.notice.downloaded", defaultValue: "Not sent: this page is a downloaded file, and answer links do not work on those. Nothing was typed.")
+        case .pageJustAppeared:
+            return String(localized: "answerLink.notice.pageJustAppeared", defaultValue: "Not sent: this page had only just appeared. Nothing was typed, so pressing again is safe.")
         case .activation:
-            return String(localized: "answerLink.notice.activation", defaultValue: "Not sent: press an answer link with a plain click, or with Return while it is focused.")
+            return String(localized: "answerLink.notice.activation", defaultValue: "Not sent: press an answer link with one plain click, or with Return while it is focused.")
         }
     }
 }
@@ -226,6 +269,10 @@ enum AnswerLinkNotice {
 enum AnswerLinkDelivery {
     private static var repeats = AnswerLinkRepeatGuard()
 
+    static func isSettling(_ panelID: UUID) -> Bool {
+        repeats.isSettling(panelID, now: ProcessInfo.processInfo.systemUptime)
+    }
+
     /// `notice` shows a line in the source panel (`true` keeps it until
     /// clicked); `log` records the result.
     static func press(_ link: AnswerLink, notice: @escaping @MainActor (String, Bool) -> Void,
@@ -234,7 +281,8 @@ enum AnswerLinkDelivery {
             log("repeat_ignored")
             return
         }
-        let answer = PanelLinkFormat.sanitizedTitle(link.text)
+        // The whole text: the parser admits nothing a receipt could not show.
+        let answer = link.text
         guard let workspace = AppDelegate.shared?.workspaceContainingPanel(panelId: link.panelID)?.workspace else {
             repeats.finish(link.panelID, typed: false, now: ProcessInfo.processInfo.systemUptime)
             notice(AnswerLinkReceipt.closed.text(seat: "", answer: answer), false)

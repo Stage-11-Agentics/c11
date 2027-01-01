@@ -74,15 +74,6 @@ enum FeedAnswerEligibility {
         )
     }
 
-    /// C11-798: whether the flag up now is the one the caller saw. Within a
-    /// millisecond, because `raised_at` and `raised_at_ms` round differently.
-    /// No expectation matches anything; a lowered flag matches no expectation.
-    static func isExpectedFlag(_ expectedRaisedAtMs: Int64?, flagRaisedAt: Date?) -> Bool {
-        guard let expectedRaisedAtMs else { return true }
-        guard let flagRaisedAt else { return false }
-        return abs(flagRaisedAt.timeIntervalSince1970 * 1000 - Double(expectedRaisedAtMs)) <= 1
-    }
-
     /// Rechecks the exact row before the delayed Return. A replaced flag epoch
     /// remains an eligible target, but it cannot be lowered by this reply.
     static func stillEligible(
@@ -108,6 +99,34 @@ enum FeedAnswerEligibility {
         case .turnEnd:
             return FeedProjector.isTurnEnd(snapshot)
         }
+    }
+}
+
+/// C11-798: the question an answer link was drawn for, checked before the paste
+/// and again before the Return. `feed.answer` carries none and takes any.
+struct FeedAnswerExpectation: Equatable {
+    /// A feed row's `ask_id`: this flag in these words, or this finished turn.
+    var askID: String?
+    /// The flag's raise time, which an edit to its reason keeps.
+    var raisedAtMs: Int64?
+
+    /// Read from the live flag and journal, never from the projection, which
+    /// can be a moment behind. With neither field, only a finished turn fits:
+    /// a flag raised since is another question.
+    func accepts(attention: PanelAttentionSnapshot, turnEndedAtMs: Int64?) -> Bool {
+        guard askID != nil || raisedAtMs != nil else { return !attention.isFlagged }
+        if let raisedAtMs {
+            // `raised_at` and `raised_at_ms` round differently, by a millisecond.
+            guard attention.isFlagged, let raisedAt = attention.flagRaisedAt,
+                  abs(raisedAt.timeIntervalSince1970 * 1000 - Double(raisedAtMs)) <= 1 else { return false }
+        }
+        guard let askID else { return true }
+        if let reason = attention.flagReason {
+            let raisedAt = attention.flagRaisedAt.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
+            return askID == FeedAskID.flag(panelID: attention.surfaceId, raisedAtMs: raisedAt,
+                                           kindID: attention.flagKind?.id, reason: reason)
+        }
+        return turnEndedAtMs.map { askID == FeedAskID.turn(panelID: attention.surfaceId, endedAtMs: $0) } ?? false
     }
 }
 

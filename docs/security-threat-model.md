@@ -411,7 +411,7 @@ selected workspace, so it is gated on native operator input:
 - A panel or workspace link grants navigation only. It answers no asks,
   lowers no flags, and grants no page-to-agent message, structure read or
   socket capability. An answer link (next) is the one link that types.
-  Following one counts as the operator opening the destination: that
+  Following a panel or workspace link counts as the operator opening the destination: that
   panel's flag notification is dismissed, and a window on another display
   comes to the operator.
   `c11 link` formats links from live inventory and has no activation power.
@@ -419,17 +419,21 @@ selected workspace, so it is gated on native operator input:
   rendering; activation still goes through the gate above.
 
 Answer links (C11-798). `c11://answer/<panel-uuid>?text=<one percent-encoded
-line>`, with an optional `&raised=<raised_at_ms>`, types that line into that
-panel and submits it, as the operator. It is the one path by which a page puts
+line>`, with `&ask=<ask_id>`, `&raised=<raised_at_ms>` or both, types that line
+into that panel and submits it, as the operator. It is the one path by which a page puts
 words in front of an agent, so it is narrower than a panel link:
 
 - **Only the operator's own press.** It arrives through the same isolated
   listener and passes the same native-input policy as a panel link (trusted
   event, main frame, key and visible window, same document, no modifier or
   foreign `target`, a matching native mouse-up or Return within one second, no
-  socket command in flight). In addition, Return counts only as a keydown on
-  the link itself: a Return pressed elsewhere, whose focus the page then moved
-  onto the link, reaches WebKit as a click and is refused.
+  socket command in flight). In addition, Return counts only as a keydown
+  while the link itself has focus: one pressed elsewhere, whose focus the page
+  then moved onto the link, reaches WebKit as a click and is refused. And a
+  mouse press is a single click on a page that has been up for at least a
+  double-click's length (0.5 s or more; a page that comes back from history
+  starts again), so a website cannot ask for a double-click, swap in a local
+  page on the first click and have the second land on its button.
 - **Only the operator's local page.** The main frame must be a `file://` page or
   HTTP(S) on `localhost`, `127.0.0.1` or `::1`, and the page the web view shows
   must have that same origin, so an inherited origin (`about:blank`, `blob:`)
@@ -448,13 +452,21 @@ words in front of an agent, so it is narrower than a panel link:
   target, the row, the operator's typing and the composer, then Return. Text is
   one line of at most 500 characters. Any control character (C0, DEL, C1) is
   refused, in `feed answer` too, so a prompt never receives an escape sequence.
-  Empty text is refused; in `feed answer` it opens the panel instead. `raised`
-  is compared with the flag that is up before the paste and again before the
-  Return. The press never changes the selected workspace.
+  So are invisible and reordering characters, in a link only, because the
+  receipt could not show them. Empty text is refused; in `feed answer` it opens
+  the panel instead. The press never changes the selected workspace.
+- **Only the question it was drawn for.** `ask` is a feed row's `ask_id`, a
+  digest of the panel and the flag's raise time, kind and reason, or of the
+  panel and the finished turn's time. It is compared with the live flag and
+  journal before the paste and again before the Return. `raised` compares the
+  raise time alone, which an edit to a flag's reason keeps, so a link that
+  carries only `raised` can answer a question reworded in place. A link with
+  neither never answers a flag, but answers whichever turn finished last.
 - **One press sends once.** While an answer is going to a panel, and for three
   seconds after one was typed, a further press for that panel does nothing.
-- **A receipt and a log line.** A notice in the source panel quotes the text
-  that was sent, or says why nothing was and whether pressing again is safe.
+  After a refusal that typed nothing, a press works at once.
+- **A receipt and a log line.** A notice in the source panel quotes the whole
+  text that was sent, or says why nothing was and whether pressing again is safe.
   The `panel_link` log line names the panel and the result, never the text;
   `flag.lowered` records the answer and `by: operator`, as for `feed answer`.
 

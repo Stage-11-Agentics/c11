@@ -80858,43 +80858,43 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not sent: press an answer link with a plain click, or with Return while it is focused."
+            "value" : "Not sent: press an answer link with one plain click, or with Return while it is focused."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未送信: 回答リンクは、通常のクリックか、フォーカスがある状態で Return キーを押して操作してください。"
+            "value" : "未送信: 回答リンクは、通常の1回のクリックか、フォーカスがある状態で Return キーを押して操作してください。"
           }
         },
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не надіслано: натискайте посилання з відповіддю звичайним клацанням або клавішею Return, коли воно у фокусі."
+            "value" : "Не надіслано: натискайте посилання з відповіддю одним звичайним клацанням або клавішею Return, коли воно у фокусі."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "전송 안 됨: 답변 링크는 일반 클릭으로 누르거나, 포커스된 상태에서 Return 키를 누르세요."
+            "value" : "전송 안 됨: 답변 링크는 일반 클릭 한 번으로 누르거나, 포커스된 상태에서 Return 키를 누르세요."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未发送：请直接点击回答链接，或在其获得焦点时按 Return 键。"
+            "value" : "未发送：请直接单击一次回答链接，或在其获得焦点时按 Return 键。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未傳送：請直接點按回答連結，或在其取得焦點時按 Return 鍵。"
+            "value" : "未傳送：請直接點按一下回答連結，或在其取得焦點時按 Return 鍵。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не отправлено: нажимайте ссылку с ответом обычным щелчком или клавишей Return, когда она в фокусе."
+            "value" : "Не отправлено: нажимайте ссылку с ответом одним обычным щелчком или клавишей Return, когда она в фокусе."
           }
         }
       }
@@ -81036,6 +81036,53 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не отправлено: эта ссылка с ответом недействительна. Ничего не введено."
+          }
+        }
+      }
+    },
+    "answerLink.notice.pageJustAppeared" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: this page had only just appeared. Nothing was typed, so pressing again is safe."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: このページは表示された直後でした。何も入力されていないため、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: ця сторінка щойно з’явилася. Нічого не введено, тож натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 이 페이지가 방금 나타난 상태였습니다. 아무것도 입력되지 않았으므로 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：此页面刚刚出现。未输入任何内容，可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：此頁面才剛出現。未輸入任何內容，可以安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: эта страница только что появилась. Ничего не введено, поэтому нажать ещё раз безопасно."
           }
         }
       }

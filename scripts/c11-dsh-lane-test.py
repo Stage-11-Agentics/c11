@@ -301,6 +301,19 @@ class Lane(Base):
         self.assertEqual(self.tart("clone") + self.rows(), [])
         self.assert_no_guest_left()
 
+    def test_a_commit_from_before_the_window_gets_no_guest(self):
+        given = lane.load_host_lane
+
+        def older(worktree):
+            ht = given(worktree)
+            del ht.host_hour
+            return ht
+        self.patch(lane, "load_host_lane", older)
+        self.assertEqual(self.run_lane(), 1)
+        self.assertEqual(self.events()[-1]["event"], "prepare-failed")
+        self.assertIn("before the guests' nightly window", self.events()[-1]["error"])
+        self.assertEqual(self.tart("clone") + self.rows(), [])
+
     def test_under_40_gib_with_the_guest_up_defers_and_takes_it_down(self):
         for free, copied in (([200.0, 200.0, 50.0, 39.0], False), ([200.0, 200.0, 50.0, 40.0, 39.0], True)):
             self.calls.write_text("")

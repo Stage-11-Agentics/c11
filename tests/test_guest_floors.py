@@ -89,6 +89,17 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.check("nonsense")[0], 2)
         self.assertEqual(self.run_cli("check", "--tart", "/no/such/tart")[0], 2)
 
+    def test_given_numbers_never_stand_in_beside_the_real_tart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tart = Path(temp) / "tart"
+            tart.write_text("#!/bin/sh\n")
+            tart.chmod(0o755)
+            for args in (["--tart", str(tart)], []):
+                done = subprocess.run([sys.executable, str(SCRIPTS / "guest_floors.py"), "check", "--state", "500,12", *args],
+                                      env={**os.environ, "PATH": temp + ":" + os.environ["PATH"]}, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn("only for a stand-in tart", done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

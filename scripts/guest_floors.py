@@ -68,7 +68,10 @@ def up_guests(tart: str) -> list:
 def check(args) -> int:
     if args.ignore is not None and not args.ignore.strip():
         raise ValueError("the override needs a reason")
-    up = up_guests(args.tart or shutil.which("tart") or "/opt/homebrew/bin/tart")
+    real = shutil.which("tart") or "/opt/homebrew/bin/tart"
+    if args.state and os.path.realpath(args.tart or real) == os.path.realpath(real):
+        raise ValueError("--state is only for a stand-in tart")
+    up = up_guests(args.tart or real)
     if args.lanes_yield:
         up = [vm for vm in up if not vm.startswith(LANE_PREFIX)]
     if args.state:

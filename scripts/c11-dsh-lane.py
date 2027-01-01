@@ -327,6 +327,9 @@ def run_once(root: Path, state: Path, ref: str, force: bool, dry_run: bool) -> i
         event("prepare-failed", error=str(error))
         return 1
     ht = load_host_lane(worktree)  # the tested commit's own copy
+    if not hasattr(ht, "host_hour"):  # it would start a guest in the nightly window
+        event("prepare-failed", error=f"{tip[:10]} is from before the guests' nightly window: test a newer commit")
+        return 1
 
     def on_signal(signum, _frame):
         raise ht.Abort(signum)

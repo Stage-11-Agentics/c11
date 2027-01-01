@@ -400,7 +400,8 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let webView, message.webView === webView,
               let body = message.body as? [String: Any],
-              let href = body["href"] as? String, href.utf8.count <= 16 * 1024 else { return }
+              let href = body["href"] as? String,
+              href.utf8.count <= AnswerLink.maximumHrefBytes || AnswerLink.claims(href) else { return }
         let origin = message.frameInfo.securityOrigin
         let source = "\(origin.protocol)://\(origin.host):\(origin.port)"
         let policy = PanelLinkActivationPolicy(
@@ -423,6 +424,10 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
             policy: policy, kind: kind, intent: intent, point: point,
             now: ProcessInfo.processInfo.systemUptime, frame: message.frameInfo, pageURL: webView.url
         )
+        if AnswerLink.claims(href) {
+            answer(href, click: click, isKeydown: body["keydown"] as? Bool == true, origin: source)
+            return
+        }
         let activation: String
         switch click.verdict(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
                              listedOrigins: isMarkdownRenderer ? [] : PanelLinkOriginSettings.listedOrigins()) {
@@ -445,6 +450,35 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         let opened = AppDelegate.shared?.openPanelLink(target) == true
         if !opened { showNotice(.unavailable) }
         Self.log(target: href, origin: source, activation: activation, result: opened ? "opened" : "unavailable")
+    }
+
+    /// C11-798: a press on a `c11://answer/…` link. The answer's text stays out of the log.
+    private func answer(_ href: String, click: PanelLinkWebClick, isKeydown: Bool, origin: String) {
+        guard CapabilityFeatures.current.supports(.answerLinks) else { return }
+        func log(_ activation: String, _ result: String) {
+            Self.log(target: href, origin: origin, activation: activation, result: result)
+        }
+        switch click.answerVerdict(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
+                                   isKeydown: isKeydown) {
+        case .refused(let reason):
+            if click.policy.trusted { showText(AnswerLinkNotice.activation.message, sticky: false) }
+            log("refused", reason)
+        case .originRefused(let kind):
+            showText(AnswerLinkNotice.localOnly.message, sticky: false)
+            log("native_\(kind.rawValue)", "origin_refused")
+        case .admitted(let kind):
+            let activation = "native_\(kind.rawValue)"
+            switch AnswerLink.parse(href) {
+            case .failure(let failure):
+                showText(AnswerLinkNotice(failure).message, sticky: false)
+                log(activation, "invalid_answer_\(failure)")
+            case .success(let link):
+                let target = href
+                AnswerLinkDelivery.press(link, notice: { [weak self] in self?.showText($0, sticky: $1) }, log: {
+                    Self.log(target: target, origin: origin, activation: activation, result: "answer_\($0)")
+                })
+            }
+        }
     }
 
     /// Whether the page now in this web view may open a panel link: the
@@ -483,7 +517,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
     static func log(target: String, origin: String, activation: String, result: String) {
         // JSON string encoding keeps hostile URLs on one structured log line.
         let data = try? JSONSerialization.data(withJSONObject: [
-            "target": String(target.prefix(1024)), "origin": origin,
+            "target": loggedTarget(target), "origin": origin,
             "activation": activation, "result": result
         ], options: [.sortedKeys])
         let line = data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -491,6 +525,13 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         #if DEBUG
         dlog("panel_link \(line)")
         #endif
+    }
+
+    /// C11-798: an answer link's query is what the operator said, so a log
+    /// names only its panel, whichever route refused it.
+    nonisolated static func loggedTarget(_ target: String) -> String {
+        let kept = AnswerLink.claims(target) ? target.prefix { $0 != "?" } : target[...]
+        return String(kept.prefix(1024))
     }
 
     private static let script = #"""
@@ -508,7 +549,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         // never a page-world property or an assertion supplied by page code.
         const target = (anchor.getAttribute('target') || '').toLowerCase();
         window.webkit.messageHandlers.c11PanelLink.postMessage({
-          href, trusted: event.isTrusted, kind: keyboard || event.detail === 0 ? 'keyboard' : 'pointer',
+          href, trusted: event.isTrusted, keydown: keyboard, kind: keyboard || event.detail === 0 ? 'keyboard' : 'pointer',
           x: event.clientX, y: event.clientY,
           supported: (keyboard || event.button === 0) && !event.metaKey && !event.ctrlKey &&
             !event.altKey && !event.shiftKey && (!target || target === '_self')

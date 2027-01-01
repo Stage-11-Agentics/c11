@@ -619,6 +619,7 @@
 		C11507A001B2C3D4E5F60718 /* LoopbackHTTPListener.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11507B001B2C3D4E5F60718 /* LoopbackHTTPListener.swift */; };
 		C11507C001B2C3D4E5F60718 /* BrowserSearchSuggestionSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11507D001B2C3D4E5F60718 /* BrowserSearchSuggestionSessionTests.swift */; };
 		C11515A001B2C3D4E5F60718 /* PanelLinkActivation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11515B001B2C3D4E5F60718 /* PanelLinkActivation.swift */; };
+		C11798A001B2C3D4E5F60718 /* AnswerLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11798B001B2C3D4E5F60718 /* AnswerLink.swift */; };
 		C11515C001B2C3D4E5F60718 /* PanelLinkPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11515D001B2C3D4E5F60718 /* PanelLinkPolicyTests.swift */; };
 		C1151800A1B2C3D4E5F60702 /* SessionFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1151800A1B2C3D4E5F60701 /* SessionFinder.swift */; };
 		C1151800A1B2C3D4E5F60703 /* SessionFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1151800A1B2C3D4E5F60701 /* SessionFinder.swift */; };
@@ -630,6 +631,7 @@
 		C11525A001B2C3D4E5F60719 /* PanelLinkFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11525F001B2C3D4E5F60718 /* PanelLinkFormat.swift */; };
 		C11525A002B2C3D4E5F60718 /* CMUXCLI+Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11525F002B2C3D4E5F60718 /* CMUXCLI+Link.swift */; };
 		C11525A003B2C3D4E5F60718 /* PanelLinkFormatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11525F003B2C3D4E5F60718 /* PanelLinkFormatTests.swift */; };
+		C11798A002B2C3D4E5F60718 /* AnswerLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11798B002B2C3D4E5F60718 /* AnswerLinkTests.swift */; };
 		C11537000000000000000002 /* IdentifyWithoutActiveManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11537000000000000000001 /* IdentifyWithoutActiveManagerTests.swift */; };
 		C11545000000000000000002 /* DeferredTerminationReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11545000000000000000001 /* DeferredTerminationReply.swift */; };
 		C11545000000000000000102 /* DeferredTerminationReplyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11545000000000000000101 /* DeferredTerminationReplyTests.swift */; };
@@ -1620,6 +1622,7 @@
 		C11507B001B2C3D4E5F60718 /* LoopbackHTTPListener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopbackHTTPListener.swift; sourceTree = "<group>"; };
 		C11507D001B2C3D4E5F60718 /* BrowserSearchSuggestionSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSearchSuggestionSessionTests.swift; sourceTree = "<group>"; };
 		C11515B001B2C3D4E5F60718 /* PanelLinkActivation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelLinkActivation.swift; sourceTree = "<group>"; };
+		C11798B001B2C3D4E5F60718 /* AnswerLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerLink.swift; sourceTree = "<group>"; };
 		C11515D001B2C3D4E5F60718 /* PanelLinkPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelLinkPolicyTests.swift; sourceTree = "<group>"; };
 		C1151800A1B2C3D4E5F60701 /* SessionFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionFinder.swift; sourceTree = "<group>"; };
 		C1151800A1B2C3D4E5F60704 /* SessionFinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionFinderTests.swift; sourceTree = "<group>"; };
@@ -1629,6 +1632,7 @@
 		C11525F001B2C3D4E5F60718 /* PanelLinkFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelLinkFormat.swift; sourceTree = "<group>"; };
 		C11525F002B2C3D4E5F60718 /* CMUXCLI+Link.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+Link.swift"; sourceTree = "<group>"; };
 		C11525F003B2C3D4E5F60718 /* PanelLinkFormatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelLinkFormatTests.swift; sourceTree = "<group>"; };
+		C11798B002B2C3D4E5F60718 /* AnswerLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerLinkTests.swift; sourceTree = "<group>"; };
 		C11537000000000000000001 /* IdentifyWithoutActiveManagerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = IdentifyWithoutActiveManagerTests.swift; sourceTree = "<group>"; };
 		C11545000000000000000001 /* DeferredTerminationReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeferredTerminationReply.swift; sourceTree = "<group>"; };
 		C11545000000000000000101 /* DeferredTerminationReplyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeferredTerminationReplyTests.swift; sourceTree = "<group>"; };
@@ -2412,6 +2416,7 @@
 				A5008370 /* BrowserSearchOverlay.swift */,
 				A5008372 /* BrowserFindJavaScript.swift */,
 				C11515B001B2C3D4E5F60718 /* PanelLinkActivation.swift */,
+				C11798B001B2C3D4E5F60718 /* AnswerLink.swift */,
 				A5001410 /* Panel.swift */,
 				A5001411 /* TerminalPanel.swift */,
 				A5001412 /* BrowserPanel.swift */,
@@ -2833,6 +2838,7 @@
 				A5008380 /* BrowserFindJavaScriptTests.swift */,
 				C11515D001B2C3D4E5F60718 /* PanelLinkPolicyTests.swift */,
 				C11525F003B2C3D4E5F60718 /* PanelLinkFormatTests.swift */,
+				C11798B002B2C3D4E5F60718 /* AnswerLinkTests.swift */,
 				C11209B001B2C3D4E5F60718 /* BrowserAwaitPolicyTests.swift */,
 				C11222B001B2C3D4E5F60718 /* DownloadPathWatcherTests.swift */,
 				C11497D001B2C3D4E5F60718 /* BrowserContextMenuHitTestTests.swift */,
@@ -3430,6 +3436,7 @@
 				E6C1381837332D3B253A0C42 /* BrowserFindJavaScriptTests.swift in Sources */,
 				C11515C001B2C3D4E5F60718 /* PanelLinkPolicyTests.swift in Sources */,
 				C11525A003B2C3D4E5F60718 /* PanelLinkFormatTests.swift in Sources */,
+				C11798A002B2C3D4E5F60718 /* AnswerLinkTests.swift in Sources */,
 				C11209A001B2C3D4E5F60718 /* BrowserAwaitPolicyTests.swift in Sources */,
 				C11222A001B2C3D4E5F60718 /* DownloadPathWatcherTests.swift in Sources */,
 				60C99BCDF095711E213AAF1C /* BrowserImportMappingTests.swift in Sources */,
@@ -3916,6 +3923,7 @@
 				A5008371 /* BrowserSearchOverlay.swift in Sources */,
 				A5008373 /* BrowserFindJavaScript.swift in Sources */,
 				C11515A001B2C3D4E5F60718 /* PanelLinkActivation.swift in Sources */,
+				C11798A001B2C3D4E5F60718 /* AnswerLink.swift in Sources */,
 				A5001400 /* Panel.swift in Sources */,
 				A5001401 /* TerminalPanel.swift in Sources */,
 				A5001402 /* BrowserPanel.swift in Sources */,

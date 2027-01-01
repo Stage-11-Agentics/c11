@@ -1,0 +1,216 @@
+import XCTest
+
+#if canImport(c11_DEV)
+@testable import c11_DEV
+#elseif canImport(c11)
+@testable import c11
+#endif
+
+/// C11-798: who may answer a seat from a page, and what one press does.
+final class AnswerLinkTests: XCTestCase {
+    private let id = UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF")!
+
+    // MARK: The link
+
+    func testReadsOnePanelOneLineAndAnOptionalRaisedTime() throws {
+        XCTAssertEqual(try AnswerLink.parse("c11://answer/\(id)?text=Yes%2C%20merge%20it").get(),
+                       AnswerLink(panelID: id, text: "Yes, merge it", raisedAtMs: nil))
+        XCTAssertEqual(try AnswerLink.parse(" C11://Answer/\(id.uuidString.lowercased())?raised=1798779653123&text=1%2B1%20%26%20%C3%A9 ").get(),
+                       AnswerLink(panelID: id, text: "1+1 & é", raisedAtMs: 1_798_779_653_123))
+    }
+
+    func testRefusesEveryOtherSpelling() {
+        for tail in ["", "?", "?text", "?raised=5", "?text=a&text=b", "?text=a&raised=1&raised=2", "?text=a&by=operator",
+                     "?text=a&raised=", "?text=a&raised=-1", "?text=a&raised=1.5", "?text=a&raised=99999999999999999999",
+                     "?text=a#x", "?text=a+b", "?text=a b", "?text=é", "?text=%FF", "/extra?text=a", "?text=a&"] {
+            XCTAssertEqual(AnswerLink.parse("c11://answer/\(id)\(tail)"), .failure(.malformed), tail)
+        }
+        for href in ["c11://answer/panel:10?text=a", "c11://answer/?text=a", "c11://answer?text=a",
+                     "c11://user@answer/\(id)?text=a", "c11://answer:80/\(id)?text=a", "c11h://answer/\(id)?text=a", // c11-2.0:keep (hidden alias)
+                     "c11://panel/\(id)?text=a"] {
+            XCTAssertEqual(AnswerLink.parse(href), .failure(.malformed), href)
+        }
+    }
+
+    func testRefusesTextThatIsNotOneLineOfProse() {
+        for text in ["", "%20", "a%0Ab", "a%0D", "a%0A", "a%E2%80%A8b", "a%C2%85b", "%1B%5B31m", "a%09b", "a%00", "a%C2%9Bb", "a%7F"] {
+            XCTAssertEqual(AnswerLink.parse("c11://answer/\(id)?text=\(text)"), .failure(.text), text)
+        }
+        let long = "c11://answer/\(id)?text=" + String(repeating: "x", count: AnswerLink.maximumHrefBytes)
+        XCTAssertEqual(AnswerLink.parse(long), .failure(.tooLong))
+    }
+
+    /// Terminals, markdown, mail, the address bar, `open` and the socket all
+    /// resolve a c11 link through `PanelLinkTarget`, so none of them answers.
+    func testNoOtherRouteReadsAnAnswerLink() {
+        let href = "c11://answer/\(id)?text=yes"
+        XCTAssertNil(PanelLinkTarget(href))
+        XCTAssertNil(PanelLinkTarget("c11://answer/\(id)"))
+        XCTAssertTrue(browserCancelsPanelLinkNavigation(URL(string: href)))
+        XCTAssertFalse(browserShouldOpenURLExternally(URL(string: href)!))
+        XCTAssertTrue(AnswerLink.claims(href))
+        XCTAssertTrue(AnswerLink.claims("\n C11://ANSWER"))
+        XCTAssertFalse(AnswerLink.claims("c11://answers/\(id)"))
+        XCTAssertFalse(AnswerLink.claims("c11://panel/\(id)"))
+    }
+
+    func testTheLogNamesThePanelAndNeverTheAnswer() {
+        XCTAssertEqual(PanelLinkActivation.loggedTarget("c11://answer/\(id)?text=secret"), "c11://answer/\(id)")
+        XCTAssertEqual(PanelLinkActivation.loggedTarget("c11://panel/\(id)?run=x"), "c11://panel/\(id)?run=x")
+    }
+
+    // MARK: The press
+
+    private func press(_ scheme: String = "file", _ host: String = "", port: Int = 0, page: String? = "file:///tmp/page.html",
+                       kind: PanelLinkNativeIntent.Kind = .pointer,
+                       change: (inout PanelLinkWebClick) -> Void = { _ in }) -> PanelLinkWebClick {
+        let point: CGPoint? = kind == .pointer ? CGPoint(x: 40, y: 12) : nil
+        var click = PanelLinkWebClick(
+            policy: PanelLinkActivationPolicy(trusted: true, supported: true, isMainFrame: true, isSocketCommand: false,
+                                              isKeyWindow: true, isVisible: true, sameDocument: true),
+            kind: kind, intent: PanelLinkNativeIntent(kind: kind, uptime: 10, point: point), point: point, now: 10.2,
+            originScheme: scheme, originHost: host, originPort: port, pageURL: page.flatMap(URL.init(string:)))
+        change(&click)
+        return click
+    }
+
+    private func verdict(_ click: PanelLinkWebClick, markdown: Bool = false, remoteViewer: Bool = false,
+                         keydown: Bool? = nil) -> PanelLinkWebClick.Verdict {
+        click.answerVerdict(isMarkdownRenderer: markdown, refusesPanelLinks: remoteViewer,
+                            isKeydown: keydown ?? (click.kind == .keyboard))
+    }
+
+    func testAPlainClickOrReturnOnALocalPageIsAdmitted() {
+        XCTAssertEqual(verdict(press()), .admitted(.pointer))
+        XCTAssertEqual(verdict(press(kind: .keyboard)), .admitted(.keyboard))
+        XCTAssertEqual(verdict(press("http", "localhost", port: 3000, page: "http://localhost:3000/a?b#c")), .admitted(.pointer))
+        XCTAssertEqual(verdict(press("http", "127.0.0.1", page: "http://127.0.0.1/")), .admitted(.pointer))
+        XCTAssertEqual(verdict(press("http", "::1", port: 8080, page: "http://[::1]:8080/")), .admitted(.pointer))
+    }
+
+    func testAnythingButTheOperatorsOwnInputIsRefused() {
+        XCTAssertEqual(verdict(press { $0.policy.trusted = false }), .refused("untrusted_event"))
+        XCTAssertEqual(verdict(press { $0.policy.isMainFrame = false }), .refused("subframe"))
+        XCTAssertEqual(verdict(press { $0.policy.isSocketCommand = true }), .refused("socket_command"))
+        XCTAssertEqual(verdict(press { $0.policy.isKeyWindow = false }), .refused("window_not_key"))
+        XCTAssertEqual(verdict(press { $0.policy.isVisible = false }), .refused("view_hidden"))
+        XCTAssertEqual(verdict(press { $0.policy.sameDocument = false }), .refused("document_changed"))
+        XCTAssertEqual(verdict(press { $0.policy.supported = false }), .refused("unsupported_activation"))
+        XCTAssertEqual(verdict(press { $0.intent = nil }), .refused("missing_native_input"))
+        XCTAssertEqual(verdict(press { $0.now = 11.5 }), .refused("input_expired"))
+        XCTAssertEqual(verdict(press { $0.point = CGPoint(x: 90, y: 12) }), .refused("input_point_mismatch"))
+    }
+
+    /// A Return pressed elsewhere whose focus a page moved onto the link
+    /// reaches WebKit as a click, not as a keydown on the link.
+    func testReturnCountsOnlyAsAKeydownOnTheLink() {
+        XCTAssertEqual(verdict(press(kind: .keyboard), keydown: false), .refused("return_not_on_link"))
+        XCTAssertEqual(verdict(press(), keydown: true), .refused("return_not_on_link"))
+    }
+
+    func testOnlyALocalPageShowingItselfMayAnswer() {
+        // The operator's listed origins open panel links; they never answer.
+        let listed = press("https", "mail.example.com", page: "https://mail.example.com/")
+        XCTAssertEqual(listed.verdict(isMarkdownRenderer: false, refusesPanelLinks: false,
+                                      listedOrigins: ["https://mail.example.com"]), .admitted(.pointer))
+        XCTAssertEqual(verdict(listed), .originRefused(.pointer))
+        XCTAssertEqual(verdict(press("http", "localhost.example.com", page: "http://localhost.example.com/")), .originRefused(.pointer))
+        XCTAssertEqual(verdict(press("c11-show", "x", page: "c11-show://x/")), .originRefused(.pointer))
+        // A local origin inherited by, or left over from, another page.
+        for page in ["about:blank", "blob:http://localhost:3000/1", "http://localhost:4000/", "https://localhost:3000/",
+                     "https://example.com/", "file:///tmp/a.html", nil] {
+            XCTAssertEqual(verdict(press("http", "localhost", port: 3000, page: page)), .originRefused(.pointer), page ?? "nil")
+        }
+        XCTAssertEqual(verdict(press(page: "https://example.com/")), .originRefused(.pointer))
+    }
+
+    func testMarkdownAndALinkedMachinesViewerNeverAnswer() {
+        XCTAssertEqual(verdict(press(), markdown: true), .originRefused(.pointer))
+        XCTAssertEqual(verdict(press(), remoteViewer: true), .originRefused(.pointer))
+    }
+
+    // MARK: One press sends once
+
+    func testASecondPressWaitsOutTheFirst() {
+        var repeats = AnswerLinkRepeatGuard()
+        let other = UUID()
+        XCTAssertTrue(repeats.begin(id, now: 10))
+        XCTAssertFalse(repeats.begin(id, now: 10.2), "a double-click's second click")
+        XCTAssertTrue(repeats.begin(other, now: 10.2), "another seat is its own press")
+        repeats.finish(id, typed: true, now: 11)
+        XCTAssertFalse(repeats.begin(id, now: 13.9))
+        XCTAssertTrue(repeats.begin(id, now: 14.1))
+        repeats.finish(id, typed: false, now: 14.2)
+        XCTAssertTrue(repeats.begin(id, now: 14.3), "a press that typed nothing can be repeated at once")
+    }
+
+    // MARK: The ask he saw
+
+    func testARaisedTimeMatchesOnlyItsOwnFlag() {
+        let raised = Date(timeIntervalSince1970: 1_798_779_653.1236)
+        XCTAssertTrue(FeedAnswerEligibility.isExpectedFlag(1_798_779_653_124, flagRaisedAt: raised))
+        XCTAssertTrue(FeedAnswerEligibility.isExpectedFlag(1_798_779_653_123, flagRaisedAt: raised), "a truncated time")
+        XCTAssertFalse(FeedAnswerEligibility.isExpectedFlag(1_798_779_653_126, flagRaisedAt: raised))
+        XCTAssertFalse(FeedAnswerEligibility.isExpectedFlag(1_798_779_600_000, flagRaisedAt: raised))
+        XCTAssertFalse(FeedAnswerEligibility.isExpectedFlag(1_798_779_653_124, flagRaisedAt: nil), "the flag is down")
+        XCTAssertTrue(FeedAnswerEligibility.isExpectedFlag(nil, flagRaisedAt: nil))
+    }
+
+    // MARK: The receipt
+
+    func testTheReceiptSaysWhetherAnythingWasTyped() {
+        func receipt(_ code: String, _ data: [String: Any] = ["retry": "safe"]) -> AnswerLinkReceipt {
+            AnswerLinkReceipt(.err(code: code, message: code, data: data))
+        }
+        XCTAssertEqual(AnswerLinkReceipt(.ok(["submitted": true])), .sent)
+        XCTAssertEqual(receipt("unavailable"), .closed)
+        XCTAssertEqual(receipt("not_ready", [:]), .notReady)
+        XCTAssertEqual(receipt("ineligible"), .notWaiting)
+        XCTAssertEqual(receipt("flag_changed"), .changed)
+        XCTAssertEqual(receipt("submit_pending"), .busy)
+        XCTAssertEqual(receipt("input_guard_refused", ["reason": "draft"]), .draft)
+        XCTAssertEqual(receipt("input_guard_refused", ["reason": "dialog"]), .dialog)
+        XCTAssertEqual(receipt("input_guard_refused", ["reason": "unavailable"]), .promptUnreadable)
+        XCTAssertEqual(receipt("hc_input_disconnected"), .failed)
+        for code in ["pasted_not_submitted", "submit_unconfirmed", "target_lost"] {
+            XCTAssertEqual(receipt(code, ["retry": "unsafe"]), .uncertain, code)
+        }
+        XCTAssertEqual(receipt("internal_error", [:]), .uncertain, "an unknown end is never called safe")
+        XCTAssertTrue(AnswerLinkReceipt.uncertain.typed)
+        XCTAssertFalse(AnswerLinkReceipt.draft.typed)
+    }
+
+    /// `feed.answer` reads empty text as "open the panel"; a press never does.
+    @MainActor
+    func testAnEmptyOrMultilineAnswerNeverReachesThePanel() {
+        let controller = TerminalController.makeForTesting()
+        for (text, expected) in [("", "empty_answer"), ("  ", "empty_answer"), ("a\nb", "multiline_unsupported"), ("\u{1B}x", "not_prose")] {
+            let result = controller.answerFromLink(AnswerLink(panelID: id, text: text, raisedAtMs: nil), workspaceID: UUID())
+            guard case .err(let code, _, _) = result else { return XCTFail(text) }
+            XCTAssertEqual(code, expected)
+        }
+    }
+
+    func testTheCapabilityIsAdvertised() {
+        let entry = CapabilityFeatures.current.payload.first { $0["id"] as? String == "links.answer" }
+        XCTAssertEqual(entry?["version"] as? Int, 1)
+    }
+}
+
+/// C11-799: a space around a flag's reason is trimmed, not refused.
+final class FlagReasonTrimTests: XCTestCase {
+    private func reason(_ raw: Any?) -> String? { try? PanelAttentionReason.validate(raw).get() }
+
+    func testASurroundingSpaceNoLongerCostsTheFlag() {
+        XCTAssertEqual(reason("Need a call "), "Need a call")
+        XCTAssertEqual(reason("\n Need a call\t\n"), "Need a call")
+        let longest = String(repeating: "x", count: PanelAttentionReason.maxLength)
+        XCTAssertEqual(reason(longest + "  "), longest)
+    }
+
+    func testAnEmptyOrMultilineReasonIsStillRefused() {
+        for raw: Any? in ["", " ", " \n\t ", "two\nlines", String(repeating: "x", count: PanelAttentionReason.maxLength + 1), 5, nil] {
+            XCTAssertNil(reason(raw), "\(String(describing: raw))")
+        }
+    }
+}

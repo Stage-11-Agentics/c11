@@ -4,9 +4,11 @@ enum PanelAttentionReason {
     static let maxLength = 256
 
     static func validate(_ raw: Any?) -> Result<String, PanelMetadataStore.WriteError> {
-        guard let reason = raw as? String else {
+        guard let raw = raw as? String else {
             return .failure(.reservedKeyInvalidType(MetadataKey.flag, "expected string"))
         }
+        // C11-799: a stray space around the reason never costs the flag.
+        let reason = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let error = PanelMetadataStore.validateReservedKey(MetadataKey.flag, reason) {
             return .failure(error)
         }

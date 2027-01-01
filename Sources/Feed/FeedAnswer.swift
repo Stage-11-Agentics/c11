@@ -74,6 +74,15 @@ enum FeedAnswerEligibility {
         )
     }
 
+    /// C11-798: whether the flag up now is the one the caller saw. Within a
+    /// millisecond, because `raised_at` and `raised_at_ms` round differently.
+    /// No expectation matches anything; a lowered flag matches no expectation.
+    static func isExpectedFlag(_ expectedRaisedAtMs: Int64?, flagRaisedAt: Date?) -> Bool {
+        guard let expectedRaisedAtMs else { return true }
+        guard let flagRaisedAt else { return false }
+        return abs(flagRaisedAt.timeIntervalSince1970 * 1000 - Double(expectedRaisedAtMs)) <= 1
+    }
+
     /// Rechecks the exact row before the delayed Return. A replaced flag epoch
     /// remains an eligible target, but it cannot be lowered by this reply.
     static func stillEligible(

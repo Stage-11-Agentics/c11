@@ -21,6 +21,8 @@ struct CapabilityFeatures {
         case markdownAgentCLI = "markdown.agent_cli"
         case panelLinks = "links.panel"
         case terminalLinks = "links.terminal"
+        // C11-798: `c11://answer/<uuid>?text=` on a local page.
+        case answerLinks = "links.answer"
         case fleet = "fleet"
         // c11 (C11H-197): window names, window themes, placement, displays.
         case windowName = "window.name"
@@ -63,6 +65,7 @@ struct CapabilityFeatures {
         Entry(id: .markdownAgentCLI, version: 1, enabled: true),
         Entry(id: .panelLinks, version: 1, enabled: true),
         Entry(id: .terminalLinks, version: 1, enabled: true),
+        Entry(id: .answerLinks, version: 1, enabled: true),
         // 2: `system.fleet` takes filters and `since` (C11H-320).
         // 3: rows carry `stalled`, `context` and `restore`; `stalled` filter (C11H-320 PR 3).
         Entry(id: .fleet, version: 3, enabled: true),

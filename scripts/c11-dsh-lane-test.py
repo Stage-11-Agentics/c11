@@ -121,7 +121,7 @@ class Lane(Base):
         saved = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
         os.environ.update({k: str(v) for k, v in given.items()})
-        self.tip, self.free, self.changed = TIP, [], ["Sources/X.swift"]
+        self.tip, self.free, self.hours, self.changed = TIP, [], [], ["Sources/X.swift"]
         real = lane.load_host_lane
         for name, value in (("load_host_lane", lambda worktree: self.stand_in(real(worktree))), ("GUEST_WAIT_S", 0.2),
                             ("REGISTRY", (self.t / "registry.json").as_uri())):
@@ -139,6 +139,7 @@ class Lane(Base):
         ht.link_ghosttykit = lambda _worktree: None
         ht.load_average = lambda: 1.0
         ht.free_gib = lambda _path: self.free.pop(0) if self.free else 200.0
+        ht.host_hour = lambda: self.hours.pop(0) if self.hours else 12
         ht.Guest.ssh_argv = lambda _self, command: [str(self.t / "ssh"), command]
         self.ht = ht
         return ht
@@ -281,11 +282,22 @@ class Lane(Base):
     def test_low_disk_defers_before_staging_and_again_at_the_clone(self):
         self.free = [49.0]
         self.assertEqual(self.run_lane(), 0)
-        self.assertEqual(self.events()[-1]["reason"], "only 49 GiB free")
+        self.assertEqual(self.events()[-1]["reason"], "49 GiB free, 50 needed to start a guest")
         self.assertFalse((self.t / "npm.log").exists())
         self.free = [200.0, 200.0, 49.0]  # at the start, at its turn, under the clone lock
         self.assertEqual(self.run_lane(), 0)
-        self.assertEqual((self.events()[-1]["reason"], self.events()[-1]["after"]), ("only 49 GiB free", "build"))
+        self.assertEqual((self.events()[-1]["reason"], self.events()[-1]["after"]), ("49 GiB free, 50 needed to start a guest", "build"))
+        self.assertEqual(self.tart("clone") + self.rows(), [])
+        self.assert_no_guest_left()
+
+    def test_the_nightly_window_defers_before_staging_and_again_at_the_clone(self):
+        for hours, cloned_after in (([2], None), ([1, 1, 2], "build")):  # at the start, at its turn, under the clone lock
+            self.hours = hours
+            self.assertEqual(self.run_lane(), 0)
+            last = self.events()[-1]
+            self.assertEqual((last["event"], last.get("after")), ("deferred", cloned_after))
+            self.assertIn("past 2 AM", last["reason"])
+            self.assertEqual((self.t / "npm.log").exists(), cloned_after is not None)
         self.assertEqual(self.tart("clone") + self.rows(), [])
         self.assert_no_guest_left()
 
@@ -311,7 +323,7 @@ class Lane(Base):
         (owned / f"{vm}.json").write_text(json.dumps({"vm": vm, "root": str(self.root), "pid": 2 ** 22 + 1, "lane": "gone"}))
         self.free = [49.0]
         self.assertEqual(self.run_lane(), 0)
-        self.assertEqual(self.events()[-1]["reason"], "only 49 GiB free")
+        self.assertEqual(self.events()[-1]["reason"], "49 GiB free, 50 needed to start a guest")
         self.assert_no_guest_left()
 
     def test_a_stop_while_staging_ends_npm_and_leaves_no_stage(self):

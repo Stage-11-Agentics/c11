@@ -70,6 +70,7 @@ class SandboxImageSelect(unittest.TestCase):
         app.mkdir(parents=True)
         (app / "Info.plist").write_text("<plist/>\n")
         self.app = t / "Probe.app"
+        self.host = "200,12"  # the stand-in host's free GiB and hour
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -85,10 +86,11 @@ class SandboxImageSelect(unittest.TestCase):
     def run_up(self, run_id, *extra, images=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("C11_", "CMUX_"))}
         env.update(HOME=str(self.home), C11_SANDBOX_HOST="local", C11_SANDBOX_TART_BIN=str(self.tart),
-                   FAKE_TART_STATE=str(self.state), FAKE_TART_CALLS=str(self.calls))
+                   FAKE_TART_STATE=str(self.state), FAKE_TART_CALLS=str(self.calls),
+                   C11_SANDBOX_TEST_STATE=self.host)
         if images:
             env.update(C11_SANDBOX_IMAGE=H_A, C11_SANDBOX_IMAGE_B=H_B)
-        return subprocess.run([str(SANDBOX_UP), run_id, str(self.app), *extra], env=env,
+        return subprocess.run([str(SANDBOX_UP), *([run_id, str(self.app)] if run_id else []), *extra], env=env,
                               capture_output=True, text=True, timeout=120)
 
     def clones(self):
@@ -130,6 +132,97 @@ class SandboxImageSelect(unittest.TestCase):
         self.record("t4a", "image", H_A)
         self.run_up("t4", "--allow-second")  # a c11-style run with no image vars
         self.assertEqual(self.clones(), [[C11_B, "c11-sb-t4"]])
+
+    # ---- the floors and the nightly window (scripts/guest_floors.py)
+
+    ONE, TWO = {C11_A: "stopped", C11_B: "stopped"}, {C11_A: "stopped", C11_B: "stopped", "c11-sb-other": "running"}
+
+    def test_no_guest_below_its_floor_or_in_the_window(self):
+        cases = [("49.9,12", self.ONE, "49 GiB free, 50 needed"), ("50,12", self.ONE, None), ("59,12", self.TWO, "59 GiB free, 60 needed"),
+                 ("60,12", self.TWO, None), ("200,1", self.ONE, None), ("200,2", self.ONE, "past 2 AM"), ("200,5", self.ONE, "past 5 AM"),
+                 ("200,6", self.ONE, None)]
+        for n, (self.host, vms, refused) in enumerate(cases):
+            with self.subTest(host=self.host):
+                self.vms(**vms)
+                self.calls.write_text("")
+                flags = ["--allow-second"] if vms is self.TWO else []
+                asked = self.run_up(None, "--check", *flags)
+                self.assertEqual((asked.returncode, len(asked.stdout.splitlines())), (1 if refused else 0, 1), asked.stderr)
+                self.assertEqual(self.clones(), [])
+                r = self.run_up(f"f{n}", *flags)
+                self.assertEqual(len(self.clones()), 0 if refused else 1)
+                if refused:
+                    self.assertIn(refused, asked.stdout)
+                    self.assertIn(refused, r.stderr)
+                    self.assertIn('--ignore-floors "<reason>"', r.stderr)
+                    self.assertFalse((self.root / "apps" / f"f{n}").exists(), "the app was uploaded first")
+
+    def test_the_check_touches_nothing(self):
+        self.vms(**self.ONE)
+        self.assertEqual(self.run_up(None, "--check").returncode, 0)
+        self.assertFalse(self.root.exists())
+        self.assertEqual(self.run_up("named", "--check").returncode, 0)  # a whole start command with --check asks too
+        self.assertFalse(self.root.exists())
+        self.assertEqual({c[0] for c in map(json.loads, self.calls.read_text().splitlines())}, {"list"})
+
+    def test_a_host_that_gives_no_answer_gets_no_guest(self):
+        self.vms(**self.ONE)
+        self.host = "nonsense"
+        self.assertEqual(self.run_up(None, "--check").returncode, 2)
+        r = self.run_up("g1", "--ignore-floors", "even so")
+        self.assertIn("so no guest starts", r.stderr)
+        self.assertEqual(self.clones(), [])
+
+    def test_the_override_needs_a_reason_and_leaves_it_in_the_runs_record(self):
+        self.vms(**self.ONE)
+        self.host = "41,3"
+        for bad in (["--ignore-floors"], ["--ignore-floors", ""], ["--ignore-floors", "  "], ["--ignore-floors="],
+                    ["--ignore-floors", "--allow-second"]):
+            r = self.run_up("h1", *bad)
+            self.assertIn("--ignore-floors needs a reason", r.stderr, bad)
+            self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.clones(), [])
+        why = "Atin's go: the cut can't wait $(x)"
+        r = self.run_up("h1", "--ignore-floors", why)
+        self.assertEqual(len(self.clones()), 1)
+        self.assertIn(f"allowed by --ignore-floors ({why}), over: it is past 3 AM", r.stderr)
+        self.assertIn("41 GiB free, 50 needed", r.stderr)
+        self.assertEqual(self.recorded("h1", "floors_ignored"), why)
+        self.host = "200,12"
+        self.vms(**self.ONE)
+        self.run_up("h1")  # the same run id again, within the rules
+        self.assertEqual(len(self.clones()), 2)
+        self.assertFalse((self.root / "runs/h1/floors_ignored").exists())
+
+    def test_the_floors_are_asked_again_under_the_clone_lock(self):
+        # The preflight sees room; by the clone another guest is up and the second floor is not met.
+        self.vms(**self.ONE)
+        self.host = "55,12"
+        self.tart.write_text(FAKE_TART.replace('if cmd == "list":', 'if cmd == "list":\n'
+                             '    if os.path.isdir(os.environ["HOME"] + "/.c11-sandbox/clone.lock"): vms["c11-sb-late"] = "running"'))
+        r = self.run_up("k1", "--allow-second")
+        self.assertIn("55 GiB free, 60 needed for a second guest", r.stderr)
+        self.assertEqual(self.clones(), [])
+
+    def test_the_stand_in_state_needs_a_stand_in_tart(self):
+        script = 'source "$1"; sandbox_host_floors | tail -n 1'
+        for tart, seen in (("", False), ("/x/tart", True)):
+            out = subprocess.run(["/bin/bash", "-c", script, "_", str(REPO / "scripts/sandbox-common.sh")], capture_output=True, text=True,
+                                 env={"PATH": os.environ["PATH"], "C11_SANDBOX_TART_BIN": tart, "C11_SANDBOX_TEST_STATE": "200,12"})
+            self.assertIn("guest_floor_check()", out.stdout)
+            self.assertEqual("--state" in out.stdout, seen)
+
+    def test_an_image_build_keeps_the_same_rules(self):
+        self.vms(**self.ONE)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("C11_", "CMUX_"))}
+        for self.host, flags, seen in (("200,4", [], "past 4 AM"), ("49,12", ["--min-free-gb", "1"], "49 GiB free, 50 needed"),
+                                       ("200,4", ["--ignore-floors", ""], "needs a reason")):
+            env.update(HOME=str(self.home), C11_SANDBOX_HOST="local", C11_SANDBOX_TART_BIN=str(self.tart), C11_IMAGE_A="c11-image-test",
+                       FAKE_TART_STATE=str(self.state), FAKE_TART_CALLS=str(self.calls), C11_SANDBOX_TEST_STATE=self.host)
+            r = subprocess.run([str(REPO / "scripts/c11-guest-image.sh"), "build", "a", *flags], env=env, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(seen, r.stderr)
+        self.assertEqual(self.clones(), [])
 
     def up(self, *args):
         """sandbox-up with exactly these arguments (run_up always names a local app)."""

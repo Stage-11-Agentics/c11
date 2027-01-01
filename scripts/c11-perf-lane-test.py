@@ -112,6 +112,8 @@ class PerfLaneTests(unittest.TestCase):
             metrics = {name: {"sample": 1} for name, _selector, _pattern in perf.BENCHMARKS}
 
             def run_slot_runner(argv, **kwargs):
+                self.assertEqual(argv[:3], ["/usr/bin/python3", str(perf.SLOT_RUNNER), "c11-perf-lane"],
+                                 "the slot runner may have lost its execute bit, so python3 runs it")
                 self.assertEqual(argv[argv.index("-jobs") + 1], "12")
                 self.assertEqual(kwargs["env"].get("TEST_RUNNER_C11_PERF_LANE"), "1",
                                  "the benchmarks read the flag inside the test runner")

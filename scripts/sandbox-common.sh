@@ -250,6 +250,27 @@ guest_ssh_run() {
 ZSH
 }
 
+# zsh for the Tart host: guest_floor_check asks this checkout's guest_floors.py (sent as text) whether
+# a guest may start there now. One line on stdout; 0 yes, 1 no, anything else could not tell.
+sandbox_host_floors() {
+  local file args=""
+  file="$(dirname "${BASH_SOURCE[0]}")/guest_floors.py"
+  [[ -s "$file" ]] || sandbox_die "missing $file"
+  # Test seam: a stand-in tart may come with a stand-in "<free GiB>,<hour>". Ignored without one.
+  if [[ -n "${C11_SANDBOX_TART_BIN:-}" ]]; then
+    args=" --tart $(printf '%q' "$C11_SANDBOX_TART_BIN")"
+    [[ -z "${C11_SANDBOX_TEST_STATE:-}" ]] || args+=" --state $(printf '%q' "$C11_SANDBOX_TEST_STATE")"
+  fi
+  printf 'floors_py=%q\n' "$(cat "$file")"
+  printf 'guest_floor_check() { /usr/bin/python3 -c "$floors_py" check%s "$@" </dev/null; }\n' "$args"
+}
+
+# The reason given with --ignore-floors, on one line, or a stop. A flag in its place is a forgotten reason.
+sandbox_floor_reason() {
+  [[ "$1" =~ [^[:space:]] && "$1" != -* ]] || sandbox_die '--ignore-floors needs a reason: --ignore-floors "<reason>"'
+  printf '%s\n' "${1//$'\n'/ }"
+}
+
 sandbox_on_host() {
   local host
   host="$(sandbox_host_name)" || exit 2

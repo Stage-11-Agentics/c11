@@ -58,9 +58,8 @@ cd "$root"
 export PATH=/opt/homebrew/bin:$PATH
 [[ "$scenario" == baseline* || -n "$app" ]] || { print -u2 -r -- "--scenario $scenario needs --app"; exit 2 }
 
-# Tart host disk floors (scripts/guest_floors.py): one to start a guest, a lower one to go on with it.
-# MIG_DISK_START / MIG_DISK_STOP replace them, in GiB. One guest at a time; delete it once recorded.
-disk_start=${MIG_DISK_START:-$(python3 scripts/guest_floors.py start)} || exit 2
+# sandbox-up.sh decides whether a guest may start; this is the lower floor to go on with one that is up
+# (scripts/guest_floors.py), and MIG_DISK_STOP replaces it, in GiB. One guest at a time; delete it once recorded.
 disk_stop=${MIG_DISK_STOP:-$(python3 scripts/guest_floors.py go-on)} || exit 2
 atlas_free_gib() {
   bash -c 'source scripts/sandbox-common.sh; sandbox_on_host' <<<'df -g / | awk "NR==2 {print \$4}"' 2>/dev/null | tail -1
@@ -74,7 +73,6 @@ disk_ok() {
 # MIG_DRY=1 walks every stage with its arguments and no VM: no clone, no copy, no fetch.
 [[ -n "${MIG_DRY:-}" ]] && reuse=1
 if (( ! reuse )); then
-  disk_ok $disk_start || exit 2
   [[ -d "$c11h_app" ]] || { print -u2 -r -- "c11h app not found: $c11h_app"; exit 2 }
   # This branch's sandbox scripts launch a c11-named app; c11h is pushed beside it.
   scripts/sandbox-up.sh "$run_id" "${app:-$c11h_app}" $second || exit 2

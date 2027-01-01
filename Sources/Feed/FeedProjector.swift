@@ -361,8 +361,8 @@ struct FeedDisplayNote: Equatable {
 /// time alone cannot tell the new question from the old one. Anything else a
 /// flag comes to say to the operator (choices, say) belongs in the digest too.
 enum FeedAskID {
-    static func flag(panelID: UUID, raisedAtMs: Int64?, kindID: String?, reason: String) -> String {
-        digest(["flag", panelID.uuidString, raisedAtMs.map(String.init) ?? "", kindID ?? "", reason])
+    static func flag(panelID: UUID, raisedAtMs: Int64?, kind: PanelFlagKind?, reason: String) -> String {
+        digest(["flag", panelID.uuidString, raisedAtMs.map(String.init) ?? "", kind?.id ?? "", kind?.displayLabel ?? "", reason])
     }
 
     static func turn(panelID: UUID, endedAtMs: Int64) -> String {
@@ -394,7 +394,7 @@ struct FeedRow: Equatable {
     /// Names the question this row asks, for an answer link's `ask`.
     var askID: String? {
         if let flag {
-            return FeedAskID.flag(panelID: panelID, raisedAtMs: flag.raisedAtMs, kindID: flag.kind?.id, reason: flag.reason)
+            return FeedAskID.flag(panelID: panelID, raisedAtMs: flag.raisedAtMs, kind: flag.kind, reason: flag.reason)
         }
         return kind == .turnEnd ? openedAtMs.map { FeedAskID.turn(panelID: panelID, endedAtMs: $0) } : nil
     }

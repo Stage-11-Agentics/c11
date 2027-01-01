@@ -70,7 +70,7 @@ A page the operator keeps on this Mac can answer a waiting agent in one press. C
 - `ask` is required: the row's `ask_id` from `c11 feed list --json` (`--scope all` adds finished turns). It
   names that flag in those words, or that finished turn, and changes on any edit to the flag's reason or
   kind, even though `raised_at_ms` does not. A press is refused once the question is answered, replaced or
-  reworded, or a later turn has ended. Panel metadata such as `flag.choices` is not part of it, so redraw the
+  reworded, or c11 has recorded a later turn's end (it can miss one if the agent's hook lost that turn's start). Panel metadata such as `flag.choices` is not part of it, so redraw the
   buttons when that changes.
 - It sends what `c11 feed answer --by operator` would: a flag or a finished turn, into an empty or
   suggestion prompt, then lowers the flag. A draft, a dialog, a blocking question or a closed panel is refused.

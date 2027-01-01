@@ -460,8 +460,8 @@ so it is narrower than a panel link:
   answer` it opens the panel instead. The press never changes the selected
   workspace.
 - **Only the question it was drawn for.** `ask` is required. It is the feed
-  row's `ask_id`, a digest of the panel and the flag's raise time, kind and
-  reason, or of the panel and the finished turn's time, and it is compared with
+  row's `ask_id`, a digest of the panel and the flag's raise time, kind (id
+  and label) and reason, or of the panel and the finished turn's time, and it is compared with
   the live flag and journal before the paste and again before the Return. A
   flag keeps its raise time when its reason or kind is edited, so the digest,
   not the time, is what tells the new question from the old: any edit to either

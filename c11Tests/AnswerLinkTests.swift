@@ -230,6 +230,8 @@ final class AnswerLinkTests: XCTestCase {
         XCTAssertNotEqual(askID(flag("Merge PR 12?", at: 1_798_779_700)), drawn)
         let kind = PanelFlagKind(id: "merge-issue", name: "Merge Issue", color: .red, emoji: nil)
         XCTAssertNotEqual(askID(flag("Merge PR 12?", kind: kind)), drawn)
+        let renamed = PanelFlagKind(id: "merge-issue", name: "Production Issue", color: .red, emoji: nil)
+        XCTAssertNotEqual(askID(flag("Merge PR 12?", kind: renamed)), askID(flag("Merge PR 12?", kind: kind)))
         XCTAssertNil(askID(flag(nil)), "the flag is down")
     }
 

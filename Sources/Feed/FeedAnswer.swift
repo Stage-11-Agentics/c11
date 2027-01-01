@@ -108,7 +108,7 @@ extension FeedAskID {
     static func current(attention: PanelAttentionSnapshot, turnEndedAtMs: Int64?) -> String? {
         if let reason = attention.flagReason {
             let raisedAt = attention.flagRaisedAt.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
-            return flag(panelID: attention.surfaceId, raisedAtMs: raisedAt, kindID: attention.flagKind?.id, reason: reason)
+            return flag(panelID: attention.surfaceId, raisedAtMs: raisedAt, kind: attention.flagKind, reason: reason)
         }
         return turnEndedAtMs.map { turn(panelID: attention.surfaceId, endedAtMs: $0) }
     }

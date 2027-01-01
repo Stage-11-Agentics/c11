@@ -36,8 +36,35 @@ final class AnswerLinkTests: XCTestCase {
         for text in ["", "%20", "a%0Ab", "a%0D", "a%0A", "a%E2%80%A8b", "a%C2%85b", "%1B%5B31m", "a%09b", "a%00", "a%C2%9Bb", "a%7F"] {
             XCTAssertEqual(AnswerLink.parse("c11://answer/\(id)?text=\(text)"), .failure(.text), text)
         }
-        let long = "c11://answer/\(id)?text=" + String(repeating: "x", count: AnswerLink.maximumHrefBytes)
-        XCTAssertEqual(AnswerLink.parse(long), .failure(.tooLong))
+        for count in [AnswerLink.maximumTextScalars + 1, AnswerLink.maximumHrefBytes] {
+            let long = "c11://answer/\(id)?text=" + String(repeating: "x", count: count)
+            XCTAssertEqual(AnswerLink.parse(long), .failure(.tooLong), "\(count)")
+        }
+        let longest = String(repeating: "x", count: AnswerLink.maximumTextScalars)
+        XCTAssertEqual(try? AnswerLink.parse("c11://answer/\(id)?text=\(longest)").get().text, longest)
+    }
+
+    /// The rule `c11 feed answer` and the link share.
+    func testFeedAnswerTextRefusesEveryControlCharacter() {
+        for value in Array(0x00...0x1F) + Array(0x7F...0x9F) {
+            let text = "a\(Character(Unicode.Scalar(UInt32(value))!))b"
+            XCTAssertNotNil(FeedAnswerTextPolicy.refusalCode(for: text), String(value, radix: 16))
+        }
+        XCTAssertNil(FeedAnswerTextPolicy.refusalCode(for: "Yes, é 👩‍🚀 – go"))
+    }
+
+    func testADownloadedFileIsNotTheOperatorsPage() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("answer-link-\(UUID()).html")
+        try Data("<p>".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        removexattr(file.path, "com.apple.quarantine", 0)
+        XCTAssertFalse(AnswerLink.isDownloadedFile(file))
+        XCTAssertFalse(AnswerLink.isDownloadedFile(URL(string: file.absoluteString + "?a=1#b")))
+        let mark = Array("0081;00000000;Safari;".utf8)
+        XCTAssertEqual(setxattr(file.path, "com.apple.quarantine", mark, mark.count, 0, 0), 0)
+        XCTAssertTrue(AnswerLink.isDownloadedFile(file))
+        XCTAssertTrue(AnswerLink.isDownloadedFile(URL(fileURLWithPath: file.path + ".gone")), "an unreadable mark fails closed")
+        XCTAssertFalse(AnswerLink.isDownloadedFile(URL(string: "http://localhost:3000/")))
     }
 
     /// Terminals, markdown, mail, the address bar, `open` and the socket all

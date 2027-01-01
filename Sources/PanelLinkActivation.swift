@@ -468,6 +468,11 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
             log("native_\(kind.rawValue)", "origin_refused")
         case .admitted(let kind):
             let activation = "native_\(kind.rawValue)"
+            guard !AnswerLink.isDownloadedFile(click.pageURL) else {
+                showText(AnswerLinkNotice.downloaded.message, sticky: false)
+                log(activation, "downloaded_file")
+                return
+            }
             switch AnswerLink.parse(href) {
             case .failure(let failure):
                 showText(AnswerLinkNotice(failure).message, sticky: false)

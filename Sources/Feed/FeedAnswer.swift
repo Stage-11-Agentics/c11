@@ -139,10 +139,12 @@ enum FeedAnswerPromptCommit {
 }
 
 enum FeedAnswerTextPolicy {
+    /// One line, and no control character: a prompt never receives an escape
+    /// sequence, whether it is spelled with ESC or as an 8-bit C1 control.
     static func refusalCode(for text: String) -> String? {
-        text.unicodeScalars.contains { CharacterSet.newlines.contains($0) }
-            ? "multiline_unsupported"
-            : nil
+        if text.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) }) { return "multiline_unsupported" }
+        if text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return "not_prose" }
+        return nil
     }
 }
 

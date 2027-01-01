@@ -180,28 +180,29 @@ extension TerminalController {
     }
 
     private nonisolated func feedAnswerTextRefusal(_ text: String) -> V2CallResult? {
-        if let refusalCode = FeedAnswerTextPolicy.refusalCode(for: text) {
+        switch FeedAnswerTextPolicy.refusalCode(for: text) {
+        case nil: break
+        case "multiline_unsupported"?:
             var data = feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
             data["nothing_was_sent"] = true
             data["guidance"] = "c11 feed open"
             return .err(
-                code: refusalCode,
+                code: "multiline_unsupported",
                 message: String(
                     localized: "feed.answer.multilineUnsupported",
                     defaultValue: "Multiline feed answers are unsupported in c11 1.0. Nothing was sent; use c11 feed open to answer in the panel."
                 ),
                 data: data
             )
+        case let code?:
+            return feedAnswerError(
+                code: code,
+                data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
+            )
         }
         guard text.utf8.count <= 16 * 1024 else {
             return feedAnswerError(
                 code: "answer_too_long",
-                data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
-            )
-        }
-        guard Self.socketTextIsPasteDeliverable(text) else {
-            return feedAnswerError(
-                code: "not_prose",
                 data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
             )
         }

@@ -16,6 +16,8 @@ struct AnswerLink: Equatable {
 
     /// The listener's own bound on an `href`.
     static let maximumHrefBytes = 16 * 1024
+    /// An answer a button gives is a line, not a document.
+    static let maximumTextScalars = 500
     private static let prefix = "\(PanelLinkFormat.scheme)://answer"
 
     let panelID: UUID
@@ -64,11 +66,18 @@ struct AnswerLink: Equatable {
         }
         guard let text else { return .failure(.malformed) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              FeedAnswerTextPolicy.refusalCode(for: text) == nil,
-              !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
-            return .failure(.text)
-        }
+              FeedAnswerTextPolicy.refusalCode(for: text) == nil else { return .failure(.text) }
+        guard text.unicodeScalars.count <= maximumTextScalars else { return .failure(.tooLong) }
         return .success(AnswerLink(panelID: panelID, text: text, raisedAtMs: raisedAtMs))
+    }
+
+    /// Whether macOS marked this page's file as downloaded from elsewhere
+    /// (`com.apple.quarantine`): such a file is on this Mac but is not the
+    /// operator's page. A file whose mark cannot be read counts as downloaded.
+    static func isDownloadedFile(_ pageURL: URL?) -> Bool {
+        guard let pageURL, pageURL.isFileURL else { return false }
+        if getxattr(pageURL.path, "com.apple.quarantine", nil, 0, 0, 0) >= 0 { return true }
+        return errno != ENOATTR
     }
 }
 
@@ -182,7 +191,7 @@ enum AnswerLinkReceipt: Equatable {
 }
 
 enum AnswerLinkNotice {
-    case malformed, text, tooLong, localOnly, activation
+    case malformed, text, tooLong, localOnly, downloaded, activation
 
     init(_ failure: AnswerLink.Failure) {
         switch failure {
@@ -202,6 +211,8 @@ enum AnswerLinkNotice {
             return String(localized: "answerLink.notice.tooLong", defaultValue: "Not sent: this answer is too long for a link. Nothing was typed.")
         case .localOnly:
             return String(localized: "answerLink.notice.localOnly", defaultValue: "Not sent: answer links work only on local files and localhost pages.")
+        case .downloaded:
+            return String(localized: "answerLink.notice.downloaded", defaultValue: "Not sent: this page is a downloaded file, and answer links do not work on those. Nothing was typed.")
         case .activation:
             return String(localized: "answerLink.notice.activation", defaultValue: "Not sent: press an answer link with a plain click, or with Return while it is focused.")
         }

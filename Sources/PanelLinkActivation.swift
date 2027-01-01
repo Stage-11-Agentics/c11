@@ -300,6 +300,8 @@ struct PanelLinkNativeIntent {
     let kind: Kind
     let uptime: TimeInterval
     let point: CGPoint?
+    /// AppKit's count for a mouse-up: 2 for a double-click's second click.
+    var clickCount = 1
 
     func matches(kind: Kind, point: CGPoint?, now: TimeInterval) -> Bool {
         refusalReason(kind: kind, point: point, now: now) == nil
@@ -368,6 +370,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         self.isMarkdownRenderer = isMarkdownRenderer
         self.refusesPanelLinks = refusesPanelLinks
         super.init()
+        AnswerLinkKeyWindow.startWatching()
         webView.configuration.userContentController.add(self, contentWorld: Self.world, name: Self.handlerName)
     }
 
@@ -385,7 +388,8 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
             let p = webView.convert(event.locationInWindow, from: nil)
             let zoom = webView.pageZoom > 0 ? webView.pageZoom : 1
             let point = CGPoint(x: p.x / zoom, y: (webView.isFlipped ? p.y : webView.bounds.height - p.y) / zoom)
-            nativeIntent = PanelLinkNativeIntent(kind: .pointer, uptime: ProcessInfo.processInfo.systemUptime, point: point)
+            nativeIntent = PanelLinkNativeIntent(kind: .pointer, uptime: ProcessInfo.processInfo.systemUptime, point: point,
+                                                 clickCount: event.clickCount)
         case .keyDown where event.keyCode == 36 || event.keyCode == 76:
             nativeIntent = PanelLinkNativeIntent(kind: .keyboard, uptime: ProcessInfo.processInfo.systemUptime, point: nil)
         default: break
@@ -400,7 +404,8 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let webView, message.webView === webView,
               let body = message.body as? [String: Any],
-              let href = body["href"] as? String, href.utf8.count <= 16 * 1024 else { return }
+              let href = body["href"] as? String,
+              href.utf8.count <= AnswerLink.maximumHrefBytes || AnswerLink.claims(href) else { return }
         let origin = message.frameInfo.securityOrigin
         let source = "\(origin.protocol)://\(origin.host):\(origin.port)"
         let policy = PanelLinkActivationPolicy(
@@ -423,6 +428,10 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
             policy: policy, kind: kind, intent: intent, point: point,
             now: ProcessInfo.processInfo.systemUptime, frame: message.frameInfo, pageURL: webView.url
         )
+        if AnswerLink.claims(href) {
+            answer(href, click: click, press: AnswerLinkPress(body, windowKeyFor: AnswerLinkKeyWindow.keyFor(webView.window)), origin: source)
+            return
+        }
         let activation: String
         switch click.verdict(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
                              listedOrigins: isMarkdownRenderer ? [] : PanelLinkOriginSettings.listedOrigins()) {
@@ -445,6 +454,45 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         let opened = AppDelegate.shared?.openPanelLink(target) == true
         if !opened { showNotice(.unavailable) }
         Self.log(target: href, origin: source, activation: activation, result: opened ? "opened" : "unavailable")
+    }
+
+    /// C11-798: a press on a `c11://answer/…` link. The answer's text stays out of the log.
+    private func answer(_ href: String, click: PanelLinkWebClick, press: AnswerLinkPress, origin: String) {
+        guard CapabilityFeatures.current.supports(.answerLinks) else { return }
+        func log(_ activation: String, _ result: String) {
+            Self.log(target: href, origin: origin, activation: activation, result: result)
+        }
+        switch click.answerVerdict(isMarkdownRenderer: isMarkdownRenderer, refusesPanelLinks: refusesPanelLinks,
+                                   press: press, settleInterval: max(0.5, NSEvent.doubleClickInterval)) {
+        case .refused(let reason):
+            // A double-click's second click leaves the first one's receipt up.
+            let settling = (try? AnswerLink.parse(href).get()).map { AnswerLinkDelivery.isSettling($0.panelID) } == true
+            if click.policy.trusted, !settling {
+                let notice: AnswerLinkNotice = reason == "page_just_appeared" ? .pageJustAppeared : .activation
+                showText(notice.message, sticky: false)
+            }
+            log("refused", reason)
+        case .originRefused(let kind):
+            showText(AnswerLinkNotice.localOnly.message, sticky: false)
+            log("native_\(kind.rawValue)", "origin_refused")
+        case .admitted(let kind):
+            let activation = "native_\(kind.rawValue)"
+            guard !AnswerLink.isDownloadedFile(click.pageURL) else {
+                showText(AnswerLinkNotice.downloaded.message, sticky: false)
+                log(activation, "downloaded_file")
+                return
+            }
+            switch AnswerLink.parse(href) {
+            case .failure(let failure):
+                showText(AnswerLinkNotice(failure).message, sticky: false)
+                log(activation, "invalid_answer_\(failure)")
+            case .success(let link):
+                let target = href
+                AnswerLinkDelivery.press(link, notice: { [weak self] in self?.showText($0, sticky: $1) }, log: {
+                    Self.log(target: target, origin: origin, activation: activation, result: "answer_\($0)")
+                })
+            }
+        }
     }
 
     /// Whether the page now in this web view may open a panel link: the
@@ -483,7 +531,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
     static func log(target: String, origin: String, activation: String, result: String) {
         // JSON string encoding keeps hostile URLs on one structured log line.
         let data = try? JSONSerialization.data(withJSONObject: [
-            "target": String(target.prefix(1024)), "origin": origin,
+            "target": loggedTarget(target), "origin": origin,
             "activation": activation, "result": result
         ], options: [.sortedKeys])
         let line = data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -493,8 +541,17 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         #endif
     }
 
+    /// C11-798: an answer link's query is what the operator said, so a log
+    /// names only its panel, whichever route refused it.
+    nonisolated static func loggedTarget(_ target: String) -> String {
+        let kept = AnswerLink.claims(target) ? target.prefix { $0 != "?" } : target[...]
+        return String(kept.prefix(1024))
+    }
+
     private static let script = #"""
     (() => {
+      let shownAt = performance.now();
+      window.addEventListener('pageshow', () => { shownAt = performance.now(); }, true);
       const activate = event => {
         const keyboard = event.type === 'keydown';
         if (keyboard && (event.key !== 'Enter' || event.repeat)) return;
@@ -509,6 +566,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         const target = (anchor.getAttribute('target') || '').toLowerCase();
         window.webkit.messageHandlers.c11PanelLink.postMessage({
           href, trusted: event.isTrusted, kind: keyboard || event.detail === 0 ? 'keyboard' : 'pointer',
+          keydownOnLink: keyboard && event.composedPath()[0] === anchor, pageAge: performance.now() - shownAt,
           x: event.clientX, y: event.clientY,
           supported: (keyboard || event.button === 0) && !event.metaKey && !event.ctrlKey &&
             !event.altKey && !event.shiftKey && (!target || target === '_self')
@@ -526,13 +584,20 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
 final class PanelLinkNoticePresenter: NSObject {
     private var noticeView: NSView?
 
+    /// Takes the clicks that land on it: a plain view hands them to its
+    /// superview, the page beneath, which could hold a link there.
+    private final class Card: NSVisualEffectView {
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {}
+    }
+
     func show(_ notice: PanelLinkNotice, in host: NSView) {
         show(text: notice.text, in: host)
     }
 
     func show(text: String, in host: NSView, sticky: Bool = false) {
         noticeView?.removeFromSuperview()
-        let card = NSVisualEffectView()
+        let card = Card()
         card.material = .popover
         card.blendingMode = .withinWindow
         card.state = .active

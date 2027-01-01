@@ -80852,6 +80852,899 @@
         }
       }
     },
+    "answerLink.notice.activation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: press an answer link with one plain click, or with Return while it is focused."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: 回答リンクは、通常の1回のクリックか、フォーカスがある状態で Return キーを押して操作してください。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: натискайте посилання з відповіддю одним звичайним клацанням або клавішею Return, коли воно у фокусі."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 답변 링크는 일반 클릭 한 번으로 누르거나, 포커스된 상태에서 Return 키를 누르세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：请直接单击一次回答链接，或在其获得焦点时按 Return 键。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：請直接點按一下回答連結，或在其取得焦點時按 Return 鍵。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: нажимайте ссылку с ответом одним обычным щелчком или клавишей Return, когда она в фокусе."
+          }
+        }
+      }
+    },
+    "answerLink.notice.downloaded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: this page is a downloaded file, and answer links do not work on those. Nothing was typed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: このページはダウンロードしたファイルのため、回答リンクは利用できません。何も入力されていません。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: ця сторінка — завантажений файл, а в таких файлах посилання з відповіддю не працюють. Нічого не введено."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 이 페이지는 다운로드한 파일이며, 이런 파일에서는 답변 링크가 작동하지 않습니다. 아무것도 입력되지 않았습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：此页面是下载的文件，回答链接在此类文件上无法使用。未输入任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：此頁面是下載的檔案，回答連結無法在這類檔案上使用。未輸入任何內容。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: эта страница — загруженный файл, а в таких файлах ссылки с ответом не работают. Ничего не введено."
+          }
+        }
+      }
+    },
+    "answerLink.notice.localOnly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: answer links work only on local files and localhost pages."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: 回答リンクはローカルファイルと localhost のページでのみ利用できます。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: посилання з відповіддю працюють лише в локальних файлах і на сторінках localhost."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 답변 링크는 로컬 파일과 localhost 페이지에서만 작동합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：回答链接仅可在本地文件和 localhost 页面上使用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：回答連結僅可在本機檔案和 localhost 頁面上使用。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: ссылки с ответом работают только в локальных файлах и на страницах localhost."
+          }
+        }
+      }
+    },
+    "answerLink.notice.malformed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: this answer link is not valid. Nothing was typed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: この回答リンクは無効です。何も入力されていません。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: це посилання з відповіддю недійсне. Нічого не введено."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 유효하지 않은 답변 링크입니다. 아무것도 입력되지 않았습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：此回答链接无效。未输入任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：此回答連結無效。未輸入任何內容。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: эта ссылка с ответом недействительна. Ничего не введено."
+          }
+        }
+      }
+    },
+    "answerLink.notice.pageJustAppeared" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: this page had only just appeared. Nothing was typed, so pressing again is safe."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: このページは表示された直後でした。何も入力されていないため、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: ця сторінка щойно з’явилася. Нічого не введено, тож натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 이 페이지가 방금 나타난 상태였습니다. 아무것도 입력되지 않았으므로 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：此页面刚刚出现。未输入任何内容，可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：此頁面才剛出現。未輸入任何內容，可以安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: эта страница только что появилась. Ничего не введено, поэтому нажать ещё раз безопасно."
+          }
+        }
+      }
+    },
+    "answerLink.notice.text" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: an answer must be one line of plain text. Nothing was typed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: 回答は1行のプレーンテキストにする必要があります。何も入力されていません。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: відповідь має бути одним рядком звичайного тексту. Нічого не введено."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 답변은 한 줄의 일반 텍스트여야 합니다. 아무것도 입력되지 않았습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：回答必须是一行纯文本。未输入任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：回答必須是一行純文字。未輸入任何內容。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: ответ должен быть одной строкой обычного текста. Ничего не введено."
+          }
+        }
+      }
+    },
+    "answerLink.notice.tooLong" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: this answer is too long for a link. Nothing was typed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: この回答はリンクには長すぎます。何も入力されていません。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: ця відповідь задовга для посилання. Нічого не введено."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 답변이 너무 길어 링크에 담을 수 없습니다. 아무것도 입력되지 않았습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：此回答过长，无法放入链接。未输入任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：此回答過長，無法放入連結。未輸入任何內容。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: этот ответ слишком длинный для ссылки. Ничего не введено."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.busy" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: other input is going in there. Nothing was typed, so pressing again is safe."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: 別の入力が進行中です。何も入力されていないため、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: туди зараз вводиться інше. Нічого не введено, тож натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: 다른 입력이 진행 중입니다. 아무것도 입력되지 않았으므로 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：那里正在进行其他输入。未输入任何内容，可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：該處正在進行其他輸入。未輸入任何內容，可以安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: туда сейчас идёт другой ввод. Ничего не введено, поэтому нажать ещё раз безопасно."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.changed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: this button is for an earlier question. Nothing was typed; reload the page to see the current one."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: このボタンは以前の質問用です。何も入力されていません。現在の質問を表示するにはページを再読み込みしてください。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: ця кнопка стосується попереднього запитання. Нічого не введено; перезавантажте сторінку, щоб побачити поточне."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: 이 버튼은 이전 질문용입니다. 아무것도 입력되지 않았습니다. 현재 질문을 보려면 페이지를 새로 고치세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：此按钮对应的是之前的问题。未输入任何内容；请重新载入页面以查看当前问题。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：此按鈕對應的是先前的問題。未輸入任何內容；請重新載入頁面以查看目前的問題。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: эта кнопка относится к предыдущему вопросу. Ничего не введено; перезагрузите страницу, чтобы увидеть текущий."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.closed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent: that panel is closed. Nothing was typed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信: そのパネルは閉じられています。何も入力されていません。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано: цю панель закрито. Нічого не введено."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전송 안 됨: 해당 패널이 닫혔습니다. 아무것도 입력되지 않았습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送：该面板已关闭。未输入任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送：該面板已關閉。未輸入任何內容。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено: эта панель закрыта. Ничего не введено."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.dialog" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: a dialog is open there. Nothing was typed; pressing again is safe once it is closed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: ダイアログが開いています。何も入力されていません。ダイアログを閉じれば、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: там відкрито діалог. Нічого не введено; коли його буде закрито, натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: 대화상자가 열려 있습니다. 아무것도 입력되지 않았습니다. 대화상자가 닫힌 후에는 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：那里有一个打开的对话框。未输入任何内容；对话框关闭后可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：該處有開啟中的對話框。未輸入任何內容；對話框關閉後即可安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: там открыт диалог. Ничего не введено; когда он будет закрыт, нажать ещё раз безопасно."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.draft" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: its prompt holds unsent text. Nothing was typed; pressing again is safe once the prompt is clear."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: プロンプトに未送信のテキストがあります。何も入力されていません。プロンプトが空になれば、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: у промпті є ненадісланий текст. Нічого не введено; коли промпт буде порожній, натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: 프롬프트에 보내지 않은 텍스트가 있습니다. 아무것도 입력되지 않았습니다. 프롬프트가 비워진 후에는 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：其输入框中有未发送的文字。未输入任何内容；输入框清空后可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：其輸入框中有未送出的文字。未輸入任何內容；輸入框清空後即可安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: в промпте есть неотправленный текст. Ничего не введено; когда промпт будет пуст, нажать ещё раз безопасно."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: c11 could not type there. Nothing was typed, so pressing again is safe."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: c11 は入力できませんでした。何も入力されていないため、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: c11 не вдалося ввести там текст. Нічого не введено, тож натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: c11이 입력할 수 없었습니다. 아무것도 입력되지 않았으므로 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：c11 无法在那里输入。未输入任何内容，可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：c11 無法在該處輸入。未輸入任何內容，可以安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: c11 не удалось ввести там текст. Ничего не введено, поэтому нажать ещё раз безопасно."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.notReady" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: its terminal is not ready. Nothing was typed, so pressing again is safe."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: ターミナルの準備ができていません。何も入力されていないため、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: термінал не готовий. Нічого не введено, тож натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: 터미널이 준비되지 않았습니다. 아무것도 입력되지 않았으므로 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：其终端尚未就绪。未输入任何内容，可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：其終端機尚未就緒。未輸入任何內容，可以安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: терминал не готов. Ничего не введено, поэтому нажать ещё раз безопасно."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.notWaiting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: it is not waiting for this answer. Nothing was typed."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: この回答を待っていません。何も入力されていません。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: там не чекають на цю відповідь. Нічого не введено."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: 이 답변을 기다리고 있지 않습니다. 아무것도 입력되지 않았습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：它并未在等待此回答。未输入任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：它並未在等待此回答。未輸入任何內容。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: там не ждут этого ответа. Ничего не введено."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.promptUnreadable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to %@: c11 could not see an empty prompt there. Nothing was typed, so pressing again is safe."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に未送信: c11 は空のプロンプトを確認できませんでした。何も入力されていないため、もう一度押しても安全です。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не надіслано в %@: c11 не побачив там порожнього промпту. Нічого не введено, тож натиснути ще раз безпечно."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 전송 안 됨: c11이 빈 프롬프트를 확인할 수 없었습니다. 아무것도 입력되지 않았으므로 다시 눌러도 안전합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发送到 %@：c11 未能在那里看到空的输入框。未输入任何内容，可以安全地再次按下。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未傳送至 %@：c11 無法在該處看到空白的輸入框。未輸入任何內容，可以安全地再按一次。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не отправлено в %@: c11 не увидел там пустого промпта. Ничего не введено, поэтому нажать ещё раз безопасно."
+          }
+        }
+      }
+    },
+    "answerLink.receipt.sending" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sending the answer to %@…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ に回答を送信中…"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Надсилання відповіді в %@…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에 답변 전송 중…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在将回答发送到 %@…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在將回答傳送至 %@…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправка ответа в %@…"
+          }
+        }
+      }
+    },
+    "answerLink.receipt.sent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sent to %1$@: “%2$@”"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ に送信しました: 「%2$@」"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Надіслано в %1$@: «%2$@»"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@에 전송함: “%2$@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已发送到 %1$@：“%2$@”"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已傳送至 %1$@：「%2$@」"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправлено в %1$@: «%2$@»"
+          }
+        }
+      }
+    },
+    "answerLink.receipt.uncertain" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check %@ before pressing again: the answer may be in its prompt, but c11 could not confirm it was sent. Click this notice to close it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度押す前に %@ を確認してください。回答がプロンプトに残っている可能性がありますが、c11 は送信されたことを確認できませんでした。この通知はクリックすると閉じます。"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перш ніж натискати ще раз, перевірте %@: відповідь може бути в промпті, але c11 не вдалося підтвердити, що її надіслано. Клацніть це сповіщення, щоб закрити його."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다시 누르기 전에 %@을(를) 확인하세요. 답변이 프롬프트에 있을 수 있지만 c11이 전송 여부를 확인하지 못했습니다. 이 알림을 클릭하면 닫힙니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再次按下前请先检查 %@：回答可能在其输入框中，但 c11 无法确认它已发送。点击此通知即可关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再按一次之前請先檢查 %@：回答可能在其輸入框中，但 c11 無法確認是否已送出。點按此通知即可關閉。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перед повторным нажатием проверьте %@: ответ может быть в промпте, но c11 не удалось подтвердить отправку. Щёлкните это уведомление, чтобы закрыть его."
+          }
+        }
+      }
+    },
     "panelLink.notice.activation" : {
       "extractionState" : "manual",
       "localizations" : {

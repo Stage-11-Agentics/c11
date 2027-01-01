@@ -8,6 +8,8 @@ private struct FeedAnswerPrepared {
     let identity: FeedAnswerIdentity
     let projectedRow: FeedAnswerProjectionRow
     let operatorInputAt: Date?
+    /// C11-798: the `ask_id` an answer link was drawn for; nil takes any question.
+    let expectedAskID: String?
 }
 
 /// The feed methods name their panel by `panel_id`. C11-337: `tab_id` and
@@ -149,12 +151,41 @@ extension TerminalController {
               let text = params["text"] as? String else {
             return .err(code: "invalid_params", message: "feed.answer requires workspace_id, panel_id, and text", data: nil)
         }
-        if let refusalCode = FeedAnswerTextPolicy.refusalCode(for: text) {
+        if let refusal = feedAnswerTextRefusal(text) { return refusal }
+        let actorRaw = params["by"] as? String ?? PanelAttentionActor.agent.rawValue
+        guard actorRaw == "agent" || actorRaw == "operator",
+              let actor = PanelAttentionActor(rawValue: actorRaw) else {
+            return .err(code: "invalid_params", message: "by must be agent or operator", data: nil)
+        }
+
+        if Self.trimmingTrailingNewlines(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return v2FeedAnswerOpen(workspaceID: workspaceID, panelID: panelID)
+        }
+        return submitFeedAnswer(workspaceID: workspaceID, panelID: panelID, text: text, actor: actor, expectedAskID: nil)
+    }
+
+    /// C11-798: the operator's press on an answer link. `AnswerLinkDelivery`
+    /// calls it off main; it is no socket method. Empty text, which
+    /// `feed.answer` reads as "open the panel", is refused here, so a press
+    /// never moves the operator.
+    nonisolated func answerFromLink(_ link: AnswerLink, workspaceID: UUID) -> V2CallResult {
+        if let refusal = feedAnswerTextRefusal(link.text) { return refusal }
+        guard !link.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return feedAnswerError(code: "empty_answer",
+                                   data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe"))
+        }
+        return submitFeedAnswer(workspaceID: workspaceID, panelID: link.panelID, text: link.text, actor: .operator,
+                                expectedAskID: link.askID)
+    }
+
+    private nonisolated func feedAnswerTextRefusal(_ text: String) -> V2CallResult? {
+        let refusalCode = FeedAnswerTextPolicy.refusalCode(for: text)
+        if refusalCode == "multiline_unsupported" {
             var data = feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
             data["nothing_was_sent"] = true
             data["guidance"] = "c11 feed open"
             return .err(
-                code: refusalCode,
+                code: "multiline_unsupported",
                 message: String(
                     localized: "feed.answer.multilineUnsupported",
                     defaultValue: "Multiline feed answers are unsupported in c11 1.0. Nothing was sent; use c11 feed open to answer in the panel."
@@ -168,22 +199,17 @@ extension TerminalController {
                 data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
             )
         }
-        guard Self.socketTextIsPasteDeliverable(text) else {
-            return feedAnswerError(
-                code: "not_prose",
-                data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
-            )
+        return refusalCode.map {
+            feedAnswerError(code: $0, data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe"))
         }
-        let actorRaw = params["by"] as? String ?? PanelAttentionActor.agent.rawValue
-        guard actorRaw == "agent" || actorRaw == "operator",
-              let actor = PanelAttentionActor(rawValue: actorRaw) else {
-            return .err(code: "invalid_params", message: "by must be agent or operator", data: nil)
-        }
+    }
 
+    /// The one guarded submission behind `feed.answer` and an answer link.
+    /// Worker-only: each step waits for main.
+    private nonisolated func submitFeedAnswer(
+        workspaceID: UUID, panelID: UUID, text: String, actor: PanelAttentionActor, expectedAskID: String?
+    ) -> V2CallResult {
         let body = Self.trimmingTrailingNewlines(text)
-        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return v2FeedAnswerOpen(workspaceID: workspaceID, panelID: panelID)
-        }
         guard FeedAnswerInFlight.begin(panelID: panelID) else {
             return feedAnswerError(
                 code: "submit_pending",
@@ -198,7 +224,7 @@ extension TerminalController {
         )
         Task { @MainActor in
             defer { phaseASema.signal() }
-            preparation = prepareFeedAnswer(workspaceID: workspaceID, panelID: panelID)
+            preparation = prepareFeedAnswer(workspaceID: workspaceID, panelID: panelID, expectedAskID: expectedAskID)
         }
         phaseASema.wait()
         let prepared: FeedAnswerPrepared
@@ -309,7 +335,8 @@ extension TerminalController {
     @MainActor
     private func prepareFeedAnswer(
         workspaceID: UUID,
-        panelID: UUID
+        panelID: UUID,
+        expectedAskID: String?
     ) -> FeedAnswerPreparation {
         switch resolveSurfaceSendTargets(params: [
             "workspace_id": workspaceID.uuidString,
@@ -346,6 +373,13 @@ extension TerminalController {
             let owner = JournalCoordinator.shared.exactOwner(panelID: panelID)
             let snapshot = JournalCoordinator.shared.snapshot(panelID: panelID)
             let attention = PanelMetadataStore.shared.attentionSnapshot(workspaceId: workspaceID, surfaceId: panelID)
+            guard expectedAskID == nil
+                || expectedAskID == FeedAskID.current(attention: attention, turnEndedAtMs: snapshot?.sinceMs) else {
+                return .error(feedAnswerError(
+                    code: attention.isFlagged ? "ask_changed" : "ineligible",
+                    data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
+                ))
+            }
             guard let projectedRow = FeedProjectionBridge.shared.answerRow(panelID: panelID),
                   let identity = FeedAnswerEligibility.capture(
                     workspaceID: workspaceID,
@@ -382,7 +416,8 @@ extension TerminalController {
                 surfaceLifetimeID: terminalSurface.nativeSurfaceLifetimeID,
                 identity: identity,
                 projectedRow: projectedRow,
-                operatorInputAt: terminalSurface.lastOperatorInputAt
+                operatorInputAt: terminalSurface.lastOperatorInputAt,
+                expectedAskID: expectedAskID
             ))
         }
     }
@@ -607,6 +642,10 @@ extension TerminalController {
             workspaceId: identity.workspaceID,
             surfaceId: identity.panelID
         )
+        guard prepared.expectedAskID == nil
+            || prepared.expectedAskID == FeedAskID.current(attention: attention, turnEndedAtMs: snapshot?.sinceMs) else {
+            return false
+        }
         return FeedAnswerEligibility.stillEligible(
             identity,
             targetWorkspaceID: JournalCoordinator.shared.target(panelID: identity.panelID),

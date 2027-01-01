@@ -1766,7 +1766,7 @@ no blocking ask, or a `turn_end` row. A blocking question, plan, or permission
 remains ineligible even when that panel is flagged. Before pasting, it uses the
 C11-267 complete prompt-region inspection and accepts only `empty` or `suggestion`;
 `draft`, `dialog`, `unknown`, and `unavailable` return `input_guard_refused`.
-The text is limited to 16 KiB of UTF-8 and must be prose (control bytes are refused).
+The text is limited to 16 KiB of UTF-8 and must be prose (any control character is refused as `not_prose`).
 c11 1.0 accepts single-line answers only. Any newline returns the machine-readable
 `multiline_unsupported` refusal before target lookup or paste, with `delivered: false`,
 `submitted: false`, `retry: "safe"`, and `nothing_was_sent: true`. The message directs
@@ -1810,7 +1810,8 @@ gap, or `log.dropped` prints `{"continuity":"unavailable"}` and a fresh snapshot
 JSON rows use `workspace_id`, `panel_id`, `kind` (`question`, `plan`, `permission`,
 `turn_end`, or null for a flag-only row), `state` (`open` for a blocking ask,
 otherwise null), `source`, `source_rank`, `opened_at_ms`, `request_id`,
-`confirmation`, `blocking`, and `flag` when one is set. `prompt` and `options`
+`confirmation`, `blocking`, `ask_id` (names this flag in these words, or this finished turn, for an
+answer link, [links.md](links.md); null on other rows), and `flag` when one is set. `prompt` and `options`
 appear only in this process's live list/watch JSON. They are not written to the
 journal, the event log, or `ask.opened` / `ask.closed`. After restart,
 `prompt` is null and `prompt_available` is false. Null means unknown. An empty

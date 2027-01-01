@@ -27,7 +27,7 @@ Copy Link in a panel's tab menu or a workspace's sidebar menu copies the UUID UR
 Get real UUIDs from
 `c11 --id-format both tree --json`, `$C11_PANEL_ID`, or `$C11_WORKSPACE_ID`.
 Short refs such as `panel:10` are process-local and are refused in links.
-UUID case does not matter; surrounding whitespace is trimmed. Query strings, fragments
+UUID case does not matter; surrounding whitespace is trimmed. Query strings (but for answer links, below), fragments
 and extra path segments are refused. Text such as `c11: notes` is not a panel link and
 follows ordinary browser search handling.
 
@@ -55,6 +55,35 @@ link keeps that workspace's focused panel. The pulse follows the flash setting a
 is suppressed with Reduce Motion. Visiting a link does not lower flags or answer asks;
 unread notifications follow the same rules as a sidebar visit. Closed or invalid targets
 show a small notice in the source panel.
+
+## Answer buttons on a local page
+
+A page the operator keeps on this Mac can answer a waiting agent in one press. Check for
+`links.answer` version 1 in `c11 capabilities --json` first, and draw no button without it.
+
+```html
+<a href="c11://answer/01234567-89AB-CDEF-0123-456789ABCDEF?text=Yes%2C%20merge%20it&ask=5f0c1d2e3a4b5c6d">Yes, merge it</a>
+```
+
+- The path is the panel's full UUID. `text` is one line of at most 500 characters, encoded with
+  `encodeURIComponent` (not `URLSearchParams`: a raw `+` is refused). Any other parameter is refused.
+- `ask` is required: the row's `ask_id` from `c11 feed list --json` (`--scope all` adds finished turns). It
+  names that flag in those words, or that finished turn, and changes on any edit to the flag's reason or
+  kind, even though `raised_at_ms` does not. A press is refused once the question is answered, replaced or
+  reworded, or c11 has recorded a later turn's end (it can miss one if the agent's hook lost that turn's start). Panel metadata such as `flag.choices` is not part of it, so redraw the
+  buttons when that changes.
+- It sends what `c11 feed answer --by operator` would: a flag or a finished turn, into an empty or
+  suggestion prompt, then lowers the flag. A draft, a dialog, a blocking question or a closed panel is refused.
+- Only the operator's single plain click, or Return on the focused link, works, and only in the top document of a
+  `file://` or localhost page in a c11 browser panel. A downloaded (quarantined) file, a listed https
+  origin, a frame, a script, markdown, a terminal and the CLI are all refused.
+- A notice on the page says what was sent and to whom, or why nothing was and whether pressing again is
+  safe. After an answer was typed, a second press for that panel within three seconds does nothing. A press
+  within half a second (longer if the operator's double-click interval is) of the page finishing loading, or
+  of its window coming forward, is refused, so update buttons in place rather than reload. The selected workspace never changes.
+- Label the button with the text it sends. To offer choices, draw one link for each.
+
+## Where links work
 
 Mail bodies in the mailbox drawer show `[Title](c11://panel/<uuid>)` as "Title", and
 bare `c11://panel/<uuid>` and `c11://workspace/<uuid>` URLs are links too. A plain click
@@ -97,5 +126,5 @@ clicks keep the rules above. Debug, nightly and staging copies do not register t
 `open c11://…` from a panel asks the operator; it is not a way to switch their
 workspace.
 Browser navigation and creation commands return `operator_activation_required` for these URLs.
-Local-origin eligibility grants navigation only; it grants no page-to-agent messages,
-structure reads, or other capabilities.
+Apart from an answer link the operator presses, local-origin eligibility grants navigation only; it
+grants no page-to-agent messages, structure reads, or other capabilities.

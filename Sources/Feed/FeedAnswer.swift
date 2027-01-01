@@ -102,6 +102,18 @@ enum FeedAnswerEligibility {
     }
 }
 
+extension FeedAskID {
+    /// The question a panel asks now, read from the live flag and journal and
+    /// never from the projection, which can be a moment behind.
+    static func current(attention: PanelAttentionSnapshot, turnEndedAtMs: Int64?) -> String? {
+        if let reason = attention.flagReason {
+            let raisedAt = attention.flagRaisedAt.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
+            return flag(panelID: attention.surfaceId, raisedAtMs: raisedAt, kind: attention.flagKind, reason: reason)
+        }
+        return turnEndedAtMs.map { turn(panelID: attention.surfaceId, endedAtMs: $0) }
+    }
+}
+
 enum FeedAnswerSubmitOutcome: Equatable {
     case targetLost
     case pastedNotSubmitted
@@ -130,10 +142,12 @@ enum FeedAnswerPromptCommit {
 }
 
 enum FeedAnswerTextPolicy {
+    /// One line, and no control character: a prompt never receives an escape
+    /// sequence, whether it is spelled with ESC or as an 8-bit C1 control.
     static func refusalCode(for text: String) -> String? {
-        text.unicodeScalars.contains { CharacterSet.newlines.contains($0) }
-            ? "multiline_unsupported"
-            : nil
+        if text.unicodeScalars.contains(where: { CharacterSet.newlines.contains($0) }) { return "multiline_unsupported" }
+        if text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return "not_prose" }
+        return nil
     }
 }
 

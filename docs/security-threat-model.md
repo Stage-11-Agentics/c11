@@ -311,7 +311,7 @@ selected workspace, so it is gated on native operator input:
   and a matching native mouse-up (within 2 points) or Return recorded by the
   web view within one second. A recent input alone never grants navigation.
   Known fail-closed gap: the listener's pattern
-  (`PanelLinkActivation.swift:504`) matches `c11://` but not the `c11h://`
+  (`PanelLinkActivation.swift:561`) matches `c11://` but not the `c11h://`
   alias, so a `c11h://` anchor in a web view never activates and its
   navigation is cancelled like any other panel link.
 - Browser origins are limited to main-frame `file://` pages, HTTP(S) on
@@ -408,14 +408,90 @@ selected workspace, so it is gated on native operator input:
   targets resolve nothing and show a non-modal notice (a sidebar status
   link only logs). Each activation logs one structured `panel_link` line
   (target, origin, activation, result).
-- A link grants navigation only. It answers no asks, lowers no flags, and
-  grants no page-to-agent message, structure read or socket capability.
-  Following one counts as the operator opening the destination: that
+- A panel or workspace link grants navigation only. It answers no asks,
+  lowers no flags, and grants no page-to-agent message, structure read or
+  socket capability. An answer link (next) is the one link that types.
+  Following a panel or workspace link counts as the operator opening the destination: that
   panel's flag notification is dismissed, and a window on another display
   comes to the operator.
   `c11 link` formats links from live inventory and has no activation power.
   The markdown sanitizer allows `c11:` in `href` so these links survive
   rendering; activation still goes through the gate above.
+
+Answer links (C11-798). `c11://answer/<panel-uuid>?text=<one percent-encoded
+line>&ask=<ask_id>` types that line into that panel and submits it, as the
+operator. It is the one path by which a page puts words in front of an agent,
+so it is narrower than a panel link:
+
+- **Only the operator's own press.** It arrives through the same isolated
+  listener and passes the same native-input policy as a panel link (trusted
+  event, main frame, key and visible window, same document, no modifier or
+  foreign `target`, a matching native mouse-up or Return within one second, no
+  socket command in flight). In addition, Return counts only as a keydown
+  while the link itself has focus: one pressed elsewhere, whose focus the page
+  then moved onto the link, reaches WebKit as a click and is refused. A mouse
+  press is a single click. And either press comes only after the page has been
+  up, in a window that has been key, for at least a double-click's length (the
+  system's interval, never under 0.5 s; the clock starts again when the page
+  finishes loading or comes back from history). So a website cannot ask for a
+  double-click, swap in a local page or close the popup that covers one on the
+  first click, and have the second land on its button.
+- **Only the operator's local page.** The main frame must be a `file://` page or
+  HTTP(S) on `localhost`, `127.0.0.1` or `::1`, and the page the web view shows
+  must have that same origin, so an inherited origin (`about:blank`, `blob:`)
+  does not count. A `file://` page whose file carries `com.apple.quarantine`
+  (a download), or whose mark cannot be read, is refused. The https origins the
+  operator listed for panel links, the markdown renderer, every popup window
+  and every viewer of a linked machine's show never answer.
+- **No other route.** `PanelLinkTarget` does not parse the spelling, so a
+  terminal, a markdown panel, a mail body, the address bar, another app and
+  `browser open|goto` refuse it as they refuse any malformed c11 link, and
+  every navigation to it (script, redirect, form, popup) is cancelled. There is
+  no socket method or CLI verb for it, and the relay carries neither
+  `browser.*` nor `feed.*` methods.
+- **The guarded path of `c11 feed answer`.** An eligible flag or finished turn,
+  a prompt read as empty or a suggestion, one paste, a second check of the
+  target, the row, the operator's typing and the composer, then Return. Text is
+  one line of at most 500 characters. Any control character (C0, DEL, C1) is
+  refused, in `feed answer` too, so a prompt never receives an escape sequence.
+  So are invisible and reordering characters, in a link only, because the
+  receipt could not show them; a single joiner or emoji mark after a visible
+  character is ordinary text and passes. Empty text is refused; in `feed
+  answer` it opens the panel instead. The press never changes the selected
+  workspace.
+- **Only the question it was drawn for.** `ask` is required. It is the feed
+  row's `ask_id`, a digest of the panel and the flag's raise time, kind (id
+  and label) and reason, or of the panel and the finished turn's time, and it is compared with
+  the live flag and journal before the paste and again before the Return. A
+  flag keeps its raise time when its reason or kind is edited, so the digest,
+  not the time, is what tells the new question from the old: any edit to either
+  changes it. Whatever a flag later comes to carry for the operator, such as
+  choices, must join the digest; panel metadata such as `flag.choices` is not
+  in it. A turn is known by when c11 recorded its end: if the agent's hook
+  loses the next turn's start, c11 reads that turn's end as a repeat of the
+  last, and a button for the earlier turn still fits.
+- **One press sends once.** While an answer is going to a panel, and for three
+  seconds after one was typed, a further press for that panel does nothing.
+  After a refusal that typed nothing, a press works at once.
+- **A receipt and a log line.** A notice in the source panel quotes the whole
+  text that was sent, or says why nothing was and whether pressing again is safe.
+  The `panel_link` log line names the panel and the result, never the text;
+  `flag.lowered` records the answer and `by: operator`, as for `feed answer`.
+
+What no check covers: **the page chooses the text and what lies under the
+pointer.** c11 cannot know that a button's label matches its link, or that the
+operator saw the link at all, so a local page is trusted with one press. That
+trust extends to whatever can put markup in such a page: a localhost server
+that renders other people's content, a port forwarded from another machine to
+`localhost`, a file an agent wrote, and a program that scripts the page through
+`c11 browser eval` between drawing and press. What limits it: the link must name
+a live panel's UUID; the receipt shows the text that went; and any program that
+can script the page through c11's socket can already run
+`c11 feed answer --by operator`, so the link gives it nothing new. An
+operator-only page (C11-754) is a localhost page and may answer like any other;
+agents cannot script it, but the program that serves it decides its links. A
+download that lost its quarantine mark (copied by a tool that drops it, or
+fetched by `curl`, which sets none) counts as a local file.
 
 Mailbox drawer links (1.7.7, C11-524). Mail bodies are written by agents
 and are untrusted text. The drawer makes links only of `[Title](url)` and bare
@@ -666,8 +742,10 @@ Sources/Panels/BrowserPanel.swift                      (browser substrate; websi
 Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
 Sources/Panels/BrowserPanel.swift:1784-1798            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
-Sources/PanelLinkActivation.swift:504                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
+Sources/PanelLinkActivation.swift:561                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
 Sources/PanelLinkActivation.swift                      (C11-735: PanelLinkOriginSettings, allowsListed, PanelLinkWebClick verdict)
+Sources/AnswerLink.swift                               (answer links: parser, press verdict, downloaded-file check, repeat guard, receipt)
+Sources/SocketHandlers/FeedHandlers.swift              (answerFromLink and feed.answer: one guarded submission)
 Sources/PanelLinkActivation.swift                      (PanelLinkPress: held press, held plain click, click sequence)
 Sources/GhosttyTerminalView.swift                      (terminal link press, hold and replay; plain_click open and cancel)
 Sources/Panels/BrowserPageGuards.swift:13-31           (operator activation windows)
@@ -2129,7 +2207,7 @@ Sources/Panels/MarkdownWebRenderer.swift:612           (no local base URL)
 Sources/Panels/MarkdownWebRenderer.swift:97-99         (no Services in its menu)
 Sources/Panels/MarkdownWebRenderer.swift:1097-1100     (no panel links, no force-click preview)
 Sources/Panels/BrowserPanel.swift:3351-3354            (no panel links in a linked machine's browser viewer)
-Sources/PanelLinkActivation.swift:465-466              (admits: a refusing viewer admits no origin)
+Sources/PanelLinkActivation.swift:513-514              (admits: a refusing viewer admits no origin)
 Sources/Panels/MarkdownPanel.swift:221                 (a linked machine's markdown navigates nowhere)
 Sources/Panels/MarkdownPanel.swift:649                 (a show address is never a local path)
 Sources/Panels/CmuxWebView.swift:1035                  (no force-click preview in a fenced viewer)
@@ -2182,6 +2260,7 @@ git diff <last-tag>..HEAD -- \
   Resources/markdown-viewer/ \
   Sources/Events/EventLog.swift \
   Sources/PanelLinkActivation.swift \
+  Sources/AnswerLink.swift \
   Sources/PanelLinkFormat.swift \
   scripts/prepare-info-plist.py \
   Sources/TerminalController.swift \
@@ -2217,7 +2296,8 @@ git diff <last-tag>..HEAD -- \
 
 `PanelLinkActivation.swift` owns the `c11PanelLink` script handler and a
 web page's route into the link-driven workspace switch,
-`AppDelegate.openPanelLink`. The markdown paths cover the second WebKit
+`AppDelegate.openPanelLink`. `AnswerLink.swift` owns what a page's answer link
+may type into a panel. The markdown paths cover the second WebKit
 surface and its `c11md` script bridge; inside them,
 `Resources/markdown-viewer/vendor/MANIFEST.json` moves when a sanitizer or
 renderer library is upgraded. `EventLog.swift` owns the data-at-rest posture for

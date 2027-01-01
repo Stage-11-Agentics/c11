@@ -123,6 +123,7 @@ git diff "$(git describe --tags --abbrev=0 --match 'v*')..HEAD" -- \
   Resources/markdown-viewer/ \
   Sources/Events/EventLog.swift \
   Sources/PanelLinkActivation.swift \
+  Sources/AnswerLink.swift \
   Sources/PanelLinkFormat.swift \
   scripts/prepare-info-plist.py \
   Sources/TerminalController.swift \

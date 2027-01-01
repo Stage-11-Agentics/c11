@@ -155,7 +155,8 @@ class SandboxImageSelect(unittest.TestCase):
                     self.assertIn(refused, asked.stdout)
                     self.assertIn(refused, r.stderr)
                     self.assertIn('--ignore-floors "<reason>"', r.stderr)
-                    self.assertFalse((self.root / "apps" / f"f{n}").exists(), "the app was uploaded first")
+                    # That line is the host script's own cleanup: reaching it means the app was uploaded first.
+                    self.assertNotIn("bringing the failed clone down", r.stderr)
 
     def test_the_check_touches_nothing(self):
         self.vms(**self.ONE)

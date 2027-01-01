@@ -3,7 +3,7 @@
 
 A file:// page in a c11 browser panel holds one link. Native guest mouse and
 keyboard press it; the socket seeds fixtures and reads results. The seat is
-`fixture_turnless_agent.py`, a scripted composer, never a model. About a minute.
+`fixture_turnless_agent.py`, a scripted composer, never a model. Under two minutes.
 """
 import ctypes
 import http.server
@@ -40,22 +40,6 @@ SOCK.connect(SOCKET)
 READER = SOCK.makefile('rb')
 SEQ = 0
 RESULTS = []
-
-NOTICE = r'''
-function run(args) {
-    var p = Application('System Events').processes.whose({unixId: Number(args[0])})[0], found = null;
-    function attr(e, k) { try { return e.attributes.byName(k).value(); } catch (_) { return null; } }
-    function walk(e, d) {
-        if (found !== null || d > 18) return;
-        if (attr(e, 'AXIdentifier') === 'c11.panel-link.notice') { found = attr(e, 'AXValue'); return; }
-        var role = attr(e, 'AXRole');
-        if (role === 'AXTextArea' || role === 'AXWebArea') return;
-        try { e.uiElements().forEach(function(c) { walk(c, d + 1); }); } catch (_) {}
-    }
-    p.windows().forEach(function(w) { walk(w, 0); });
-    return JSON.stringify(found);
-}
-'''
 
 
 def call(method, **params):
@@ -144,24 +128,22 @@ def raise_flag(reason='Merge it?'):
     return dict(ask=row['ask_id'])
 
 
-def notice():
-    return json.loads(subprocess.check_output(['osascript', '-l', 'JavaScript', '-e', NOTICE, str(PID)], text=True, timeout=20))
-
-
 def link(text='Yes, merge it', bound=None, panel=None):
     href = f'c11://answer/{panel or SEAT}?text={quote(text, safe="")}' + ''.join(f'&{k}={v}' for k, v in (bound or {}).items())
     page(f'document.querySelector("#answer").href={json.dumps(href)}')
     return href
 
 
-def expect(label, action, result, typed=None, flag_up=None, read_notice=True):
-    """One press or script, its log result, its receipt, and what the seat got."""
+def expect(label, action, result, typed=None, flag_up=None):
+    """One press or script, its log result, a picture of its receipt (WebKit
+    keeps the notice out of the accessibility tree), and what the seat got."""
     before, sent, where = len(logged()), submits(), call('system.identify')['focused']
     action()
     found = wait_for(lambda: next((r for r in logged()[before:] if r['result'] == result), None),
                      f'{label}: no {result} in {logged()[before:]}')
-    text = notice() if read_notice else None
-    time.sleep(.5 if typed is None else 0)
+    shot = f"{len(RESULTS) + 1:02}-{re.sub(r'[^A-Za-z0-9]+', '-', label)}.png"
+    subprocess.run(['screencapture', '-x', '-o', str(OUT / shot)], check=False)
+    time.sleep(.4 if typed is None else 0)
     got = submits()[len(sent):]
     assert got == ([typed] if typed else []), (label, got)
     after = call('system.identify')['focused']
@@ -169,9 +151,8 @@ def expect(label, action, result, typed=None, flag_up=None, read_notice=True):
     if flag_up is not None:
         assert bool(flag()) == flag_up, (label, 'flag', flag())
     assert 'text=' not in json.dumps(found), (label, 'answer text in the log', found)
-    subprocess.run(['screencapture', '-x', '-o', str(OUT / (re.sub(r'\W+', '-', label) + '.png'))], check=False)
-    RESULTS.append(dict(case=label, result=result, receipt=text, typed=got, log=found))
-    print('PASS', label, '|', result, '|', text, flush=True)
+    RESULTS.append(dict(case=label, result=result, receipt=shot, typed=got, log=found))
+    print('PASS', label, '|', result, flush=True)
 
 
 features = {f['id']: f['version'] for f in json.loads(
@@ -199,6 +180,9 @@ html.write_text('''<!doctype html><title>C11-798</title><link rel="icon" href="d
 <a id="answer" href="#" style="display:inline-block;padding:16px 28px;background:#ffb060;color:#101418">Yes, merge it</a>
 <p id="blank" style="height:160px">blank</p>''')
 SOURCE = call('panel.create', workspace_id=A, type='browser', url=html.as_uri())['panel_id']
+for other in call('panel.list', workspace_id=A)['panels']:
+    if other['id'] not in (SEAT, SOURCE):  # one area, so point() can place the page
+        call('panel.close', workspace_id=A, panel_id=other['id'])
 call('panel.focus', workspace_id=A, panel_id=SOURCE)
 wait_for(lambda: page('document.readyState') == 'complete', 'page load')
 time.sleep(.5)
@@ -256,10 +240,12 @@ assert feed_row()['flag']['raised_at_ms'] == at_first and old != asked, (old, as
 link(bound=old)
 expect('question reworded in place', click, 'answer_changed', flag_up=True)
 href = link(bound=asked)
-call('panel.send_text', workspace_id=A, panel_id=SEAT, text='half a thou')
+subprocess.run([CLI, '--socket', SOCKET, 'send', '--workspace', A, '--panel', SEAT, '--no-submit', 'half a thou'],
+               check=True, capture_output=True)
 time.sleep(.6)
 expect('half-typed draft', click, 'answer_draft', flag_up=True)
-call('panel.send_text', workspace_id=A, panel_id=SEAT, text='\x7f' * 11)
+for _ in 'half a thou':
+    call('panel.send_key', workspace_id=A, panel_id=SEAT, key='backspace')
 time.sleep(.6)
 closed = call('panel.create', workspace_id=A, type='terminal')['panel_id']
 call('panel.close', workspace_id=A, panel_id=closed)

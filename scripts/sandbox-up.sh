@@ -3,6 +3,8 @@
 # Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,dsh,pi-live,omp-live,opencode-live]
 #        scripts/sandbox-up.sh <run-id> --host-app <path on the Tart host> [--allow-second] [--agents ...]
 #        scripts/sandbox-up.sh <run-id> --no-app [--allow-second]
+#        scripts/sandbox-up.sh --check [--allow-second]
+# Every start also takes --ignore-floors "<reason>".
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -26,6 +28,7 @@ usage() {
 Usage: scripts/sandbox-up.sh <run-id> <path-to.app> [--allow-second] [--agents claude,codex,grok,pi,omp,dsh,pi-live,omp-live,opencode-live]
        scripts/sandbox-up.sh <run-id> --host-app <path on the Tart host> [--allow-second] [--agents ...]
        scripts/sandbox-up.sh <run-id> --no-app [--allow-second]
+       scripts/sandbox-up.sh --check [--allow-second]
 
 Clone c11-sandbox-golden on C11_SANDBOX_HOST (from the environment or
 ~/.config/c11/dev-hosts; `local` is this machine), boot that
@@ -36,6 +39,13 @@ which has its own serial. Both goldens must exist and be stopped, or this
 fails before upload (re-provision with docs/c11-sandbox-research.md step 9).
 A third running guest is always refused. If this command is cut
 off, scripts/sandbox-down.sh <run-id> removes the clone.
+
+No guest starts with less than 50 GiB free on the Tart host (60 beside a
+running guest), nor from 2 to 6 AM there, while it rebuilds its Spotlight
+index (scripts/guest_floors.py). --check asks and starts nothing: one line,
+exit 0 when a start is allowed, 1 when it is refused, 2 when the host could
+not be asked. --ignore-floors "<reason>" starts one anyway; the reason is
+printed and kept in the run's meta.env as FLOORS_IGNORED.
 
 C11_SANDBOX_IMAGE and C11_SANDBOX_IMAGE_B name what each serial slot clones
 from: a copy of that slot's golden (same serial) with more installed, such as
@@ -103,6 +113,30 @@ reserve_host() {
   esac
 }
 
+# May a guest start on the Tart host now? The verdict on stdout; 0 yes, 1 no, 2 the host could not be asked.
+floor_flags() {
+  [[ "$allow_second" != 1 ]] || printf ' --allow-second'
+  [[ -z "$ignore_floors" ]] || printf ' --ignore %q' "$ignore_floors"
+}
+ask_floors() {
+  local code=0
+  sandbox_on_host <<EOF || code=$?
+$(sandbox_host_floors)
+guest_floor_check --lanes-yield$(floor_flags)
+EOF
+  (( code <= 1 )) || code=2
+  return "$code"
+}
+
+# Both gates a start passes before anything is uploaded or cloned. The floors are asked again under the
+# clone lock, right before the clone: a reservation can wait for hours and an upload takes minutes.
+admit_guest() {
+  local verdict
+  verdict="$(ask_floors)" && [[ -n "$verdict" ]] || sandbox_die "${verdict:-could not ask the Tart host for its free space and hour, so no guest starts}"
+  echo "sandbox: $verdict" >&2
+  reserve_host >&2
+}
+
 # local-app: copy a bundle from this machine into the host staging directory.
 stage_local_app() {
   local app="$1" rel="$2"
@@ -110,7 +144,7 @@ stage_local_app() {
   [[ "$app" == *.app ]] || sandbox_die "expected a .app bundle: $app"
   [[ -f "$app/Contents/Info.plist" ]] || sandbox_die "not an app bundle: $app"
   refuse_existing_clone "$run_id"
-  reserve_host >&2
+  admit_guest
   app="$(cd "$(dirname "$app")" && pwd)/$(basename "$app")"
   local app_base ssh_host
   app_base="$(basename "$app")"
@@ -130,7 +164,7 @@ stage_host_app() {
   local app="$1" rel="$2"
   [[ "$app" == /*.app || "$app" == "~/"*.app ]] || sandbox_die "--host-app takes an absolute (or ~/) path of a .app on the Tart host: $app"
   refuse_existing_clone "$run_id"
-  reserve_host >&2
+  admit_guest
   sandbox_on_host <<EOF || sandbox_die "could not stage $app on the Tart host"
 set -eu
 $(sandbox_host_prelude)
@@ -147,12 +181,20 @@ run_id=""
 app=""
 host_app=""
 allow_second=0
+ignore_floors=""
+check_only=0
 app_source="${C11_SANDBOX_APP_SOURCE:-local-app}"
 agents=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --allow-second) allow_second=1; shift ;;
+    --check) check_only=1; shift ;;
+    --ignore-floors)
+      ignore_floors="$(sandbox_floor_reason "${2:-}")" || exit 1
+      shift 2
+      ;;
+    --ignore-floors=*) ignore_floors="$(sandbox_floor_reason "${1#--ignore-floors=}")" || exit 1; shift ;;
     --agents)
       [[ $# -ge 2 ]] || sandbox_die "--agents needs a list such as claude,codex,grok"
       agents="$2"
@@ -192,6 +234,12 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ $# -gt 0 ]]; then
   sandbox_die "unexpected argument: $1"
+fi
+if (( check_only )); then
+  code=0
+  ask_floors || code=$?
+  (( code < 2 )) || echo "sandbox: could not ask the Tart host for its free space and hour" >&2
+  exit "$code"
 fi
 [[ -n "$run_id" ]] || { usage >&2; exit 1; }
 sandbox_validate_run_id "$run_id"
@@ -238,7 +286,7 @@ case "$app_source" in
   none)
     require_goldens_stopped
     refuse_existing_clone "$run_id"
-    reserve_host >&2
+    admit_guest
     ;;
   atlas-build)
     sandbox_die "app source atlas-build is not implemented. It will build a branch on the Tart host and leave the .app in ${rel}. This script does not install Xcode and does not wait for it. Pass a local .app path."
@@ -288,6 +336,8 @@ sandbox_on_host <<EOF
 set -eu
 setopt pipefail no_hup no_monitor
 $(sandbox_host_prelude)
+$(sandbox_host_floors)
+floors_ignored=$(printf '%q' "$ignore_floors")
 run_id=$(printf '%q' "$run_id")
 allow_second=$(printf '%q' "$allow_second")
 app_source=$(printf '%q' "$app_source")
@@ -522,6 +572,8 @@ fi
 if (( n >= 1 && allow_second != 1 )); then
   die "a guest is already running. Pass --allow-second to start another, or stop the one that is up."
 fi
+floors_verdict="\$(guest_floor_check$(floor_flags))" || die "\${floors_verdict:-could not read the free space and hour, so no guest starts}"
+[[ -n "\$floors_verdict" ]] || die "the floor check gave no answer, so no guest starts"
 mkdir -p "\$root/runs/\$run_id" "\$root/out/\$run_id"
 # Two golden images, each with its own serial and Setup Assistant already done
 # under it. A clone keeps its golden's serial, so pick the golden no running
@@ -558,6 +610,12 @@ source_image="\$image"
 [[ "\$source_golden" == "\$golden" ]] || source_image="\$image_b"
 print -r -- "\$source_golden" > "\$root/runs/\$run_id/golden"
 print -r -- "\$source_image" > "\$root/runs/\$run_id/image"
+# Beside the meta, which a failed boot removes: a start past the floors stays on record either way.
+if [[ -n "\$floors_ignored" ]]; then
+  print -r -- "\$floors_ignored" > "\$root/runs/\$run_id/floors_ignored"
+else
+  rm -f "\$root/runs/\$run_id/floors_ignored"
+fi
 clone_start="\$EPOCHSECONDS"
 "\$tart" clone "\$source_image" "\$vm"
 clone_secs=\$((EPOCHSECONDS - clone_start))
@@ -638,7 +696,8 @@ write_meta "\$(meta_path "\$run_id")" \
   "BOOT_SECS=\$boot_secs" \
   "APP_SOURCE=\$app_source" \
   "GOLDEN=\$source_golden" \
-  "IMAGE=\$source_image"
+  "IMAGE=\$source_image" \
+  "FLOORS_IGNORED=\$floors_ignored"
 failed=0
 printf 'run_id=%s\n' "\$run_id"
 printf 'vm=%s\n' "\$vm"

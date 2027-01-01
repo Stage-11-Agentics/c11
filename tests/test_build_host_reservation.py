@@ -188,7 +188,7 @@ echo 'local c11-sandbox-golden-b 50 32 now stopped'
 """)
         tart.chmod(0o755)
         process = subprocess.Popen(["/bin/bash", str(ROOT / "scripts/sandbox-up.sh"), "resv-test", "--no-app"],
-                                   env={**self.env, "C11_SANDBOX_HOST": "local", "C11_SANDBOX_TART_BIN": str(tart), **env},
+                                   env={**self.env, "C11_SANDBOX_HOST": "local", "C11_SANDBOX_TART_BIN": str(tart), "C11_SANDBOX_TEST_STATE": "200,12", **env},
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(lambda: process.poll() is None and process.kill())
         return process

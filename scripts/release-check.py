@@ -6,8 +6,8 @@
       scripts/release-check/full-matrix-paths.txt, and why.
   release-check.py run --tag vX.Y.Z --stage FOLDER --out DIR (--own KIT [--own-agents LIST] | --no-own WHY)
       the chosen legs against `release-local.sh --stage`'s folder on the Tart host.
-      [--from vA] [--legs LIST] [--guests 1|2] [--wait-stage MINUTES] [--c11h APP]
-  release-check.py feed --tag vX.Y.Z --out DIR [--from vA]
+      [--from vA] [--legs LIST] [--guests 1|2] [--wait-stage MINUTES] [--c11h APP] [--ignore-floors REASON]
+  release-check.py feed --tag vX.Y.Z --out DIR [--from vA] [--ignore-floors REASON]
       after publishing: one update from the real public feed.
 
 Legs
@@ -23,8 +23,9 @@ KIT is an executable run on this machine as `KIT <run id> <results folder>` once
 signed app up; exit 0 is a pass. --own-agents stages agent CLIs in that guest first.
 
 Each leg is one guest from clone to teardown, scripted end to end. Two run at once where the floors in
-scripts/guest_floors.py and the Tart host allow it (--guests 1 turns that off). Nothing here tags,
-publishes, signs or builds. Exit 0 only when every chosen leg passed. DIR gets one folder per leg,
+scripts/guest_floors.py and the Tart host allow it (--guests 1 turns that off). No guest starts from
+2 to 6 AM on that host: the check stops instead. --ignore-floors REASON goes past the floors and those
+hours. Nothing here tags, publishes, signs or builds. Exit 0 only when every chosen leg passed. DIR gets one folder per leg,
 timings.json and report.md. docs: skills/release/SKILL.md, "Release check".
 """
 import argparse
@@ -182,11 +183,11 @@ class Host:
                 tar.extract(member, dest)
 
     def state(self):
-        """(running guests, free GiB)"""
+        """(running guests, free GiB, the hour there)"""
         text = self.run('PATH="/opt/homebrew/bin:$PATH"\ntart list | awk \'NR > 1 && $NF != "stopped" {print $2}\'\n'
-                        "echo free $(( $(df -k /System/Volumes/Data | awk 'NR == 2 {print $4}') / 1048576 ))", limit=60)
+                        "echo free $(( $(df -k /System/Volumes/Data | awk 'NR == 2 {print $4}') / 1048576 )) $(env -u TZ date +%H)", limit=60)
         words = text.split()
-        return words[:-2], int(words[-1])
+        return words[:-3], int(words[-2]), int(words[-1])
 
 
 # ---------------------------------------------------------------- inputs on the host
@@ -299,11 +300,18 @@ def staged_release(host, folder, tag, wait_minutes):
 class Guests:
     """Admission: who may start a guest, and when. One caller at a time decides, in the queue's order."""
 
-    def __init__(self, host, most):
+    def __init__(self, host, most, ignore=None):
         self.host, self.most = host, most
+        self.ignore = ignore  # the reason given to go past the floors and the nightly window
         self.lock, self.active, self.crossed = threading.Lock(), {}, False
         self.lowest = None
         self.queue = []  # runs waiting for a slot; the first one gets the next
+
+    def require_open(self, hour):
+        """Inside the nightly window, waiting for a slot would only hold the host: stop instead."""
+        why = guest_floors.window_refusal(hour)
+        if why and not self.ignore:
+            raise Failed(f'{why}. Run it after that, or pass --ignore-floors "<reason>"')
 
     def refusal(self, running, free):
         """Why no guest may start now, or None. running: every guest up on the host."""
@@ -312,14 +320,14 @@ class Guests:
         if others:
             return "another guest is up: " + ", ".join(others)
         if not self.active:
-            return None if free >= guest_floors.START_GIB else f"{free} GiB free, {guest_floors.START_GIB} needed to start"
+            return None if self.ignore else guest_floors.floor_refusal(free)
         if len(self.active) >= self.most:
             return "every slot is in use"
         if len(running) < len(self.active):
             return "the first guest is not up yet"
         if self.crossed:
             return "free space crossed the go-on floor: one guest at a time from here"
-        return None if free >= guest_floors.SECOND_GIB else f"{free} GiB free, {guest_floors.SECOND_GIB} needed for a second guest"
+        return None if self.ignore else guest_floors.floor_refusal(free, second=True)
 
     def start(self, run, up):
         """Wait for this run's turn and a slot, then boot with up(second)."""
@@ -332,7 +340,8 @@ class Guests:
                 why, second = "", None
                 with self.lock:
                     if self.queue[0] == run and len(self.active) < self.most:
-                        running, free = self.host.state()
+                        running, free, hour = self.host.state()
+                        self.require_open(hour)
                         self.note(free)
                         why = self.refusal(running, free)
                         if why is None:
@@ -416,7 +425,9 @@ class Leg:
             self.deadline = self.started + LEG_LIMIT_S
             self.up = True
             # The check holds the host and has asked for its cores (hold_host), so no guest asks again.
+            ignore = self.check.args.ignore_floors
             self.timed("clone and boot", lambda: self.script("scripts/sandbox-up.sh", self.run_id, *source, *(["--allow-second"] if second else []),
+                                                             *(["--ignore-floors", ignore] if ignore else []),
                                                              env={"C11_RESERVE_NEED": "0"}))
         self.check.guests.start(self.run_id, up)
 
@@ -589,7 +600,7 @@ class Check:
         self.out = Path(args.out).resolve()
         self.out.mkdir(parents=True, exist_ok=True)
         self.host = Host()
-        self.guests = Guests(self.host, args.guests)
+        self.guests = Guests(self.host, args.guests, args.ignore_floors)
         self.public, self.apps, self.c11h, self.kit, self.stage = {}, {}, None, None, None
 
     def prepare(self):
@@ -622,6 +633,7 @@ class Check:
 
 def hold_host(check):
     """Hold the shared build host for this check, or stop with the numbered item release_hold.py prints."""
+    check.guests.require_open(check.host.state()[2])
     tool, state = str(REPO / "scripts/release_hold.py"), str(check.out / f"release-hold.{os.getpid()}.json")
     atexit.register(subprocess.run, [sys.executable, tool, "stop", "--state", state])
     if subprocess.run([sys.executable, tool, "start", "--state", state, "--host", check.host.name, "--parent", str(os.getpid()),
@@ -651,6 +663,12 @@ def report(check, choice, rows, times, mode):
     return 0 if ok else 1
 
 
+def reason(text):
+    if not text.strip() or text.startswith("-"):
+        raise argparse.ArgumentTypeError("needs a reason")
+    return text.strip()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -664,6 +682,7 @@ def main(argv=None):
         r.add_argument("--from", dest="base", help="the previous public release (default: the newest tag before --tag)")
         r.add_argument("--out", required=True)
         r.add_argument("--guests", type=int, choices=(1, 2), default=2)
+        r.add_argument("--ignore-floors", metavar="REASON", type=reason)
     r = sub.choices["run"]
     r.add_argument("--stage", required=True, help="release-local.sh's stage folder, on the Tart host")
     r.add_argument("--legs", help="run these instead of the selector's choice")

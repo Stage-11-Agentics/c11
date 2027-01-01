@@ -337,7 +337,8 @@ def run_once(root: Path, ref: str, force: bool = False) -> int:
         xcrun = Path("/usr/bin/xcrun")
         selectors = [f"-only-testing:{selector}" for _name, selector, _pattern in BENCHMARKS]
         argv = [
-            str(SLOT_RUNNER), "c11-perf-lane", str(xcodebuild),
+            # Through python3: a deploy can leave the file without its execute bit.
+            "/usr/bin/python3", str(SLOT_RUNNER), "c11-perf-lane", str(xcodebuild),
             "-project", str(worktree / "GhosttyTabs.xcodeproj"),
             "-scheme", "c11-unit", "-configuration", "Debug",
             "-destination", "platform=macOS",

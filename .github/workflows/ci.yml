@@ -139,6 +139,10 @@ jobs:
         if: matrix.group == 'rest'
         run: python3 tests/test_sandbox_stage_tar.py
 
+      - name: Validate when a sandbox guest may start
+        if: matrix.group == 'rest'
+        run: python3 tests/test_guest_floors.py
+
       - name: Validate the release check's leg choice and guest admission
         if: matrix.group == 'rest'
         run: python3 tests/test_release_check.py

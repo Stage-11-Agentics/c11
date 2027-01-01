@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("release_check", REPO / "scripts" / "release-check.py")
@@ -57,11 +58,11 @@ class Select(unittest.TestCase):
 
 
 class StandInHost:
-    def __init__(self, free, others=()):
-        self.free, self.up = free, list(others)
+    def __init__(self, free, others=(), hour=12):
+        self.free, self.up, self.hour = free, list(others), hour
 
     def state(self):
-        return list(self.up), self.free
+        return list(self.up), self.free, self.hour
 
 
 class Admission(unittest.TestCase):
@@ -115,6 +116,29 @@ class Admission(unittest.TestCase):
         threads[0].join(10)
         self.assertEqual(order[2], ("c", True, ["c11-sb-b"]))
         self.assertEqual(guests.queue, [])
+
+    def test_the_nightly_window_stops_the_check_and_an_override_goes_past_it_and_the_floors(self):
+        for hour, starts in ((1, True), (2, False), (5, False), (6, True)):
+            guests, booted = rc.Guests(StandInHost(100, hour=hour), 1), []
+            if starts:
+                guests.start("a", booted.append)
+            else:
+                with self.assertRaisesRegex(rc.Failed, "no guest starts from 2 to 6 AM"):
+                    guests.start("a", booted.append)
+            self.assertEqual(booted, [False] if starts else [], hour)
+        guests, booted = rc.Guests(StandInHost(41, hour=3), 1, ignore="the release can not wait"), []
+        guests.start("a", booted.append)
+        self.assertEqual(booted, [False])
+
+    def test_the_override_reaches_sandbox_up(self):
+        for ignore in (None, "the release can not wait"):
+            ran = []
+            leg = rc.Leg.__new__(rc.Leg)
+            leg.run_id, leg.steps = "a", []
+            leg.script = lambda *argv, **_: ran.append(argv)
+            leg.check = SimpleNamespace(args=SimpleNamespace(ignore_floors=ignore), guests=rc.Guests(StandInHost(100), 1, ignore))
+            leg.boot("--no-app")
+            self.assertEqual(ran, [("scripts/sandbox-up.sh", "a", "--no-app", *(["--ignore-floors", ignore] if ignore else []))])
 
     def test_a_failed_boot_gives_its_slot_back(self):
         guests = rc.Guests(StandInHost(100), 1)

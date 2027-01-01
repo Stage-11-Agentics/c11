@@ -126,8 +126,14 @@ def guest_floors(scripts: Path | None = None):
         spec = importlib.util.spec_from_file_location("c11_guest_floors", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        if not hasattr(module, "refusal"):
+            raise RuntimeError(f"{path} is from before the nightly window: test a newer commit")
         FLOORS = module
     return FLOORS
+
+
+def host_hour() -> int:
+    return guest_floors().host_hour()
 
 
 def vm_folder() -> Path:
@@ -229,9 +235,7 @@ def guest_gate(running_vms: list[str], sandbox_activity_age_s: float | None, loa
         return f"sandbox activity {int(sandbox_activity_age_s)}s ago"
     if load is not None and load >= MAX_LOAD:
         return f"one-minute load {load}"
-    if free < guest_floors().START_GIB:
-        return f"only {free:.0f} GiB free"
-    return None
+    return guest_floors().refusal(free, host_hour())
 
 
 def open_tickets(tasks: list[dict]) -> list[dict]:
@@ -670,7 +674,7 @@ class Guest:
         lock.acquire(budget(deadline, 120), lambda: self.yielded)
         try:
             self._check(deadline)
-            reason = guest_gate(running_vms(), None, None, guest_floors().START_GIB)
+            reason = guest_gate(running_vms(), None, None, free_gib(vm_folder()))
             if reason:
                 raise BlockingIOError(reason)
             self._tart(deadline, "clone", GOLDEN, self.vm)

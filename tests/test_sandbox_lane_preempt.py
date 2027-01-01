@@ -77,6 +77,7 @@ import importlib.util, sys, time
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("lane", sys.argv[1])
 lane = importlib.util.module_from_spec(spec); spec.loader.exec_module(lane)
+lane.free_gib, lane.host_hour = (lambda _path: 200.0), (lambda: 12)
 guest = lane.Guest("20261115T040000-aaaaaa", Path(sys.argv[2]), {}, Path(sys.argv[2]))
 try:
     guest.boot(time.monotonic() + 600)
@@ -141,7 +142,7 @@ class SandboxLanePreempt(unittest.TestCase):
                    FAKE_TART_STATE=str(self.state), FAKE_TART_CALLS=str(self.calls),
                    FAKE_TART_PIDS=str(self.fake_pids),
                    C11_SANDBOX_LANE_YIELD_S=str(YIELD_S), C11_HOST_TESTS_SANDBOX_ROOT=str(self.root),
-                   C11_HOST_TESTS_TART=str(self.tart))
+                   C11_HOST_TESTS_TART=str(self.tart), C11_SANDBOX_TEST_STATE="200,12")
         env.update(extra)
         return env
 

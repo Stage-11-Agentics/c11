@@ -84,18 +84,6 @@ def load_host_lane(worktree: Path):
     return ht
 
 
-def guest_class(ht):
-    class LaneGuest(ht.Guest):
-        def _tart(self, deadline, *args):
-            # Guest.boot holds the clone lock here, so nothing else can start a clone after this look.
-            if args[0] == "clone":
-                free = ht.free_gib(ht.vm_folder())
-                if free < ht.guest_floors().START_GIB:
-                    raise BlockingIOError(f"only {free:.0f} GiB free")
-            super()._tart(deadline, *args)
-    return LaneGuest
-
-
 # ---------------------------------------------------------------- decisions
 
 def newest_release(document: dict) -> tuple[str, str]:
@@ -229,7 +217,7 @@ def run_guest(ht, run_id: str, run_dir: Path, products: Path, staged: Path, work
                               str(worktree / "scripts" / "sandbox-common.sh")],
                              check=True, capture_output=True, text=True, timeout=30).stdout
     deadline = time.monotonic() + GUEST_TIMEOUT_S
-    guest = guest_class(ht)("dsh-" + run_id, run_dir, live, root)
+    guest = ht.Guest("dsh-" + run_id, run_dir, live, root)
     timing["vm"] = guest.vm
 
     def step(fn, *args, cap: float | None = None, **kwargs):
@@ -339,6 +327,9 @@ def run_once(root: Path, state: Path, ref: str, force: bool, dry_run: bool) -> i
         event("prepare-failed", error=str(error))
         return 1
     ht = load_host_lane(worktree)  # the tested commit's own copy
+    if not hasattr(ht, "host_hour"):  # it would start a guest in the nightly window
+        event("prepare-failed", error=f"{tip[:10]} is from before the guests' nightly window: test a newer commit")
+        return 1
 
     def on_signal(signum, _frame):
         raise ht.Abort(signum)

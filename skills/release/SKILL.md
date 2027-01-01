@@ -273,9 +273,11 @@ scripts/release-check.py feed --tag vX.Y.Z --out <evidence folder>    # after pu
 - **After publishing, one update from the real public feed** (`feed`), and no more.
 - **Guests on the Tart host** (floors in `scripts/guest_floors.py`): the first starts only with no
   other guest up and 50 GiB free, the second only beside the first, with no other owner's guest up
-  and 60 GiB free. Under 40 GiB with a guest up, no second guest starts from then on; tell the host's
-  owner, as for any guest that lives past 30 minutes. No build of yours runs there while a guest is
-  up, and a release build stays at `-jobs 12`.
+  and 60 GiB free. From 2 to 6 AM on that host none starts and the check stops at once;
+  `--ignore-floors "<reason>"` goes past the floors and those hours. Under 40 GiB with a
+  guest up, no second guest starts from then on; tell the host's owner, as for any guest that lives
+  past 30 minutes. No build of yours runs there while a guest is up, and a release build stays at
+  `-jobs 12`.
 - It exits 0 only when every chosen leg passed. `report.md` has the table for the release PR,
   `timings.json` every step's seconds, and each leg's folder its checks, screenshots and logs. Look at
   `update/4-end.png` before you ask for the tag.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build c11's agent guest images: copies of c11's sandbox goldens with node and the agent CLIs.
-# Usage: scripts/c11-guest-image.sh build <a|b> [--max-load N]
+# Usage: scripts/c11-guest-image.sh build <a|b> [--max-load N] [--ignore-floors "<reason>"]
 #        scripts/c11-guest-image.sh status
 # Runs on the Tart host (the build host). docs/c11-guest-agents.md says what is in the image and why.
 set -euo pipefail
@@ -22,6 +22,7 @@ MIN_FREE_GB=60
 usage() {
   cat <<'EOF'
 Usage: scripts/c11-guest-image.sh build <a|b> [--max-load N] [--min-free-gb N]
+                                         [--ignore-floors "<reason>"]
        scripts/c11-guest-image.sh status
 
 build a   c11-sandbox-golden   -> c11h-sandbox-golden
@@ -38,7 +39,10 @@ credential is ever placed in the image.
 Refuses below --min-free-gb free (default 60; lower it only on an explicit
 exception), at one-minute load >= --max-load (default 30),
 when the slot's serial is in use, or when two guests are already running.
-A build boots a guest: it takes one of the build host's two guest slots.
+A build boots a guest: it takes one of the build host's two guest slots, and
+it starts only where sandbox-up.sh would start one (scripts/guest_floors.py:
+the free-space floors, and not from 2 to 6 AM). --ignore-floors "<reason>"
+builds anyway; the reason is printed and kept in the image's VERSIONS record.
 
 status prints each image's state and /opt/c11h/VERSIONS record.
 EOF
@@ -65,9 +69,11 @@ fi
 
 slot="${1:-}"; shift || true
 max_load=30
+ignore_floors=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --max-load) max_load="${2:?--max-load needs a number}"; shift 2 ;;
+    --ignore-floors) ignore_floors="$(sandbox_floor_reason "${2:-}")" || exit 1; shift 2 ;;
     --min-free-gb) MIN_FREE_GB="${2:?--min-free-gb needs a number}"; shift 2 ;;
     *) sandbox_die "unexpected argument: $1" ;;
   esac
@@ -82,6 +88,15 @@ esac
 sandbox_validate_token "image" "$target" '^c11-[A-Za-z0-9._-]{1,58}$'
 run_id="c11-img-$slot"
 
+# Asked here, before a download, and again under the clone lock, right before the clone.
+floor_flags=" --allow-second"
+[[ -z "$ignore_floors" ]] || floor_flags+=" --ignore $(printf '%q' "$ignore_floors")"
+verdict="$(sandbox_on_host <<EOF
+$(sandbox_host_floors)
+guest_floor_check$floor_flags
+EOF
+)" && [[ -n "$verdict" ]] || sandbox_die "${verdict:-could not read the free space and hour, so no guest starts}"
+echo "sandbox: $verdict" >&2
 free_gb="$(df -g "$HOME/.tart" | awk 'NR==2 {print $4}')"
 (( free_gb >= MIN_FREE_GB )) || sandbox_die "only ${free_gb} GB free under ~/.tart; a new image needs ${MIN_FREE_GB}"
 load1="$(sysctl -n vm.loadavg | awk '{print int($2)}')"
@@ -171,6 +186,8 @@ PATH="/opt/homebrew/bin:$PATH" /bin/zsh -s <<EOF
 set -eu
 setopt pipefail no_hup no_monitor
 $(sandbox_host_prelude)
+$(sandbox_host_floors)
+floors_ignored=$(printf '%q' "$ignore_floors")
 run_id=$(printf '%q' "$run_id")
 slot_golden=$(printf '%q' "$slot_golden")
 target=$(printf '%q' "$target")
@@ -223,6 +240,8 @@ while IFS= read -r line; do
   used="\$(cat "\$root/runs/\${f[2]#c11-sb-}/golden" 2>/dev/null || print -r -- "\$golden")"
   [[ "\$used" != "\$slot_golden" ]] || die "serial slot \$slot_golden is in use by \${f[2]}; build the other slot or wait"
 done < <("\$tart" list)
+floors_verdict="\$(guest_floor_check$floor_flags)" || die "\${floors_verdict:-could not read the free space and hour, so no guest starts}"
+[[ -n "\$floors_verdict" ]] || die "the floor check gave no answer, so no guest starts"
 mkdir -p "\$root/runs/\$run_id"
 # Recorded before boot, under the lock: every sandbox-up now counts this VM against the slot.
 print -r -- "\$slot_golden" > "\$root/runs/\$run_id/golden"
@@ -258,6 +277,7 @@ done
 (( ok )) || die "ssh to \$vm did not come up"
 guest_ssh_run "\$ip" '/usr/bin/sudo -n /bin/mkdir -p /opt/c11h && /usr/bin/sudo -n /usr/bin/tar -xzf - -C /opt/c11h' < "\$tarball"
 versions="\$(print -r -- '${install_b64}' | /usr/bin/base64 -D | guest_ssh "\$ip")" || die "install in \$vm failed"
+[[ -z "\$floors_ignored" ]] || versions+=\$'\n'"floors_ignored=\$floors_ignored"
 print -r -- "\$versions" > "\$record"
 print -r -- "\$versions"
 print -r -- '/usr/bin/sudo -n /sbin/shutdown -h now >/dev/null 2>&1 &' | guest_ssh "\$ip" || true

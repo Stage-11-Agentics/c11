@@ -137,6 +137,8 @@ The scripts run on the laptop (or wherever you invoke them) and talk to the Tart
 
 - Take a mkdir lock at `~/.c11-sandbox/clone.lock` around the running-guest count and the clone. A dead owner's lock is replaced. An empty pid file is still being written, so a waiter retries instead of taking the lock. The lock is released once `tart list` shows the new guest as not stopped, so the SSH session is not held for the rest of boot.
 - Refuse if any guest is already running, unless `--allow-second` is passed, and refuse always if two are already not stopped. A suspended guest counts, because it can still hold a macOS VM slot.
+- Refuse under 50 GiB free on the Tart host (60 beside a running guest), and from 2 to 6 AM host local time, while the host rebuilds its Spotlight index (`scripts/guest_floors.py`), before the upload and again under the lock. `scripts/sandbox-up.sh --check` asks without starting anything: exit 0 allowed, 1 refused, 2 no answer.
+- `--ignore-floors "<reason>"` starts one anyway. The reason is printed and kept in the run's `meta.env` (`FLOORS_IGNORED`) and `runs/<run-id>/floors_ignored`. An e2e runner has no such flag: start its guest with `sandbox-up.sh`, then pass the runner `--reuse`.
 - Pick the golden image no running `c11-sb-*` guest came from: `c11-sandbox-golden` first, else `c11-sandbox-golden-b`. The choice goes in `runs/<run-id>/golden` under the clone lock, before boot, so a concurrent `sandbox-up` sees it. A guest with no record counts against the first golden.
 - `tart clone <golden> c11-sb-<run-id>`
 - `tart set` passes `--cpu 4 --memory 8192 --display 1440x900 --random-mac` and never passes `--random-serial`. A missing or not-stopped golden fails before `tart set`.

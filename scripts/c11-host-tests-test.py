@@ -4,7 +4,9 @@
 No VM, build, real tart or board is touched: tart and lattice are file-driven fakes on a
 throwaway HOME, and the guest's yield watcher deletes only the fake VM.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -75,6 +77,7 @@ for name, body in (("tart", FAKE_TART), ("lattice", FAKE_LATTICE)):
 spec = importlib.util.spec_from_file_location("lane", HERE / "c11-host-tests.py")
 lane = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lane)
+lane.free_gib, lane.host_hour = (lambda _path: 200.0), (lambda: 12)  # never this machine's own
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 
@@ -129,8 +132,36 @@ class GuestGate(unittest.TestCase):
         self.assertIsNotNone(lane.guest_gate([], None, 1.0, 20))
 
     def test_a_guest_starts_at_50_gib_free_and_not_under(self):
-        self.assertEqual(lane.guest_gate([], None, 1.0, 49), "only 49 GiB free")
+        self.assertEqual(lane.guest_gate([], None, 1.0, 49), "49 GiB free, 50 needed to start a guest")
         self.assertIsNone(lane.guest_gate([], None, 1.0, 50))
+
+    def test_no_guest_starts_in_the_nightly_window(self):
+        for hour, open_ in ((1, True), (2, False), (5, False), (6, True)):
+            with patch.object(lane, "host_hour", lambda: hour):
+                self.assertEqual(lane.guest_gate([], None, 1.0, 200) is None, open_, hour)
+
+    def test_a_run_in_the_window_is_skipped_and_logged_not_failed(self):
+        root, built = T / "window", []
+        said = io.StringIO()
+        with patch.multiple(lane, prepare_worktree=lambda *_: (HERE.parent, A), host_hour=lambda: 3, load_average=lambda: 1.0,
+                            build_for_testing=lambda *a: built.append(a)), contextlib.redirect_stdout(said):
+            self.assertEqual(lane.run(root, "main", False, False), 0)
+        event = lane.read_jsonl(root / "state" / "events.jsonl")[-1]
+        self.assertEqual(event["event"], "deferred")
+        self.assertIn("no guest starts from 2 to 6 AM", event["reason"])
+        self.assertIn("deferred: it is past 3 AM", said.getvalue())
+        self.assertEqual((built, lane.read_jsonl(root / "records" / "runs.jsonl")), ([], []))
+
+    def test_the_window_and_the_floor_are_asked_again_under_the_clone_lock(self):
+        for run, given, why in (("aaaaa1", {"host_hour": lambda: 2}, "past 2 AM"), ("aaaaa2", {"free_gib": lambda _: 49.0}, "49 GiB free")):
+            state, calls = fake_tart({"c11-sandbox-golden": "stopped"})
+            guest = lane.Guest("20261115T060000-" + run, T, {})
+            try:
+                with patch.multiple(lane, **given), self.assertRaisesRegex(BlockingIOError, why):
+                    guest.boot(time.monotonic() + 60)
+            finally:
+                guest.teardown()
+            self.assertNotIn("clone", [c[0] for c in tart_calls(calls)])
 
     def test_the_shell_gets_the_same_floors(self):
         import subprocess

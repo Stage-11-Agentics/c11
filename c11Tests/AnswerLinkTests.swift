@@ -12,42 +12,44 @@ final class AnswerLinkTests: XCTestCase {
 
     // MARK: The link
 
+    private let ask = "0123456789abcdef"
+
     func testReadsOnePanelOneLineAndTheQuestionItIsFor() throws {
-        XCTAssertEqual(try AnswerLink.parse("c11://answer/\(id)?text=Yes%2C%20merge%20it").get(),
-                       AnswerLink(panelID: id, text: "Yes, merge it", expectation: FeedAnswerExpectation()))
-        XCTAssertEqual(try AnswerLink.parse("c11://answer/\(id)?ask=0123456789ABCDEF&text=ok&raised=5").get().expectation,
-                       FeedAnswerExpectation(askID: "0123456789abcdef", raisedAtMs: 5))
-        XCTAssertEqual(try AnswerLink.parse(" C11://Answer/\(id.uuidString.lowercased())?raised=1798779653123&text=1%2B1%20%26%20%C3%A9 ").get(),
-                       AnswerLink(panelID: id, text: "1+1 & é", expectation: FeedAnswerExpectation(raisedAtMs: 1_798_779_653_123)))
+        XCTAssertEqual(try AnswerLink.parse("c11://answer/\(id)?text=Yes%2C%20merge%20it&ask=\(ask)").get(),
+                       AnswerLink(panelID: id, text: "Yes, merge it", askID: ask))
+        XCTAssertEqual(try AnswerLink.parse(" C11://Answer/\(id.uuidString.lowercased())?ask=\(ask.uppercased())&text=1%2B1%20%26%20%C3%A9 ").get(),
+                       AnswerLink(panelID: id, text: "1+1 & é", askID: ask))
     }
 
     func testRefusesEveryOtherSpelling() {
-        for tail in ["", "?", "?text", "?raised=5", "?text=a&text=b", "?text=a&raised=1&raised=2", "?text=a&by=operator",
-                     "?text=a&raised=", "?text=a&ask=", "?text=a&ask=0123", "?text=a&ask=0123456789abcdeg",
-                     "?text=a&ask=0123456789abcdef&ask=0123456789abcdef", "?text=a&raised=-1", "?text=a&raised=1.5", "?text=a&raised=99999999999999999999",
-                     "?text=a#x", "?text=a+b", "?text=a b", "?text=é", "?text=%FF", "/extra?text=a", "?text=a&"] {
+        let whole = "?text=a&ask=\(ask)"
+        for tail in ["", "?", "?text=a", "?ask=\(ask)", "?text&ask=\(ask)", whole + "&text=b", whole + "&ask=\(ask)", whole + "&by=operator",
+                     whole + "&raised=1798779653123", "?text=a&raised=1798779653123", "?text=a&ask=", "?text=a&ask=0123",
+                     "?text=a&ask=0123456789abcdeg", whole + "#x", whole + "&", "?text=a+b&ask=\(ask)", "?text=a b&ask=\(ask)",
+                     "?text=é&ask=\(ask)", "?text=%FF&ask=\(ask)", "/extra" + whole] {
             XCTAssertEqual(AnswerLink.parse("c11://answer/\(id)\(tail)"), .failure(.malformed), tail)
         }
-        for href in ["c11://answer/panel:10?text=a", "c11://answer/?text=a", "c11://answer?text=a",
-                     "c11://user@answer/\(id)?text=a", "c11://answer:80/\(id)?text=a", "c11h://answer/\(id)?text=a", // c11-2.0:keep (hidden alias)
-                     "c11://panel/\(id)?text=a"] {
-            XCTAssertEqual(AnswerLink.parse(href), .failure(.malformed), href)
+        for href in ["c11://answer/panel:10", "c11://answer/", "c11://answer", "c11://user@answer/\(id)", "c11://answer:80/\(id)",
+                     "c11h://answer/\(id)", "c11://panel/\(id)"] { // c11-2.0:keep (hidden alias)
+            XCTAssertEqual(AnswerLink.parse(href + whole), .failure(.malformed), href)
         }
     }
 
     func testRefusesTextThatIsNotOneLineOfProse() {
         for text in ["", "%20", "a%0Ab", "a%0D", "a%0A", "a%E2%80%A8b", "a%C2%85b", "%1B%5B31m", "a%09b", "a%00", "a%C2%9Bb", "a%7F",
                      // Invisible or reordering: a tag letter, a right-to-left override, a zero-width space, a filler.
-                     "Yes%F3%A0%81%A1", "a%E2%80%AEb", "a%E2%80%8Bb", "a%E3%85%A4b"] {
-            XCTAssertEqual(AnswerLink.parse("c11://answer/\(id)?text=\(text)"), .failure(.text), text)
+                     "Yes%F3%A0%81%A1", "a%E2%80%AEb", "a%E2%80%8Bb", "a%E3%85%A4b",
+                     // Runs of joiners and emoji marks, which could carry hidden text.
+                     "a%E2%80%8D%E2%80%8Db", "a%E2%80%8D", "%E2%80%8Da", "a%EF%B8%8F%EF%B8%8Eb", "a%E2%80%8D%EF%B8%8Fb"] {
+            XCTAssertEqual(AnswerLink.parse("c11://answer/\(id)?ask=\(ask)&text=\(text)"), .failure(.text), text)
         }
         for count in [AnswerLink.maximumTextScalars + 1, AnswerLink.maximumHrefBytes] {
-            let long = "c11://answer/\(id)?text=" + String(repeating: "x", count: count)
+            let long = "c11://answer/\(id)?ask=\(ask)&text=" + String(repeating: "x", count: count)
             XCTAssertEqual(AnswerLink.parse(long), .failure(.tooLong), "\(count)")
         }
-        XCTAssertEqual(try? AnswerLink.parse("c11://answer/\(id)?text=%F0%9F%91%A9%E2%80%8D%F0%9F%9A%80%E2%9D%A4%EF%B8%8F").get().text, "👩‍🚀❤️")
+        XCTAssertEqual(try? AnswerLink.parse("c11://answer/\(id)?ask=\(ask)&text=%F0%9F%91%A9%E2%80%8D%F0%9F%9A%80%E2%9D%A4%EF%B8%8F%E2%80%8D%F0%9F%94%A5").get().text, "👩‍🚀❤️‍🔥")
         let longest = String(repeating: "x", count: AnswerLink.maximumTextScalars)
-        XCTAssertEqual(try? AnswerLink.parse("c11://answer/\(id)?text=\(longest)").get().text, longest)
+        XCTAssertEqual(try? AnswerLink.parse("c11://answer/\(id)?ask=\(ask)&text=\(longest)").get().text, longest)
     }
 
     /// The rule `c11 feed answer` and the link share.
@@ -110,7 +112,7 @@ final class AnswerLinkTests: XCTestCase {
     private func verdict(_ click: PanelLinkWebClick, markdown: Bool = false, remoteViewer: Bool = false,
                          keydown: Bool? = nil, age: Double? = 5_000) -> PanelLinkWebClick.Verdict {
         click.answerVerdict(isMarkdownRenderer: markdown, refusesPanelLinks: remoteViewer,
-                            press: AnswerLinkPress(isKeydownOnLink: keydown ?? (click.kind == .keyboard), pageAgeMs: age),
+                            press: AnswerLinkPress(isKeydownOnLink: keydown ?? (click.kind == .keyboard), settledMs: age),
                             settleInterval: 0.5)
     }
 
@@ -125,11 +127,13 @@ final class AnswerLinkTests: XCTestCase {
     }
 
     func testTheListenersReportIsReadStrictly() {
-        XCTAssertFalse(AnswerLinkPress([:]).isKeydownOnLink)
-        XCTAssertNil(AnswerLinkPress([:]).pageAgeMs)
-        let press = AnswerLinkPress(["keydownOnLink": true, "pageAge": 612.0])
-        XCTAssertTrue(press.isKeydownOnLink)
-        XCTAssertEqual(press.pageAgeMs, 612)
+        XCTAssertFalse(AnswerLinkPress([:], windowKeyFor: 9).isKeydownOnLink)
+        XCTAssertNil(AnswerLinkPress([:], windowKeyFor: 9).settledMs)
+        let body: [String: Any] = ["keydownOnLink": true, "pageAge": 612.0]
+        XCTAssertTrue(AnswerLinkPress(body, windowKeyFor: nil).isKeydownOnLink)
+        XCTAssertEqual(AnswerLinkPress(body, windowKeyFor: nil).settledMs, 612)
+        XCTAssertEqual(AnswerLinkPress(body, windowKeyFor: 9).settledMs, 612)
+        XCTAssertEqual(AnswerLinkPress(body, windowKeyFor: 0.2).settledMs, 200, "a popup over the page just closed")
     }
 
     func testAPlainClickOrReturnOnALocalPageIsAdmitted() {
@@ -205,46 +209,36 @@ final class AnswerLinkTests: XCTestCase {
                                flagRaisedAt: reason == nil ? nil : Date(timeIntervalSince1970: seconds), suppressed: false)
     }
 
-    func testARaisedTimeMatchesOnlyItsOwnFlag() {
-        func accepts(_ raised: Int64, _ attention: PanelAttentionSnapshot) -> Bool {
-            FeedAnswerExpectation(raisedAtMs: raised).accepts(attention: attention, turnEndedAtMs: 7)
-        }
-        XCTAssertTrue(accepts(1_798_779_653_124, flag("Merge?")))
-        XCTAssertTrue(accepts(1_798_779_653_123, flag("Merge?")), "a truncated time")
-        XCTAssertFalse(accepts(1_798_779_653_126, flag("Merge?")))
-        XCTAssertFalse(accepts(1_798_779_600_000, flag("Merge?")))
-        XCTAssertFalse(accepts(1_798_779_653_124, flag(nil)), "the flag is down")
+    private func askID(_ flag: PanelAttentionSnapshot, turnEndedAtMs: Int64? = nil) -> String? {
+        FeedAskID.current(attention: flag, turnEndedAtMs: turnEndedAtMs)
+    }
+
+    private func row(kind: FeedKind?, openedAtMs: Int64? = nil, flag: FeedFlagFact? = nil) -> FeedRow {
+        FeedRow(workspaceID: UUID(), panelID: id, kind: kind, prompt: nil, options: nil, promptAvailable: false, source: nil,
+                sourceRank: nil, openedAtMs: openedAtMs, state: nil, requestID: nil, confirmation: nil, blocking: nil, flag: flag)
     }
 
     /// An edit to a flag's reason keeps its raise time, so the time alone
-    /// would let yesterday's "Yes" answer today's question.
+    /// would let an old "Yes" answer a new question.
     func testAnAskIDNamesTheQuestionInItsOwnWords() throws {
-        let asked = flag("Merge PR 12?")
-        let row = FeedRow(workspaceID: UUID(), panelID: id, kind: nil, prompt: nil, options: nil, promptAvailable: false,
-                          source: nil, sourceRank: nil, openedAtMs: nil, state: nil, requestID: nil, confirmation: nil,
-                          blocking: nil, flag: FeedFlagFact(reason: "Merge PR 12?", raisedAtMs: 1_798_779_653_124, callerPanelID: nil))
-        let askID = try XCTUnwrap(row.jsonObject()["ask_id"] as? String)
-        XCTAssertEqual(askID.count, 16)
-        let drawn = FeedAnswerExpectation(askID: askID, raisedAtMs: 1_798_779_653_124)
-        XCTAssertTrue(drawn.accepts(attention: asked, turnEndedAtMs: nil))
-        XCTAssertFalse(drawn.accepts(attention: flag("Delete the database?"), turnEndedAtMs: nil))
-        XCTAssertFalse(drawn.accepts(attention: flag("Merge PR 12?", kind: PanelFlagKind(id: "merge-issue", name: "Merge Issue", color: .red, emoji: nil)),
-                                     turnEndedAtMs: nil))
-        XCTAssertFalse(drawn.accepts(attention: flag("Merge PR 12?", at: 1_798_779_700), turnEndedAtMs: nil))
-        XCTAssertFalse(drawn.accepts(attention: flag(nil), turnEndedAtMs: 7))
+        let fact = FeedFlagFact(reason: "Merge PR 12?", raisedAtMs: 1_798_779_653_124, callerPanelID: nil)
+        let drawn = try XCTUnwrap(row(kind: nil, flag: fact).jsonObject()["ask_id"] as? String)
+        XCTAssertEqual(drawn.count, 16)
+        XCTAssertEqual(askID(flag("Merge PR 12?")), drawn)
+        XCTAssertEqual(askID(flag("Merge PR 12?"), turnEndedAtMs: 7), drawn, "a flag speaks for its panel")
+        XCTAssertNotEqual(askID(flag("Merge PR 13?")), drawn)
+        XCTAssertNotEqual(askID(flag("Merge PR 12?", at: 1_798_779_700)), drawn)
+        let kind = PanelFlagKind(id: "merge-issue", name: "Merge Issue", color: .red, emoji: nil)
+        XCTAssertNotEqual(askID(flag("Merge PR 12?", kind: kind)), drawn)
+        XCTAssertNil(askID(flag(nil)), "the flag is down")
     }
 
-    func testAFinishedTurnsButtonAnswersThatTurnOnly() throws {
-        let row = FeedRow(workspaceID: UUID(), panelID: id, kind: .turnEnd, prompt: nil, options: nil, promptAvailable: false,
-                          source: nil, sourceRank: nil, openedAtMs: 7, state: nil, requestID: nil, confirmation: nil,
-                          blocking: false, flag: nil)
-        let drawn = FeedAnswerExpectation(askID: try XCTUnwrap(row.askID))
-        XCTAssertTrue(drawn.accepts(attention: flag(nil), turnEndedAtMs: 7))
-        XCTAssertFalse(drawn.accepts(attention: flag(nil), turnEndedAtMs: 8), "a later turn")
-        XCTAssertFalse(drawn.accepts(attention: flag("Merge?"), turnEndedAtMs: 7), "a flag raised since")
-        let unbound = FeedAnswerExpectation()
-        XCTAssertTrue(unbound.accepts(attention: flag(nil), turnEndedAtMs: 8))
-        XCTAssertFalse(unbound.accepts(attention: flag("Merge?"), turnEndedAtMs: 8), "an unbound link never answers a flag")
+    func testAFinishedTurnsAskIDNamesThatTurn() throws {
+        let drawn = try XCTUnwrap(row(kind: .turnEnd, openedAtMs: 7).askID)
+        XCTAssertEqual(askID(flag(nil), turnEndedAtMs: 7), drawn)
+        XCTAssertNotEqual(askID(flag(nil), turnEndedAtMs: 8), drawn, "a later turn")
+        XCTAssertNotEqual(askID(flag("Merge?"), turnEndedAtMs: 7), drawn, "a flag raised since")
+        XCTAssertNil(row(kind: .question, openedAtMs: 7).askID, "a blocking question is not answered this way")
     }
 
     // MARK: The receipt
@@ -276,7 +270,7 @@ final class AnswerLinkTests: XCTestCase {
     func testAnEmptyOrMultilineAnswerNeverReachesThePanel() {
         let controller = TerminalController.makeForTesting()
         for (text, expected) in [("", "empty_answer"), ("  ", "empty_answer"), ("a\nb", "multiline_unsupported"), ("\u{1B}x", "not_prose")] {
-            let result = controller.answerFromLink(AnswerLink(panelID: id, text: text, expectation: FeedAnswerExpectation()), workspaceID: UUID())
+            let result = controller.answerFromLink(AnswerLink(panelID: id, text: text, askID: ask), workspaceID: UUID())
             guard case .err(let code, _, _) = result else { return XCTFail(text) }
             XCTAssertEqual(code, expected)
         }

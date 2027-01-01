@@ -141,7 +141,7 @@ def raise_flag(reason='Merge it?'):
     call('flag.raise', workspace_id=B, panel_id=SEAT, caller_panel_id=SEAT, reason=reason)
     row = wait_for(lambda: (feed_row() or {}).get('flag') and feed_row(), 'flag row')
     time.sleep(.3)
-    return dict(ask=row['ask_id'], raised=row['flag']['raised_at_ms'])
+    return dict(ask=row['ask_id'])
 
 
 def notice():
@@ -242,12 +242,17 @@ link('\x1b[31mred', asked)
 expect('escape sequence', click, 'invalid_answer_text', flag_up=True)
 link('x' * 501, asked)
 expect('over 500 characters', click, 'invalid_answer_tooLong', flag_up=True)
-link(bound=dict(raised=asked['raised'] - 60_000))
-expect('stale raised', click, 'answer_changed', flag_up=True)
 link()
-expect('no question named while a flag is up', click, 'answer_changed', flag_up=True)
+expect('no ask', click, 'invalid_answer_malformed', flag_up=True)
+link(bound=dict(raised=1798779653123))
+expect('raised instead of ask', click, 'invalid_answer_malformed', flag_up=True)
+call('flag.lower', workspace_id=B, panel_id=SEAT, by='agent')
+old, asked = asked, raise_flag('Still waiting?')
+link(bound=old)
+expect('same words raised again later', click, 'answer_changed', flag_up=True)
+at_first = feed_row()['flag']['raised_at_ms']
 old, asked = asked, raise_flag('Reworded: delete it?')
-assert old['raised'] == asked['raised'] and old['ask'] != asked['ask'], (old, asked)
+assert feed_row()['flag']['raised_at_ms'] == at_first and old != asked, (old, asked)
 link(bound=old)
 expect('question reworded in place', click, 'answer_changed', flag_up=True)
 href = link(bound=asked)
@@ -260,7 +265,7 @@ closed = call('panel.create', workspace_id=A, type='terminal')['panel_id']
 call('panel.close', workspace_id=A, panel_id=closed)
 call('panel.focus', workspace_id=A, panel_id=SOURCE)
 time.sleep(.4)
-link(panel=closed)
+link(bound=asked, panel=closed)
 expect('closed panel', click, 'answer_closed', flag_up=True)
 
 page(f'''(()=>{{const f=document.createElement("iframe");f.id="frame";f.style="width:420px;height:120px";
@@ -326,7 +331,7 @@ for path in Path.home().glob('Library/Application Support/*/events/events-*.ndjs
         if event.get('type') == 'flag.lowered' and SEAT in line:
             lowered.append(event.get('payload', event))
 print('flag.lowered', json.dumps(lowered), flush=True)
-answers = [(e.get('by'), e.get('answer')) for e in lowered]
+answers = [(e.get('by'), e.get('answer')) for e in lowered if e.get('answer')]
 assert answers == [('operator', a) for a in ('Yes, merge it', 'double', 'by Return', 'Yes, merge it')], answers
 assert submits() == ['Yes, merge it', 'double', 'by Return', 'Yes, merge it'], submits()
 

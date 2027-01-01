@@ -311,7 +311,7 @@ selected workspace, so it is gated on native operator input:
   and a matching native mouse-up (within 2 points) or Return recorded by the
   web view within one second. A recent input alone never grants navigation.
   Known fail-closed gap: the listener's pattern
-  (`PanelLinkActivation.swift:560`) matches `c11://` but not the `c11h://`
+  (`PanelLinkActivation.swift:561`) matches `c11://` but not the `c11h://`
   alias, so a `c11h://` anchor in a web view never activates and its
   navigation is cancelled like any other panel link.
 - Browser origins are limited to main-frame `file://` pages, HTTP(S) on
@@ -419,9 +419,9 @@ selected workspace, so it is gated on native operator input:
   rendering; activation still goes through the gate above.
 
 Answer links (C11-798). `c11://answer/<panel-uuid>?text=<one percent-encoded
-line>`, with `&ask=<ask_id>`, `&raised=<raised_at_ms>` or both, types that line
-into that panel and submits it, as the operator. It is the one path by which a page puts
-words in front of an agent, so it is narrower than a panel link:
+line>&ask=<ask_id>` types that line into that panel and submits it, as the
+operator. It is the one path by which a page puts words in front of an agent,
+so it is narrower than a panel link:
 
 - **Only the operator's own press.** It arrives through the same isolated
   listener and passes the same native-input policy as a panel link (trusted
@@ -429,11 +429,13 @@ words in front of an agent, so it is narrower than a panel link:
   foreign `target`, a matching native mouse-up or Return within one second, no
   socket command in flight). In addition, Return counts only as a keydown
   while the link itself has focus: one pressed elsewhere, whose focus the page
-  then moved onto the link, reaches WebKit as a click and is refused. And a
-  mouse press is a single click on a page that has been up for at least a
-  double-click's length (0.5 s or more; a page that comes back from history
-  starts again), so a website cannot ask for a double-click, swap in a local
-  page on the first click and have the second land on its button.
+  then moved onto the link, reaches WebKit as a click and is refused. A mouse
+  press is a single click. And either press comes only after the page has been
+  up, in a window that has been key, for at least a double-click's length (the
+  system's interval, never under 0.5 s; the clock starts again when the page
+  finishes loading or comes back from history). So a website cannot ask for a
+  double-click, swap in a local page or close the popup that covers one on the
+  first click, and have the second land on its button.
 - **Only the operator's local page.** The main frame must be a `file://` page or
   HTTP(S) on `localhost`, `127.0.0.1` or `::1`, and the page the web view shows
   must have that same origin, so an inherited origin (`about:blank`, `blob:`)
@@ -453,15 +455,21 @@ words in front of an agent, so it is narrower than a panel link:
   one line of at most 500 characters. Any control character (C0, DEL, C1) is
   refused, in `feed answer` too, so a prompt never receives an escape sequence.
   So are invisible and reordering characters, in a link only, because the
-  receipt could not show them. Empty text is refused; in `feed answer` it opens
-  the panel instead. The press never changes the selected workspace.
-- **Only the question it was drawn for.** `ask` is a feed row's `ask_id`, a
-  digest of the panel and the flag's raise time, kind and reason, or of the
-  panel and the finished turn's time. It is compared with the live flag and
-  journal before the paste and again before the Return. `raised` compares the
-  raise time alone, which an edit to a flag's reason keeps, so a link that
-  carries only `raised` can answer a question reworded in place. A link with
-  neither never answers a flag, but answers whichever turn finished last.
+  receipt could not show them; a single joiner or emoji mark after a visible
+  character is ordinary text and passes. Empty text is refused; in `feed
+  answer` it opens the panel instead. The press never changes the selected
+  workspace.
+- **Only the question it was drawn for.** `ask` is required. It is the feed
+  row's `ask_id`, a digest of the panel and the flag's raise time, kind and
+  reason, or of the panel and the finished turn's time, and it is compared with
+  the live flag and journal before the paste and again before the Return. A
+  flag keeps its raise time when its reason or kind is edited, so the digest,
+  not the time, is what tells the new question from the old: any edit to either
+  changes it. Whatever a flag later comes to carry for the operator, such as
+  choices, must join the digest; panel metadata such as `flag.choices` is not
+  in it. A turn is known by when c11 recorded its end: if the agent's hook
+  loses the next turn's start, c11 reads that turn's end as a repeat of the
+  last, and a button for the earlier turn still fits.
 - **One press sends once.** While an answer is going to a panel, and for three
   seconds after one was typed, a further press for that panel does nothing.
   After a refusal that typed nothing, a press works at once.
@@ -734,7 +742,7 @@ Sources/Panels/BrowserPanel.swift                      (browser substrate; websi
 Sources/Panels/BrowserPanel.swift:17-39                (openC11WebLink, shared terminal/markdown link router)
 Sources/Panels/BrowserPanel.swift:1784-1798            (panel links never handed to macOS; c11:/c11h: navigations cancelled)
 Sources/PanelLinkActivation.swift                      (c11:// parser, origin and native-intent policy, isolated-world listener, terminal policy and preview)
-Sources/PanelLinkActivation.swift:560                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
+Sources/PanelLinkActivation.swift:561                  (isolated-world listener pattern; c11h:// not matched, fail-closed)
 Sources/PanelLinkActivation.swift                      (C11-735: PanelLinkOriginSettings, allowsListed, PanelLinkWebClick verdict)
 Sources/AnswerLink.swift                               (answer links: parser, press verdict, downloaded-file check, repeat guard, receipt)
 Sources/SocketHandlers/FeedHandlers.swift              (answerFromLink and feed.answer: one guarded submission)
@@ -2199,7 +2207,7 @@ Sources/Panels/MarkdownWebRenderer.swift:612           (no local base URL)
 Sources/Panels/MarkdownWebRenderer.swift:97-99         (no Services in its menu)
 Sources/Panels/MarkdownWebRenderer.swift:1097-1100     (no panel links, no force-click preview)
 Sources/Panels/BrowserPanel.swift:3351-3354            (no panel links in a linked machine's browser viewer)
-Sources/PanelLinkActivation.swift:512-513              (admits: a refusing viewer admits no origin)
+Sources/PanelLinkActivation.swift:513-514              (admits: a refusing viewer admits no origin)
 Sources/Panels/MarkdownPanel.swift:221                 (a linked machine's markdown navigates nowhere)
 Sources/Panels/MarkdownPanel.swift:649                 (a show address is never a local path)
 Sources/Panels/CmuxWebView.swift:1035                  (no force-click preview in a fenced viewer)

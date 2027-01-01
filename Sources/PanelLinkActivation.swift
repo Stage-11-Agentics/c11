@@ -370,6 +370,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
         self.isMarkdownRenderer = isMarkdownRenderer
         self.refusesPanelLinks = refusesPanelLinks
         super.init()
+        AnswerLinkKeyWindow.startWatching()
         webView.configuration.userContentController.add(self, contentWorld: Self.world, name: Self.handlerName)
     }
 
@@ -428,7 +429,7 @@ final class PanelLinkActivation: NSObject, WKScriptMessageHandler {
             now: ProcessInfo.processInfo.systemUptime, frame: message.frameInfo, pageURL: webView.url
         )
         if AnswerLink.claims(href) {
-            answer(href, click: click, press: AnswerLinkPress(body), origin: source)
+            answer(href, click: click, press: AnswerLinkPress(body, windowKeyFor: AnswerLinkKeyWindow.keyFor(webView.window)), origin: source)
             return
         }
         let activation: String

@@ -1,7 +1,7 @@
-import Foundation
+import AppKit
 
-/// C11-798: `c11://answer/<panel-uuid>?text=<one percent-encoded line>` with
-/// `&ask=<ask_id>`, `&raised=<raised_at_ms>` or both. One press on such a link, on a local page
+/// C11-798: `c11://answer/<panel-uuid>?text=<one percent-encoded line>&ask=<ask_id>`,
+/// where `ask` is the feed row's `ask_id`. One press on such a link, on a local page
 /// in a browser panel, types the text into that panel through the same guarded
 /// path as `c11 feed answer`. `PanelLinkTarget` refuses the spelling, so every
 /// other route a c11 link can take (a terminal, markdown, mail, the address bar,
@@ -22,7 +22,8 @@ struct AnswerLink: Equatable {
 
     let panelID: UUID
     let text: String
-    let expectation: FeedAnswerExpectation
+    /// The question the button was drawn for (`FeedAskID`).
+    let askID: String
 
     /// Whether `href` is meant as an answer link, well formed or not.
     static func claims(_ href: String) -> Bool {
@@ -32,7 +33,7 @@ struct AnswerLink: Equatable {
     }
 
     /// Reads the wire spelling, never a normalized URL: one UUID path, `text`
-    /// once, `ask` and `raised` at most once each, nothing else. A raw `+` is refused, because
+    /// once, `ask` once, nothing else. A raw `+` is refused, because
     /// form encoding means a space by it and percent encoding a plus.
     static func parse(_ href: String) -> Result<AnswerLink, Failure> {
         guard href.utf8.count <= maximumHrefBytes else { return .failure(.tooLong) }
@@ -46,7 +47,7 @@ struct AnswerLink: Equatable {
             return .failure(.malformed)
         }
         var text: String?
-        var expectation = FeedAnswerExpectation()
+        var askID: String?
         for pair in href[href.index(after: mark)...].split(separator: "&", omittingEmptySubsequences: false) {
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2 else { return .failure(.malformed) }
@@ -56,32 +57,41 @@ struct AnswerLink: Equatable {
                     return .failure(.malformed)
                 }
                 text = decoded
-            case "raised":
-                guard expectation.raisedAtMs == nil, parts[1].allSatisfy(\.isNumber),
-                      let value = Int64(parts[1]), value > 0 else { return .failure(.malformed) }
-                expectation.raisedAtMs = value
             case "ask":
-                guard expectation.askID == nil, parts[1].count == 16, parts[1].allSatisfy(\.isHexDigit) else {
+                guard askID == nil, parts[1].count == 16, parts[1].allSatisfy(\.isHexDigit) else {
                     return .failure(.malformed)
                 }
-                expectation.askID = parts[1].lowercased()
+                askID = parts[1].lowercased()
             default:
                 return .failure(.malformed)
             }
         }
-        guard let text else { return .failure(.malformed) }
+        guard let text, let askID else { return .failure(.malformed) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               FeedAnswerTextPolicy.refusalCode(for: text) == nil,
-              !text.unicodeScalars.contains(where: isInvisible) else { return .failure(.text) }
+              !holdsInvisibleText(text) else { return .failure(.text) }
         guard text.unicodeScalars.count <= maximumTextScalars else { return .failure(.tooLong) }
-        return .success(AnswerLink(panelID: panelID, text: text, expectation: expectation))
+        return .success(AnswerLink(panelID: panelID, text: text, askID: askID))
     }
 
-    /// A character the receipt could not show, or that reorders what it shows.
-    /// Joiners and emoji presentation belong to ordinary language.
-    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
-        if [0x200C, 0x200D, 0xFE0E, 0xFE0F].contains(scalar.value) { return false }
-        return scalar.properties.generalCategory == .format || scalar.properties.isDefaultIgnorableCodePoint
+    /// Whether the receipt would hide or reorder part of `text`. A joiner or an
+    /// emoji presentation mark is ordinary language after a visible character,
+    /// once (or a mark, then a joiner, as in some emoji); a run of them is not.
+    private static func holdsInvisibleText(_ text: String) -> Bool {
+        let joiners: Set<UInt32> = [0x200C, 0x200D], marks: Set<UInt32> = [0xFE0E, 0xFE0F]
+        var previous: UInt32?
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if marks.contains(value) {
+                guard let previous, !marks.contains(previous), !joiners.contains(previous) else { return true }
+            } else if joiners.contains(value) {
+                guard let previous, !joiners.contains(previous) else { return true }
+            } else if scalar.properties.generalCategory == .format || scalar.properties.isDefaultIgnorableCodePoint {
+                return true
+            }
+            previous = value
+        }
+        return previous.map(joiners.contains) ?? false
     }
 
     /// Whether macOS marked this page's file as downloaded from elsewhere
@@ -98,16 +108,20 @@ struct AnswerLink: Equatable {
 struct AnswerLinkPress {
     /// A keydown whose focus was the link itself, not something inside it.
     var isKeydownOnLink: Bool
-    /// Milliseconds since this document appeared, or came back from history.
-    var pageAgeMs: Double?
+    /// How long this page has been in front of the operator: since its document
+    /// appeared (or came back from history) and since its window became key,
+    /// whichever is later.
+    var settledMs: Double?
 
-    init(isKeydownOnLink: Bool, pageAgeMs: Double?) {
+    init(isKeydownOnLink: Bool, settledMs: Double?) {
         self.isKeydownOnLink = isKeydownOnLink
-        self.pageAgeMs = pageAgeMs
+        self.settledMs = settledMs
     }
 
-    init(_ body: [String: Any]) {
-        self.init(isKeydownOnLink: body["keydownOnLink"] as? Bool == true, pageAgeMs: body["pageAge"] as? Double)
+    init(_ body: [String: Any], windowKeyFor: TimeInterval?) {
+        self.init(isKeydownOnLink: body["keydownOnLink"] as? Bool == true, settledMs: (body["pageAge"] as? Double).map {
+            min($0, windowKeyFor.map { $0 * 1000 } ?? .infinity)
+        })
     }
 }
 
@@ -119,9 +133,10 @@ extension PanelLinkWebClick {
     /// - The page is a local file or a localhost page, and the web view shows
     ///   that same page. The operator's listed https origins, the markdown
     ///   renderer and a linked machine's viewer open panels but never answer.
-    /// - One single click, on a page that has been up for a double-click's
-    ///   length. Otherwise a website could ask for a double-click, swap in a
-    ///   local page on the first click and have the second land on its button.
+    /// - One single click, on a page that has been up, in a window that has been
+    ///   key, for a double-click's length. Otherwise a website could ask for a
+    ///   double-click, then swap in a local page or close the popup that covers
+    ///   one on the first click, and have the second land on its button.
     func answerVerdict(isMarkdownRenderer: Bool, refusesPanelLinks: Bool, press: AnswerLinkPress,
                        settleInterval: TimeInterval) -> Verdict {
         if let reason = policy.refusalReason(kind: kind, intent: intent, point: point, now: now) {
@@ -132,7 +147,7 @@ extension PanelLinkWebClick {
         guard !isMarkdownRenderer, !refusesPanelLinks,
               PanelLinkOriginPolicy.allows(scheme: originScheme, host: originHost, isMainFrame: policy.isMainFrame),
               showsItsOwnOrigin else { return .originRefused(kind) }
-        guard let age = press.pageAgeMs, age >= settleInterval * 1000 else { return .refused("page_just_appeared") }
+        guard let settled = press.settledMs, settled >= settleInterval * 1000 else { return .refused("page_just_appeared") }
         guard kind == .keyboard || intent?.clickCount == 1 else { return .refused("multiple_click") }
         return .admitted(kind)
     }
@@ -146,6 +161,31 @@ extension PanelLinkWebClick {
         func bare(_ host: String) -> String { host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) }
         return bare(pageURL.host ?? "") == bare(originHost)
             && (pageURL.port ?? standardPort) == (originPort == 0 ? standardPort : originPort)
+    }
+}
+
+/// When c11's key window last changed, for `AnswerLinkPress.settledMs`.
+@MainActor
+enum AnswerLinkKeyWindow {
+    private static weak var window: NSWindow?
+    private static var since: TimeInterval = 0
+    private static var observer: NSObjectProtocol?
+
+    static func startWatching() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { note in
+            let keyed = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                window = keyed
+                since = ProcessInfo.processInfo.systemUptime
+            }
+        }
+    }
+
+    /// Nil when `candidate` was key before the watch began.
+    static func keyFor(_ candidate: NSWindow?) -> TimeInterval? {
+        guard let candidate, candidate === window else { return nil }
+        return ProcessInfo.processInfo.systemUptime - since
     }
 }
 

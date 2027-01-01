@@ -8,8 +8,8 @@ private struct FeedAnswerPrepared {
     let identity: FeedAnswerIdentity
     let projectedRow: FeedAnswerProjectionRow
     let operatorInputAt: Date?
-    /// C11-798: the question an answer link was drawn for; nil takes any.
-    let expectation: FeedAnswerExpectation?
+    /// C11-798: the `ask_id` an answer link was drawn for; nil takes any question.
+    let expectedAskID: String?
 }
 
 /// The feed methods name their panel by `panel_id`. C11-337: `tab_id` and
@@ -161,7 +161,7 @@ extension TerminalController {
         if Self.trimmingTrailingNewlines(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return v2FeedAnswerOpen(workspaceID: workspaceID, panelID: panelID)
         }
-        return submitFeedAnswer(workspaceID: workspaceID, panelID: panelID, text: text, actor: actor, expectation: nil)
+        return submitFeedAnswer(workspaceID: workspaceID, panelID: panelID, text: text, actor: actor, expectedAskID: nil)
     }
 
     /// C11-798: the operator's press on an answer link. `AnswerLinkDelivery`
@@ -175,7 +175,7 @@ extension TerminalController {
                                    data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe"))
         }
         return submitFeedAnswer(workspaceID: workspaceID, panelID: link.panelID, text: link.text, actor: .operator,
-                                expectation: link.expectation)
+                                expectedAskID: link.askID)
     }
 
     private nonisolated func feedAnswerTextRefusal(_ text: String) -> V2CallResult? {
@@ -207,7 +207,7 @@ extension TerminalController {
     /// The one guarded submission behind `feed.answer` and an answer link.
     /// Worker-only: each step waits for main.
     private nonisolated func submitFeedAnswer(
-        workspaceID: UUID, panelID: UUID, text: String, actor: PanelAttentionActor, expectation: FeedAnswerExpectation?
+        workspaceID: UUID, panelID: UUID, text: String, actor: PanelAttentionActor, expectedAskID: String?
     ) -> V2CallResult {
         let body = Self.trimmingTrailingNewlines(text)
         guard FeedAnswerInFlight.begin(panelID: panelID) else {
@@ -224,7 +224,7 @@ extension TerminalController {
         )
         Task { @MainActor in
             defer { phaseASema.signal() }
-            preparation = prepareFeedAnswer(workspaceID: workspaceID, panelID: panelID, expectation: expectation)
+            preparation = prepareFeedAnswer(workspaceID: workspaceID, panelID: panelID, expectedAskID: expectedAskID)
         }
         phaseASema.wait()
         let prepared: FeedAnswerPrepared
@@ -336,7 +336,7 @@ extension TerminalController {
     private func prepareFeedAnswer(
         workspaceID: UUID,
         panelID: UUID,
-        expectation: FeedAnswerExpectation?
+        expectedAskID: String?
     ) -> FeedAnswerPreparation {
         switch resolveSurfaceSendTargets(params: [
             "workspace_id": workspaceID.uuidString,
@@ -373,7 +373,8 @@ extension TerminalController {
             let owner = JournalCoordinator.shared.exactOwner(panelID: panelID)
             let snapshot = JournalCoordinator.shared.snapshot(panelID: panelID)
             let attention = PanelMetadataStore.shared.attentionSnapshot(workspaceId: workspaceID, surfaceId: panelID)
-            guard expectation?.accepts(attention: attention, turnEndedAtMs: snapshot?.sinceMs) != false else {
+            guard expectedAskID == nil
+                || expectedAskID == FeedAskID.current(attention: attention, turnEndedAtMs: snapshot?.sinceMs) else {
                 return .error(feedAnswerError(
                     code: attention.isFlagged ? "ask_changed" : "ineligible",
                     data: feedAnswerStatusFields(delivered: false, submitted: false, retry: "safe")
@@ -416,7 +417,7 @@ extension TerminalController {
                 identity: identity,
                 projectedRow: projectedRow,
                 operatorInputAt: terminalSurface.lastOperatorInputAt,
-                expectation: expectation
+                expectedAskID: expectedAskID
             ))
         }
     }
@@ -641,7 +642,8 @@ extension TerminalController {
             workspaceId: identity.workspaceID,
             surfaceId: identity.panelID
         )
-        guard prepared.expectation?.accepts(attention: attention, turnEndedAtMs: snapshot?.sinceMs) != false else {
+        guard prepared.expectedAskID == nil
+            || prepared.expectedAskID == FeedAskID.current(attention: attention, turnEndedAtMs: snapshot?.sinceMs) else {
             return false
         }
         return FeedAnswerEligibility.stillEligible(
